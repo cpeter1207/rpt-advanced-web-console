@@ -40,7 +40,7 @@ export function mergeCoverage(inventory, reports) {
 
 function stageSource(stage) {
   for (const path of ['contracts', 'scripts', 'src', 'test', 'index.html', 'package.json', 'package-lock.json',
-    'playwright.config.js', 'vite.config.js']) {
+    'playwright.config.js', 'vite.config.js', 'COPYING-GPL-3', 'LICENSES']) {
     cpSync(join(root, path), join(stage, path), { recursive: true });
   }
   mkdirSync(join(stage, 'node_modules'));

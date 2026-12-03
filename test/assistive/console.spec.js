@@ -25,7 +25,7 @@ test("the screen reader announces that the session expired", async ({ page, scre
   await screenReader.navigateToWebContent();
   await screenReader.clearSpokenPhraseLog();
   await page.route("**/api/v1/status/snapshot/?*", (route) => route.fulfill({ status: 401, json: {} }));
-  await page.getByRole("button", { name: "Show diagnostics", exact: true }).press("Enter");
+  await page.getByRole("button", { name: "Show diagnostics pane", exact: true }).press("Enter");
   await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
   await expect(page.getByRole("alert")).toHaveText("Sign in to access the controller.");
   await expect.poll(async () => (await screenReader.spokenPhraseLog()).join(" ")).toMatch(/sign in to access the controller/i);

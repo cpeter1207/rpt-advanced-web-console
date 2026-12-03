@@ -97,7 +97,7 @@ function run(unitOnly) {
       runCommand(stage, join(stage, 'node_modules', '.bin', 'esbuild'), [
         'test/browser/reader.js', '--bundle', '--platform=browser', '--format=esm', '--outfile=dist/test/browser/reader.js',
       ]);
-      runCommand(stage, 'npm', ['run', 'test:e2e', '--', '--workers=1'], { RPT_CONSOLE_BROWSER_COVERAGE: browserDir });
+      runCommand(stage, 'npm', ['run', 'test:e2e', '--', '--workers=1', '--reporter=line'], { RPT_CONSOLE_BROWSER_COVERAGE: browserDir });
       reports.push(...readReports(browserDir, 'browser'));
     }
     const combined = mergeCoverage(inventory, reports);

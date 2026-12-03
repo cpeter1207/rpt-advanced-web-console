@@ -1,0 +1,777 @@
+import { Buffer } from 'node:buffer';
+import { expect, test } from './runner.js';
+import { installFixture, openNavigationPage, port } from './fixture.js';
+
+const mount = '/api/v1';
+const openapi = mount + '/openapi.json';
+const link = href => ({ href });
+const hal = (href, fields = {}) => ({ ...fields, _links: { self: link(href), ...fields._links } });
+const list = (href, items) => hal(href, { _embedded: { items } });
+const create = { requestBody: { content: { 'application/hal+json': { schema: { type: 'object' } } } } };
+const conditional = { parameters: [{ name: 'If-Match', in: 'header', required: true }] };
+const patch = { ...conditional, requestBody: {
+  content: { 'application/json-patch+json': { schema: { type: 'array' } } },
+} };
+
+async function installAccessFixture(page, extraLinks, paths, resources, permissions) {
+  await installFixture(page, { resources: {
+    [mount + '/']: { permissions, _links: {
+      'rpt:site': link(mount + '/configuration/site/'),
+      'rpt:ports': link(mount + '/configuration/ports/'),
+      'rpt:status': link(mount + '/status/'),
+      describedby: link(openapi),
+      ...extraLinks,
+    } },
+    [openapi]: { servers: [{ url: mount }], paths },
+    ...resources,
+  } });
+}
+
+async function profileAction(page, panel, name, direct = false) {
+  const row = panel.getByRole('row').filter({ has: page.getByRole('rowheader', { name, exact: true }) });
+  if (direct) {
+    await expect(row.getByRole('button', { name: /Remove/ })).toHaveCount(0);
+    await row.getByRole('button', { name: /Edit/ }).press('Enter');
+  } else {
+    await row.getByRole('button', { name: /^Actions for/ }).press('Enter');
+    await page.getByRole('menuitem', { name: 'Edit', exact: true }).press('Enter');
+  }
+  return page.getByRole('dialog', { name: 'Edit', exact: true });
+}
+
+test('user, role, and role-group editors use names and preserve untouched credentials', async ({ page }) => {
+  const users = '/access/users/';
+  const roles = '/access/roles/';
+  const groups = '/access/role-groups/';
+  const keys = '/access/api-keys/';
+  const roleId = '3f786d33-57d4-482d-9d53-13b218161839';
+  const groupId = '943948d4-2849-4685-b127-8a1ca97c807d';
+  const userHref = mount + users + 'operator/';
+  const roleHref = mount + roles + roleId + '/';
+  const groupHref = mount + groups + groupId + '/';
+  const user = hal(userHref, { username: 'operator', managed: true, enabled: true, password_configured: true,
+    roles: [roleId], role_groups: [], mailbox: { number: '0419', callsign: 'N0CALL', pin_configured: true } });
+  const role = hal(roleHref, { id: roleId, name: 'Net operator', grants: [{ permission: 'radio_listen', port }] });
+  const group = hal(groupHref, { id: groupId, name: 'Evening crew', roles: [roleId] });
+  await installAccessFixture(page, {
+    'rpt:access-users': link(mount + users), 'rpt:access-roles': link(mount + roles),
+    'rpt:access-role-groups': link(mount + groups), 'rpt:api-keys': link(mount + keys),
+  }, {
+    [users + '{username}/']: { get: {}, patch },
+    [roles + '{id}/']: { get: {}, patch },
+    [groups + '{id}/']: { get: {}, patch },
+  }, {
+    [mount + users]: list(mount + users, [user]), [mount + roles]: list(mount + roles, [role]),
+    [mount + groups]: list(mount + groups, [group]), [mount + keys]: list(mount + keys, []),
+  });
+  const writes = [];
+  for (const [record, href, etag] of [
+    [user, userHref, '"user-revision"'], [role, roleHref, '"role-revision"'], [group, groupHref, '"group-revision"'],
+  ]) {
+    await page.route('**' + href, route => {
+      const request = route.request();
+      if (request.method() === 'GET') return route.fulfill({ headers: { ETag: etag }, json: record });
+      writes.push({ href, body: request.postDataJSON(), etag: request.headers()['if-match'] });
+      return route.fulfill({ headers: { ETag: etag }, json: record });
+    });
+  }
+
+  await page.goto('/');
+  const panel = await openNavigationPage(page, 'Settings', 'Users and API Keys');
+  const userEditor = await profileAction(page, panel, 'operator', true);
+  await expect(userEditor.getByLabel('New password')).toHaveAttribute('type', 'password');
+  await expect(userEditor.getByLabel('New password')).toHaveValue('');
+  await expect(userEditor.getByLabel('Mailbox PIN')).toHaveAttribute('type', 'password');
+  await expect(userEditor.getByLabel('Mailbox PIN')).toHaveValue('••••••••');
+  await expect(userEditor.getByLabel('Mailbox number')).toHaveValue('0419');
+  await expect(userEditor.getByRole('checkbox', { name: 'Net operator' })).toBeChecked();
+  await userEditor.getByRole('checkbox', { name: 'Evening crew' }).check();
+  const enabled = userEditor.getByRole('checkbox', { name: 'Account enabled' });
+  await expect(enabled).toBeChecked();
+  await enabled.uncheck();
+  await userEditor.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect(userEditor).toHaveCount(0);
+  expect(writes).toEqual([{ href: userHref, etag: '"user-revision"', body: [
+    { op: 'add', path: '/roles', value: [roleId] },
+    { op: 'add', path: '/role_groups', value: [groupId] },
+    { op: 'add', path: '/enabled', value: false },
+    { op: 'add', path: '/mailbox', value: { number: '0419', callsign: 'N0CALL' } },
+  ] }]);
+
+  await expect(panel.getByRole('table', { name: 'Linux users', exact: true })).toBeVisible();
+  for (const name of ['Roles', 'User groups']) {
+    await expect(panel.getByRole('table', { name, exact: true })).toHaveCount(0);
+  }
+
+  const rolesPanel = await openNavigationPage(page, 'Settings', 'Roles');
+  await expect(rolesPanel.getByRole('table', { name: 'Roles', exact: true })).toBeVisible();
+  for (const name of ['Linux users', 'User groups']) {
+    await expect(rolesPanel.getByRole('table', { name, exact: true })).toHaveCount(0);
+  }
+  const roleEditor = await profileAction(page, rolesPanel, 'Net operator');
+  const station = roleEditor.getByRole('group', { name: '2 m repeater', exact: true });
+  await expect(station.getByRole('checkbox', { name: 'Listen', exact: true })).toBeChecked();
+  await station.getByRole('checkbox', { name: 'Push to talk', exact: true }).check();
+  await roleEditor.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect(roleEditor).toHaveCount(0);
+  expect(writes[1]).toEqual({ href: roleHref, etag: '"role-revision"', body: [
+    { op: 'add', path: '/name', value: 'Net operator' },
+    { op: 'add', path: '/grants', value: [{ permission: 'radio_listen', port }, { permission: 'radio_ptt', port }] },
+  ] });
+
+  const groupsPanel = await openNavigationPage(page, 'Settings', 'User Groups');
+  await expect(groupsPanel.getByRole('table', { name: 'User groups', exact: true })).toBeVisible();
+  for (const name of ['Linux users', 'Roles']) {
+    await expect(groupsPanel.getByRole('table', { name, exact: true })).toHaveCount(0);
+  }
+  const groupEditor = await profileAction(page, groupsPanel, 'Evening crew');
+  await expect(groupEditor.getByRole('checkbox', { name: 'Net operator' })).toBeChecked();
+  await groupEditor.getByRole('button', { name: 'Discard', exact: true }).press('Enter');
+  await expect(groupEditor).toHaveCount(0);
+  expect(writes).toHaveLength(2);
+  for (const id of [roleId, groupId, port]) await expect(panel.getByText(id, { exact: true })).toHaveCount(0);
+});
+
+test('protected and last accounts can be edited and duplicate usernames have actionable feedback', async ({ page }) => {
+  const users = '/access/users/';
+  const roles = '/access/roles/';
+  const groups = '/access/role-groups/';
+  const keys = '/access/api-keys/';
+  const roleId = 'a0887cd9-4e7f-43cf-a523-b82235882855';
+  const groupId = '176b7903-85f0-4167-9a77-6dfd34235687';
+  const href = mount + users + 'owner/';
+  const user = hal(href, { username: 'owner', managed: false, enabled: true, first_name: 'Alex',
+    etag: '"managed-account"', roles: [], role_groups: [], mailbox: { number: '8421', callsign: 'N0CALL', pin_configured: true } });
+  await installAccessFixture(page, {
+    'rpt:access-users': link(mount + users), 'rpt:access-roles': link(mount + roles),
+    'rpt:access-role-groups': link(mount + groups), 'rpt:api-keys': link(mount + keys),
+  }, {
+    [users]: { get: {}, post: create },
+    [users + '{username}/']: { get: {}, patch, delete: conditional },
+  }, {
+    [mount + roles]: list(mount + roles, [hal(mount + roles + roleId + '/', { id: roleId, name: 'Operator' })]),
+    [mount + groups]: list(mount + groups, [hal(mount + groups + groupId + '/', { id: groupId, name: 'Net crew' })]),
+    [mount + keys]: list(mount + keys, []),
+  });
+  const reads = [];
+  const writes = [];
+  await page.route('**' + mount + users, route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: list(mount + users, [user]) });
+    const body = route.request().postDataJSON();
+    writes.push(body);
+    if (body.username === 'owner') return route.fulfill({ status: 409, json: { error: 'account_exists' } });
+    return route.fulfill({ status: 201, json: hal(mount + users + body.username + '/') });
+  });
+  await page.route('**' + href, route => {
+    const etag = '"managed-account"';
+    if (route.request().method() === 'GET') {
+      reads.push(href);
+      return route.fulfill({ headers: { ETag: etag }, json: user });
+    }
+    expect(route.request().headers()['if-match']).toBe(etag);
+    writes.push(route.request().postDataJSON());
+    return route.fulfill({ headers: { ETag: etag }, json: user });
+  });
+
+  await page.goto('/');
+  const panel = await openNavigationPage(page, 'Settings', 'Users and API Keys');
+  const roster = panel.getByRole('table', { name: 'Linux users', exact: true });
+  await expect(roster.getByRole('cell', { name: 'Alex', exact: true })).toBeVisible();
+  const edit = roster.getByRole('button', { name: /Edit.*owner/ });
+  await edit.press('Enter');
+  const editor = page.getByRole('dialog', { name: 'Edit', exact: true });
+  await expect(editor.getByLabel('Username', { exact: true })).toHaveJSProperty('readOnly', true);
+  expect(reads).toEqual([]);
+  await editor.getByLabel('First name', { exact: true }).fill('Chris');
+  const mailbox = editor.getByRole('group', { name: 'Mailbox', exact: true });
+  await expect(mailbox.getByLabel('Mailbox number', { exact: true })).toHaveValue('8421');
+  await expect(mailbox.getByLabel('Callsign', { exact: true })).toHaveValue('N0CALL');
+  await expect(mailbox.getByLabel('Mailbox PIN', { exact: true })).toHaveAttribute('type', 'password');
+  await expect(mailbox.getByLabel('Mailbox PIN', { exact: true })).toHaveValue('••••••••');
+  await mailbox.getByLabel('Mailbox number', { exact: true }).fill('02742');
+  await mailbox.getByLabel('Callsign', { exact: true }).fill('N0TEST');
+  await mailbox.getByLabel('Mailbox PIN', { exact: true }).fill('7654');
+  await editor.getByRole('checkbox', { name: 'Operator', exact: true }).check();
+  await editor.getByRole('checkbox', { name: 'Net crew', exact: true }).check();
+  await editor.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect(editor).toHaveCount(0);
+  expect(writes[0]).toEqual(expect.arrayContaining([
+    { op: 'add', path: '/first_name', value: 'Chris' },
+    { op: 'add', path: '/roles', value: [roleId] },
+    { op: 'add', path: '/role_groups', value: [groupId] },
+    { op: 'add', path: '/mailbox', value: { number: '02742', callsign: 'N0TEST', pin: '7654' } },
+  ]));
+  expect(writes[0].some(edit => edit.path === '/username' || edit.path === '/password')).toBe(false);
+
+  await panel.getByRole('button', { name: 'Add user', exact: true }).press('Enter');
+  const addUser = page.getByRole('dialog', { name: 'Add user', exact: true });
+  await addUser.getByLabel('Username', { exact: true }).fill('owner');
+  await addUser.getByLabel('First name', { exact: true }).fill('Pat');
+  await addUser.getByLabel('New password', { exact: true }).fill('fixture-password');
+  await addUser.getByRole('checkbox', { name: 'Operator', exact: true }).check();
+  await addUser.getByRole('checkbox', { name: 'Net crew', exact: true }).check();
+  await addUser.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect(addUser.getByRole('alert')).toHaveText('That username already exists.');
+  await expect(addUser.getByLabel('First name', { exact: true })).toHaveValue('Pat');
+  await expect(addUser.getByRole('checkbox', { name: 'Net crew', exact: true })).toBeChecked();
+  await addUser.getByLabel('Username', { exact: true }).fill('pat');
+  await addUser.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect(addUser).toHaveCount(0);
+  expect(writes.slice(1)).toEqual(['owner', 'pat'].map(username => ({
+    username, first_name: 'Pat', password: 'fixture-password', role_groups: [groupId], roles: [roleId], enabled: true,
+  })));
+
+  await page.route('**' + mount + roles, route => route.fulfill({ json: list(mount + roles, []) }));
+  await page.route('**' + mount + groups, route => route.fulfill({ json: list(mount + groups, []) }));
+  await page.reload();
+  await panel.getByRole('button', { name: 'Add user', exact: true }).press('Enter');
+  await expect(addUser.getByRole('group', { name: 'Roles', exact: true })).toContainText('Add a role before assigning');
+  await expect(addUser.getByRole('group', { name: 'User groups', exact: true })).toContainText('Add a user group before assigning');
+});
+
+test('Cancel closes the account dialog and aborts an outstanding fallback read', async ({ page }) => {
+  const users = '/access/users/';
+  const roles = '/access/roles/';
+  const groups = '/access/role-groups/';
+  const keys = '/access/api-keys/';
+  const href = mount + users + 'owner/';
+  const user = hal(href, { username: 'owner', managed: false, enabled: true });
+  await installAccessFixture(page, {
+    'rpt:access-users': link(mount + users), 'rpt:access-roles': link(mount + roles),
+    'rpt:access-role-groups': link(mount + groups), 'rpt:api-keys': link(mount + keys),
+  }, {}, {
+    [mount + users]: list(mount + users, [user]), [mount + roles]: list(mount + roles, []),
+    [mount + groups]: list(mount + groups, []), [mount + keys]: list(mount + keys, []),
+  });
+  await page.addInitScript(path => {
+    const fetch = window.fetch.bind(window);
+    window.accountRead = { started: 0, aborted: 0 };
+    window.fetch = (target, options) => {
+      if (new URL(target, window.location.href).pathname !== path || options?.method !== 'GET') {
+        return fetch(target, options);
+      }
+      window.accountRead.started++;
+      return new Promise((_, reject) => {
+        options.signal.addEventListener('abort', () => {
+          window.accountRead.aborted++;
+          reject(options.signal.reason);
+        }, { once: true });
+      });
+    };
+  }, href);
+
+  await page.goto('/');
+  const panel = await openNavigationPage(page, 'Settings', 'Users and API Keys');
+  const edit = panel.getByRole('button', { name: /Edit.*owner/ });
+  await edit.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Edit', exact: true });
+  await expect(dialog.getByText('Loading', { exact: true })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.accountRead.started)).toBe(1);
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(edit).toBeFocused();
+  await expect.poll(() => page.evaluate(() => window.accountRead.aborted)).toBe(1);
+});
+
+test('user groups edit several roles and users, and users can join several groups', async ({ page }) => {
+  const usersPath = '/access/users/';
+  const rolesPath = '/access/roles/';
+  const groupsPath = '/access/role-groups/';
+  const keys = '/access/api-keys/';
+  const users = [
+    ['riley', '82d78049-d619-4bdf-a0ad-05f83ba45a7e'],
+    ['alex', 'a02ae455-2edd-4765-b556-08d6b48899b5'],
+  ].map(([username, account_id]) => hal(mount + usersPath + username + '/', {
+    username, account_id, managed: true, enabled: true, roles: [], role_groups: [],
+  }));
+  const roles = [
+    ['Net operator', 'e8f613a6-81b6-49e6-b418-362f39284ad7'],
+    ['Scheduler', 'bee5885e-8414-49e6-a93b-b40d28ab4c16'],
+  ].map(([name, id]) => hal(mount + rolesPath + id + '/', { name, id }));
+  const groups = [
+    ['Evening crew', '85696a2b-1141-42ef-b62f-96a4cd9ad74f'],
+    ['Event crew', 'd282732e-8098-4a54-851c-922330e1f9f2'],
+  ].map(([name, id]) => hal(mount + groupsPath + id + '/', { name, id, roles: [], users: [] }));
+  groups[0].roles = [roles[0].id];
+  groups[0].users = [users[0].account_id];
+  users[0].role_groups = [groups[0].id];
+  const [editedGroup] = groups;
+  const [editedUser] = users;
+  await installAccessFixture(page, {
+    'rpt:access-users': link(mount + usersPath), 'rpt:access-roles': link(mount + rolesPath),
+    'rpt:access-role-groups': link(mount + groupsPath), 'rpt:api-keys': link(mount + keys),
+  }, {
+    [usersPath + '{username}/']: { get: {}, patch },
+    [groupsPath]: { get: {}, post: create },
+    [groupsPath + '{id}/']: { get: {}, patch },
+  }, {
+    [mount + usersPath]: list(mount + usersPath, users),
+    [mount + rolesPath]: list(mount + rolesPath, roles),
+    [mount + groupsPath]: list(mount + groupsPath, groups),
+    [mount + keys]: list(mount + keys, []),
+  });
+  const writes = [];
+  for (const record of [editedGroup, editedUser]) {
+    const href = record._links.self.href;
+    await page.route('**' + href, route => {
+      if (route.request().method() === 'GET') return route.fulfill({ headers: { ETag: '"profile-revision"' }, json: record });
+      writes.push({ href, body: route.request().postDataJSON(), etag: route.request().headers()['if-match'] });
+      return route.fulfill({ headers: { ETag: '"new-revision"' }, json: record });
+    });
+  }
+  await page.route('**' + mount + groupsPath, route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: list(mount + groupsPath, groups) });
+    writes.push({ href: mount + groupsPath, body: route.request().postDataJSON() });
+    return route.fulfill({ status: 201, json: hal(mount + groupsPath) });
+  });
+
+  await page.goto('/');
+  const groupsPanel = await openNavigationPage(page, 'Settings', 'User Groups');
+  await expect(groupsPanel.getByRole('table', { name: 'User groups', exact: true })).toBeVisible();
+
+  const editGroup = await profileAction(page, groupsPanel, 'Evening crew');
+  await expect(editGroup.getByRole('checkbox', { name: 'Net operator', exact: true })).toBeChecked();
+  await expect(editGroup.getByRole('checkbox', { name: 'riley', exact: true })).toBeChecked();
+  await editGroup.getByRole('checkbox', { name: 'Scheduler', exact: true }).check();
+  await editGroup.getByRole('checkbox', { name: 'alex', exact: true }).check();
+  await editGroup.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect(editGroup).toHaveCount(0);
+  expect(writes[0]).toEqual({ href: editedGroup._links.self.href, etag: '"profile-revision"', body: [
+    { op: 'add', path: '/name', value: 'Evening crew' },
+    { op: 'add', path: '/roles', value: roles.map(role => role.id) },
+    { op: 'add', path: '/users', value: users.map(user => user.account_id) },
+  ] });
+
+  const usersPanel = await openNavigationPage(page, 'Settings', 'Users and API Keys');
+  const editUser = await profileAction(page, usersPanel, 'riley');
+  const memberships = editUser.getByRole('group', { name: 'User groups', exact: true });
+  await expect(memberships.getByRole('checkbox', { name: 'Evening crew', exact: true })).toBeChecked();
+  await memberships.getByRole('checkbox', { name: 'Event crew', exact: true }).check();
+  await editUser.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect(editUser).toHaveCount(0);
+  expect(writes[1].body).toContainEqual({ op: 'add', path: '/role_groups', value: groups.map(group => group.id) });
+
+  await openNavigationPage(page, 'Settings', 'User Groups');
+  await groupsPanel.getByRole('button', { name: 'Add user group', exact: true }).press('Enter');
+  const addGroup = page.getByRole('dialog', { name: 'Add user group', exact: true });
+  await addGroup.getByLabel('Name', { exact: true }).fill('Temporary crew');
+  for (const name of ['Net operator', 'Scheduler', 'riley', 'alex']) {
+    await addGroup.getByRole('checkbox', { name, exact: true }).check();
+  }
+  for (const id of [...roles, ...groups].map(item => item.id).concat(users.map(user => user.account_id))) {
+    await expect(addGroup.getByText(id, { exact: true })).toHaveCount(0);
+  }
+  await addGroup.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect(addGroup).toHaveCount(0);
+  expect(writes[2]).toEqual({ href: mount + groupsPath, body: {
+    name: 'Temporary crew', roles: roles.map(role => role.id), users: users.map(user => user.account_id),
+  } });
+
+  const removeMembers = await profileAction(page, groupsPanel, 'Evening crew');
+  await removeMembers.getByRole('checkbox', { name: 'riley', exact: true }).uncheck();
+  await removeMembers.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect(removeMembers).toHaveCount(0);
+  expect(writes[3].body).toContainEqual({ op: 'add', path: '/users', value: [] });
+});
+
+function wav(seconds) {
+  const bytes = seconds * 8000 * 2;
+  const audio = Buffer.alloc(44 + bytes);
+  audio.write('RIFF', 0);
+  audio.writeUInt32LE(audio.length - 8, 4);
+  audio.write('WAVEfmt ', 8);
+  audio.writeUInt32LE(16, 16);
+  audio.writeUInt16LE(1, 20);
+  audio.writeUInt16LE(1, 22);
+  audio.writeUInt32LE(8000, 24);
+  audio.writeUInt32LE(16000, 28);
+  audio.writeUInt16LE(2, 32);
+  audio.writeUInt16LE(16, 34);
+  audio.write('data', 36);
+  audio.writeUInt32LE(bytes, 40);
+  return audio;
+}
+
+async function installVoiceFixture(page, { withBadge = false, legacyPin = false } = {}) {
+  const collection = '/voice-messaging/sessions/';
+  const sessionId = '39b54fe7-885d-4a8e-bf6e-67167f35dec5';
+  const session = mount + collection + sessionId + '/';
+  const deposits = session + 'deposits/';
+  const messages = [0, 1].map(index => {
+    const id = '9570769' + index + '-e172-42d6-a095-7c089a3571d5';
+    const target = session + 'messages/' + id + '/';
+    return hal(target, { unread: true, saved: false, received_at_ms: Date.UTC(2026, 11, 2, 12, index),
+      duration_ms: index ? 250 : 8000, _links: { 'rpt:voice-audio': link(target + 'audio/') } });
+  });
+  const requests = { opened: [], closed: [], edits: [], deposits: [], counts: 0 };
+  const sessionCreate = { requestBody: { content: { 'application/hal+json': { schema: legacyPin
+    ? { type: 'object', required: ['pin'], properties: { pin: { type: 'string', writeOnly: true } } }
+    : { type: 'object', additionalProperties: false } } } } };
+  await installAccessFixture(page, { 'rpt:voice-messaging': link(mount + collection) }, {
+    [collection]: { get: {}, post: sessionCreate },
+    [collection + '{session}/']: { get: {}, delete: {} },
+    [collection + '{session}/messages/{message}/']: { get: {}, patch },
+    [collection + '{session}/deposits/']: { get: {}, post: create },
+  }, {});
+  await page.route('**' + mount + collection, route => {
+    const request = route.request();
+    if (request.method() !== 'POST') {
+      requests.counts++;
+      const fields = withBadge ? { unread_count: messages.filter(item => item.unread).length } : {};
+      return route.fulfill({ json: hal(mount + collection, fields) });
+    }
+    requests.opened.push(request.postDataJSON());
+    return route.fulfill({ status: 201, json: hal(session) });
+  });
+  await page.route('**' + session, route => {
+    if (route.request().method() === 'DELETE') {
+      requests.closed.push(session);
+      return route.fulfill({ status: 204 });
+    }
+    return route.fulfill({ json: hal(session, { number: '0419',
+      _embedded: { items: messages }, _links: { 'rpt:voice-deposits': link(deposits) } }) });
+  });
+  await page.route('**' + deposits, route => {
+    requests.deposits.push(route.request().postDataJSON());
+    return route.fulfill({ status: 201, json: hal(deposits) });
+  });
+  for (const message of messages) {
+    const href = message._links.self.href;
+    await page.route('**' + message._links['rpt:voice-audio'].href, route =>
+      route.fulfill({ contentType: 'audio/wav', body: wav(message.duration_ms / 1000) }));
+    await page.route('**' + href, route => {
+      const request = route.request();
+      const etag = '"message-revision"';
+      if (request.method() === 'GET') return route.fulfill({ headers: { ETag: etag }, json: message });
+      const body = request.postDataJSON();
+      requests.edits.push({ href, etag: request.headers()['if-match'], body });
+      message.unread = body[0].value;
+      return route.fulfill({ headers: { ETag: etag }, json: message });
+    });
+  }
+  return { requests, messages };
+}
+
+async function openMailbox(page) {
+  await page.goto('/');
+  const panel = await openNavigationPage(page, 'Messages');
+  await expect(panel.getByRole('button', { name: 'Close mailbox', exact: true })).toBeVisible();
+  await expect(panel.getByLabel('Mailbox PIN', { exact: true })).toHaveCount(0);
+  return panel;
+}
+
+test('Messages displays the signed-in unread count without asking for a PIN', async ({ page }) => {
+  const { requests, messages } = await installVoiceFixture(page, { withBadge: true });
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.clock.install();
+  await page.goto('/');
+  const navigation = page.getByRole('navigation', { name: 'Menu' });
+  await expect(navigation).toHaveAttribute('aria-busy', 'false');
+  const unread = navigation.getByRole('button', { name: /Messages.*2.*unread messages/u });
+  await expect(unread.getByText('2', { exact: true })).toBeVisible();
+  expect(requests.opened).toEqual([]);
+
+  messages[0].unread = false;
+  await page.clock.fastForward(31_000);
+  await expect(navigation.getByRole('button', { name: /Messages.*1.*unread message/u })).toBeVisible();
+
+  const setVisibility = state => page.evaluate(value => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, state);
+  await setVisibility('hidden');
+  const before = requests.counts;
+  messages[1].unread = false;
+  await page.clock.fastForward(61_000);
+  expect(requests.counts).toBe(before);
+  await setVisibility('visible');
+  await expect(navigation.getByRole('button', { name: 'Messages', exact: true })).toBeVisible();
+  expect(requests.opened).toEqual([]);
+});
+
+test('Messages marks a message read only after completed playback and closes the private session', async ({ page }) => {
+  const { requests, messages } = await installVoiceFixture(page);
+  const panel = await openMailbox(page);
+  expect(requests.opened).toEqual([{}]);
+  const inbox = panel.getByRole('table', { name: 'Inbox', exact: true });
+  const pending = inbox.getByRole('cell', { name: 'Unread', exact: true });
+  await expect(pending).toHaveCount(2);
+  const actions = inbox.getByRole('button', { name: /^Actions for message received/ }).first();
+  await expect(actions).toContainText('Actions');
+  await actions.press('Enter');
+  const menu = page.getByRole('menu', { name: /^Actions for message received/ });
+  const play = menu.getByRole('menuitem', { name: 'Play', exact: true });
+  const remove = menu.getByRole('menuitem', { name: 'Delete message', exact: true });
+  await expect(play).not.toHaveAttribute('aria-haspopup');
+  await expect(remove).not.toHaveAttribute('aria-haspopup');
+  await play.press('Enter');
+  const player = page.getByRole('dialog', { name: 'Play', exact: true });
+  const audio = player.locator('audio');
+  await expect.poll(() => audio.evaluate(element => element.currentTime)).toBeGreaterThan(0);
+  await audio.evaluate(element => element.pause());
+  expect(requests.edits).toEqual([]);
+  await player.getByRole('button', { name: 'Skip', exact: true }).press('Enter');
+  await expect(audio).toHaveAttribute('src', new RegExp(messages[1]._links['rpt:voice-audio'].href + '$'));
+  await expect.poll(() => requests.edits).toEqual([{
+    href: messages[1]._links.self.href, etag: '"message-revision"',
+    body: [{ op: 'replace', path: '/unread', value: false }],
+  }]);
+  await player.getByRole('button', { name: 'Close', exact: true }).press('Enter');
+  await expect(pending).toHaveCount(1);
+  await expect(inbox.getByRole('cell', { name: 'Read', exact: true })).toHaveCount(1);
+  await panel.getByRole('button', { name: 'Close mailbox', exact: true }).press('Enter');
+  await expect.poll(() => requests.closed).toHaveLength(1);
+  await expect(panel.getByLabel('Mailbox PIN', { exact: true })).toHaveCount(0);
+  expect(requests.opened).toEqual([{}]);
+  await panel.getByRole('button', { name: 'Open mailbox', exact: true }).press('Enter');
+  await expect.poll(() => requests.opened).toEqual([{}, {}]);
+  await panel.getByRole('button', { name: 'Close mailbox', exact: true }).press('Enter');
+  await expect.poll(() => requests.closed).toHaveLength(2);
+});
+
+test('Messages uses a PIN only when the controller advertises a required PIN', async ({ page }) => {
+  const { requests } = await installVoiceFixture(page, { legacyPin: true });
+  await page.goto('/');
+  const panel = await openNavigationPage(page, 'Messages');
+  const pin = panel.getByLabel('Mailbox PIN', { exact: true });
+  await expect(pin).toHaveAttribute('type', 'password');
+  expect(requests.opened).toEqual([]);
+  await pin.fill('0123');
+  await panel.getByRole('button', { name: 'Open mailbox', exact: true }).press('Enter');
+  await expect(panel.getByRole('button', { name: 'Close mailbox', exact: true })).toBeVisible();
+  expect(requests.opened).toEqual([{ pin: '0123' }]);
+  await panel.getByRole('button', { name: 'Close mailbox', exact: true }).press('Enter');
+  await expect.poll(() => requests.closed).toHaveLength(1);
+});
+
+test('Messages clears a genuine audio failure when the same player can play again', async ({ page }) => {
+  const { messages } = await installVoiceFixture(page);
+  let unavailable = true;
+  const source = messages[0]._links['rpt:voice-audio'].href;
+  await page.route('**' + source, route => unavailable ? route.fulfill({ status: 503 }) : route.fallback());
+  const panel = await openMailbox(page);
+  await panel.getByRole('button', { name: /^Actions for message received/ }).first().press('Enter');
+  await page.getByRole('menuitem', { name: 'Play', exact: true }).press('Enter');
+  const player = page.getByRole('dialog', { name: 'Play', exact: true });
+  const audio = player.locator('audio');
+  const failure = player.getByRole('alert').filter({ hasText: /^Unable to play media\.$/ });
+  await expect(failure).toBeVisible();
+  await expect(audio).toHaveAttribute('controls', '');
+  unavailable = false;
+  await audio.evaluate(element => { element.load(); });
+  await expect.poll(() => audio.evaluate(element => element.currentTime)).toBeGreaterThan(0);
+  await expect(failure).toHaveCount(0);
+  await audio.evaluate(element => element.pause());
+  await player.getByRole('button', { name: 'Close', exact: true }).press('Enter');
+  await panel.getByRole('button', { name: 'Close mailbox', exact: true }).press('Enter');
+});
+
+async function installVoiceCapture(page, denyFirst = false) {
+  await page.addInitScript(deny => {
+    const capture = { requests: [], chunks: 0, signalChunks: 0 };
+    window.voiceFixtureCapture = capture;
+    const Worklet = window.AudioWorkletNode;
+    window.AudioWorkletNode = class extends Worklet {
+      constructor(...options) {
+        super(...options);
+        this.port.addEventListener('message', event => {
+          capture.chunks++;
+          if (event.data.some(sample => Math.abs(sample) > 0.01)) capture.signalChunks++;
+        });
+        this.port.start();
+      }
+    };
+    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async options => {
+      capture.requests.push(options);
+      if (deny && capture.requests.length === 1) throw new DOMException('Fixture microphone denied', 'NotAllowedError');
+      const context = new AudioContext();
+      await context.resume();
+      const source = context.createOscillator();
+      const level = context.createGain();
+      const sink = context.createMediaStreamDestination();
+      level.gain.value = 0.1;
+      source.connect(level).connect(sink);
+      source.start();
+      capture.track = sink.stream.getAudioTracks()[0];
+      return sink.stream;
+    } });
+  }, denyFirst);
+}
+
+test('Messages requests microphone access only on Record and sends completed private audio', async ({ page }) => {
+  const { requests } = await installVoiceFixture(page);
+  await installVoiceCapture(page, true);
+
+  const panel = await openMailbox(page);
+  await panel.getByRole('button', { name: 'Leave a message', exact: true }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Leave a message', exact: true });
+  const send = dialog.getByRole('button', { name: 'Send', exact: true });
+  await dialog.getByLabel('Destination mailbox number').fill('0052');
+  await expect(send).toBeDisabled();
+  expect(await page.evaluate(() => window.voiceFixtureCapture.requests)).toEqual([]);
+  await dialog.getByRole('button', { name: 'Record', exact: true }).press('Enter');
+  await expect(dialog.getByRole('alert')).toHaveText('The microphone could not start recording.');
+  await expect(send).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Record', exact: true }).press('Enter');
+  await expect.poll(() => page.evaluate(() => window.voiceFixtureCapture.chunks)).toBeGreaterThan(3);
+  await dialog.getByRole('button', { name: 'Stop recording', exact: true }).press('Enter');
+  expect(await page.evaluate(() => window.voiceFixtureCapture.track.readyState)).toBe('ended');
+  await expect(send).toBeEnabled();
+  expect(requests.deposits).toEqual([]);
+  await send.press('Enter');
+  await expect(panel.getByRole('status')).toHaveText('Message sent');
+  expect(requests.deposits).toHaveLength(1);
+  const [deposit] = requests.deposits;
+  expect(Object.keys(deposit).sort()).toEqual(['number', 'pcm_s16le_8000']);
+  expect(deposit.number).toBe('0052');
+  const samples = Buffer.from(deposit.pcm_s16le_8000, 'base64');
+  expect(samples.length).toBeGreaterThan(0);
+  expect(samples.length % 2).toBe(0);
+  expect(samples.some(sample => sample !== 0)).toBe(true);
+});
+
+for (const scope of ['site', 'port']) {
+  test('Periodic Announcements records and saves only to the selected ' + scope, async ({ page }) => {
+    const site = mount + '/configuration/site/';
+    const selected = mount + '/configuration/ports/' + port + '/';
+    const owner = scope === 'site' ? site : selected;
+    const collection = owner + 'telemetry/announcements/';
+    const routePath = '/voice-messaging/announcements/';
+    const createHref = mount + routePath;
+    const id = '0e59091a-8634-4ae4-9ed9-48dfe7dfeafb';
+    const member = collection + id + '/';
+    const other = scope === 'site' ? selected : site;
+    const otherCollection = other + 'telemetry/announcements/';
+    const otherId = 'c7bf1776-eb52-4553-b96c-e616e2393f95';
+    const otherMember = otherCollection + otherId + '/';
+    const roll = {
+      [owner]: hal(owner, { id: scope === 'port' ? port : undefined, configuration: { name: 'Fixture radio' },
+        _links: { 'rpt:announcements': link(collection) } }),
+      [other]: hal(other, { id: scope === 'site' ? port : undefined, configuration: { name: 'Other radio' },
+        _links: { 'rpt:announcements': link(otherCollection) } }),
+      [collection]: hal(collection, { _links: { item: link(member) } }),
+      [otherCollection]: hal(otherCollection, { _links: { item: link(otherMember) } }),
+      [member]: hal(member, { id, key: 'net-notice', configuration: { name: 'Net notice', timing: { interval_ms: 300_000 } } }),
+      [otherMember]: hal(otherMember, { id: otherId, key: 'other-notice', configuration: { name: 'Other notice' } }),
+    };
+    const saves = [];
+    const upload = scope === 'site';
+    const configurationWrites = [];
+    const announcementCreate = { requestBody: { content: { 'application/hal+json': { schema: {
+      type: 'object', title: 'announcement', properties: { key: { type: 'string' }, configuration: { type: 'object', properties: {
+        file_contents: { type: 'string', maxLength: 4096 },
+      } } },
+    } } } } };
+    await installAccessFixture(page, { 'rpt:recorded-announcements': link(createHref) }, {
+      [routePath]: { get: {}, post: create },
+      [collection.slice(mount.length)]: { get: {}, ...(upload && { post: announcementCreate }) },
+    }, roll);
+    await page.route('**' + collection, route => {
+      if (route.request().method() === 'GET') return route.fulfill({ headers: { ETag: '"announcement-list"' }, json: roll[collection] });
+      configurationWrites.push(route.request().postDataJSON());
+      return route.fulfill({ status: 400 });
+    });
+    await installVoiceCapture(page);
+    await page.route('**' + createHref, route => {
+      const request = route.request();
+      expect(request.method()).toBe('POST');
+      saves.push(request.postDataJSON());
+      return route.fulfill({ status: 201, json: hal(createHref, { _links: { 'rpt:announcement': link(member) } }) });
+    });
+
+    await page.goto('/?view=configuration&task=announcements' + (scope === 'port' ? '&port=' + port : ''));
+    await expect(page.getByRole('button', { name: 'Record Announcement', exact: true })).toHaveCount(0);
+    const open = page.getByRole('button', { name: 'Add announcement', exact: true });
+    await open.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Add announcement', exact: true });
+    const choice = dialog.getByRole('combobox', { name: 'Announcement', exact: true });
+    const minutes = dialog.getByLabel('Repeat interval (minutes)', { exact: true });
+    const save = dialog.getByRole('button', { name: 'Save', exact: true });
+    const soundFile = dialog.getByRole('button', { name: 'Sound file', exact: true });
+    if (upload) {
+      await expect(soundFile).toHaveAttribute('aria-pressed', 'true');
+      await expect(dialog.getByRole('group', { name: 'Sound file', exact: true })
+        .getByRole('button', { name: 'Record', exact: true })).toBeVisible();
+      await dialog.locator('summary').filter({ hasText: /^Sound file$/ }).press('Enter');
+      await dialog.getByLabel('Upload sound file').setInputFiles({ name: 'fixture.wav', mimeType: 'audio/wav', buffer: wav(0.05) });
+      await expect(dialog.locator('audio[aria-label="Audio preview"]')).toBeVisible();
+    } else await expect(soundFile).toHaveCount(0);
+    expect(await page.evaluate(() => window.voiceFixtureCapture.requests)).toEqual([]);
+    const record = async () => {
+      const startChunks = await page.evaluate(() => window.voiceFixtureCapture.signalChunks);
+      await dialog.getByRole('button', { name: 'Record', exact: true }).press('Enter');
+      await expect(choice.locator('option')).toHaveText(['New announcement', 'Net notice']);
+      await expect(save).toBeDisabled();
+      await expect.poll(() => page.evaluate(() => window.voiceFixtureCapture.signalChunks)).toBeGreaterThan(startChunks + 3);
+      await dialog.getByRole('button', { name: 'Stop recording', exact: true }).press('Enter');
+      await expect(save).toBeEnabled();
+      expect(await page.evaluate(() => window.voiceFixtureCapture.track.readyState)).toBe('ended');
+    };
+
+    await record();
+    if (upload) {
+      const requests = await page.evaluate(() => window.voiceFixtureCapture.requests.length);
+      await soundFile.press('Enter');
+      await expect(dialog.locator('audio[aria-label="Audio preview"]')).toBeVisible();
+      await dialog.getByRole('button', { name: 'Record', exact: true }).press('Enter');
+      await expect(dialog.getByRole('button', { name: 'Record again', exact: true })).toBeVisible();
+      expect(await page.evaluate(() => window.voiceFixtureCapture.requests.length)).toBe(requests);
+    }
+    await dialog.getByRole('button', { name: 'Discard', exact: true }).press('Enter');
+    await expect(dialog).toHaveCount(0);
+    await expect(open).toBeFocused();
+    expect(saves).toEqual([]);
+
+    await open.press('Enter');
+    await record();
+    if (scope === 'port') await choice.selectOption({ label: 'Net notice' });
+    await minutes.fill('17');
+    await expect(save).toHaveCount(1);
+    await expect(dialog.getByRole('button', { name: 'Discard', exact: true })).toHaveCount(1);
+    await save.press('Enter');
+    await expect(dialog).toHaveCount(0);
+    expect(saves).toHaveLength(1);
+    expect(configurationWrites).toEqual([]);
+    const { pcm_s16le_8000: pcm, ...fields } = saves[0];
+    expect(fields).toEqual(scope === 'port' ? { port, member: id, minutes: 17 } : { minutes: 17 });
+    const samples = Buffer.from(pcm, 'base64');
+    expect(samples.length).toBeGreaterThan(100);
+    expect(samples.length % 2).toBe(0);
+    expect(samples.some(value => value !== 0)).toBe(true);
+    await expect(page.getByText(id, { exact: true })).toHaveCount(0);
+  });
+}
+
+test('limited administrators can edit users without account or port lifecycle controls', async ({ page }) => {
+  const users = '/access/users/';
+  const keys = '/access/api-keys/';
+  const userHref = mount + users + 'operator/';
+  const usersList = list(mount + users, [
+    hal(userHref, { username: 'operator', managed: true, enabled: true, etag: '"user-revision"' }),
+    hal(mount + users + 'second/', { username: 'second', managed: true, enabled: true }),
+  ]);
+  await installAccessFixture(page, {
+    'rpt:access-users': link(mount + users), 'rpt:api-keys': link(mount + keys),
+    'rpt:access-roles': link(mount + '/access/roles/'),
+    'rpt:access-role-groups': link(mount + '/access/role-groups/'),
+  }, {}, {
+    [mount + users]: usersList,
+    [mount + keys]: list(mount + keys, []),
+    [mount + '/access/roles/']: list(mount + '/access/roles/', []),
+    [mount + '/access/role-groups/']: list(mount + '/access/role-groups/', []),
+  }, { account_lifecycle: false, port_management: false, system_administration: false, issue_api_keys: false });
+
+  await page.goto('/');
+  const card = page.getByRole('group', { name: '2 m repeater', exact: true });
+  await expect(card).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Add Port', exact: true })).toHaveCount(0);
+  await card.getByRole('button', { name: /Actions for/ }).press('Enter');
+  await expect(card.getByRole('menuitem', { name: /Remove/ })).toHaveCount(0);
+  await card.getByRole('button', { name: /Actions for/ }).press('Escape');
+  const panel = await openNavigationPage(page, 'Settings', 'Users and API Keys');
+  await expect(panel.getByRole('rowheader', { name: 'operator', exact: true })).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Add user', exact: true })).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: 'Create API key', exact: true })).toHaveCount(0);
+  const editor = await profileAction(page, panel, 'operator', true);
+  await expect(editor.getByLabel('New password')).toHaveAttribute('type', 'password');
+});

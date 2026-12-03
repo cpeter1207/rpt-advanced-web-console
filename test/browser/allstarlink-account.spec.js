@@ -1,0 +1,102 @@
+import { Buffer } from 'node:buffer';
+import { readFile } from 'node:fs/promises';
+import { expect, test } from './runner.js';
+import { allStarLinkFixture } from './allstarlink-fixture.js';
+
+test('AllStarLink identity comes first and only a changed password is written', async ({ page }) => {
+  const replacement = globalThis.crypto.randomUUID();
+  const { editor, writes } = await allStarLinkFixture(page, {
+    configuration: { callsign: 'N0CALL', node_number: 123457, iax: { local_port: 4569 } }, replacement,
+  });
+  const password = editor.getByLabel('Password', { exact: true });
+  await expect(password).toHaveAttribute('type', 'password');
+  await expect(password).not.toHaveValue('');
+  const primary = editor.locator('details').first();
+  await expect(primary.locator('summary')).toHaveText('Account');
+  await expect(primary).toHaveAttribute('open', '');
+  await expect(editor.locator('details[open]')).toHaveCount(1);
+  const editable = primary.locator('input:visible:not([type="hidden"])');
+  await expect(editable).toHaveCount(3);
+  expect(await editable.evaluateAll(inputs => inputs.map(input => input.labels[0]?.textContent))).toEqual([
+    'Node number', 'Callsign', 'Password',
+  ]);
+  const save = editor.getByRole('button', { name: 'Save', exact: true });
+  await expect(save).toBeDisabled();
+  await editor.getByLabel('Callsign', { exact: true }).fill('N0FIX');
+  await save.click();
+  await expect.poll(() => writes.length).toBe(1);
+  expect(writes[0]).toEqual({ method: 'PATCH', patch: [
+    { op: 'replace', path: '/configuration/callsign', value: 'N0FIX' },
+  ] });
+  await expect(save).toBeDisabled();
+  await password.fill(replacement);
+  await save.click();
+  await expect.poll(() => writes.length).toBe(2);
+  expect(writes[1]).toEqual({ method: 'PATCH', patch: [
+    { path: '/configuration/credentials/password', matched: true },
+  ] });
+  await expect(password).not.toHaveValue(replacement);
+
+  const registration = editor.locator('summary').filter({ hasText: /^IAX Registration$/ });
+  const dialog = registration.locator('..');
+  await expect(dialog).not.toHaveAttribute('open', '');
+  await registration.press('Enter');
+  await expect(dialog).toHaveAttribute('open', '');
+  await expect(dialog.getByLabel('Local port', { exact: true })).toHaveValue('4569');
+  await dialog.getByLabel('Local port', { exact: true }).fill('4570');
+  await registration.press('Space');
+  await expect(dialog).not.toHaveAttribute('open', '');
+  await expect(registration).toBeFocused();
+  await save.click();
+  await expect.poll(() => writes.length).toBe(3);
+  expect(writes[2]).toEqual({ method: 'PATCH', patch: [
+    { op: 'replace', path: '/configuration/iax/local_port', value: 4570 },
+  ] });
+});
+
+test('adding AllStarLink accepts a password with the new identity', async ({ page }) => {
+  const replacement = globalThis.crypto.randomUUID();
+  const { editor, writes } = await allStarLinkFixture(page, { replacement });
+  await expect(editor.getByLabel('Callsign', { exact: true })).toHaveValue('N0CALL/R');
+  await editor.getByLabel('Node number', { exact: true }).fill('123457');
+  await editor.getByLabel('Password', { exact: true }).fill(replacement);
+  await expect(editor.getByRole('button', { name: 'Reset to Defaults', exact: true })).toBeVisible();
+  await expect(editor.getByRole('button', { name: 'Remove resource', exact: true })).toHaveCount(0);
+  await editor.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => writes.length).toBe(1);
+  expect(writes[0]).toEqual({ method: 'POST', configuration: { callsign: 'N0CALL/R', node_number: 123457 },
+    passwordMatched: true });
+});
+
+test('the AllStarLink directory file is staged and downloads with its original bytes', async ({ page }) => {
+  const { editor, writes } = await allStarLinkFixture(page, {
+    configuration: { callsign: 'N0CALL', node_number: 123457, directory_file: '/var/lib/rpt/legacy-directory.conf' },
+  });
+  const open = editor.locator('summary').filter({ hasText: /^Directory$/ });
+  const dialog = open.locator('..');
+  const download = dialog.getByRole('button', { name: 'Download directory file', exact: true });
+  const choose = dialog.getByLabel('Upload directory file', { exact: true });
+  await open.click();
+  await expect(download).toBeDisabled();
+  await expect(dialog.getByLabel('Server file path', { exact: true })).toHaveValue('/var/lib/rpt/legacy-directory.conf');
+  await choose.setInputFiles({ name: 'oversized.conf', mimeType: 'text/plain', buffer: Buffer.alloc(524289) });
+  await expect(dialog.getByRole('alert')).toContainText('512');
+  await choose.setInputFiles({ name: 'bad-encoding.conf', mimeType: 'text/plain', buffer: Buffer.from([255]) });
+  await expect(dialog.getByRole('alert')).toContainText('UTF-8');
+  const contents = '[extnodes]\r\n; Montréal\r\n0741=radio@nodes.example.org:4569/0741,192.0.2.8\r\n';
+  await choose.setInputFiles({ name: 'extnodes.conf', mimeType: 'text/plain', buffer: Buffer.from(contents) });
+  await expect(download).toBeEnabled();
+  await expect(dialog.getByText(/Selected.*extnodes.conf/)).toBeVisible();
+  const exported = page.waitForEvent('download');
+  await download.click();
+  const file = await exported;
+  expect(file.suggestedFilename()).toBe('allstarlink-directory.conf');
+  expect(await readFile(await file.path(), 'utf8')).toBe(contents);
+  await open.click();
+  expect(writes).toHaveLength(0);
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => writes.length).toBe(1);
+  expect(writes[0]).toEqual({ method: 'PATCH', patch: [
+    { op: 'add', path: '/configuration/directory_file_contents', value: contents },
+  ] });
+});

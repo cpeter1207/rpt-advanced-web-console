@@ -1,0 +1,648 @@
+import { readFileSync } from 'node:fs';
+import { expect, test } from './runner.js';
+import { accountMenu, chooseAccountAction, installFixture, openConfigurationTask, port } from './fixture.js';
+
+const { $defs } = JSON.parse(readFileSync(new URL('../../contracts/repeater-management.schema.json', import.meta.url), 'utf8'));
+const api = '/api/v1/';
+const site = api + 'configuration/site/';
+const events = site + 'schedule/events/';
+const permanentGroups = site + 'permanent-groups/';
+const id = 'd7356f32-0596-4a3d-b5b1-9e3274611f01';
+const eventPath = events + id + '/';
+const link = href => ({ href });
+const eveningGroup = permanentGroups + 'e40a7b34-95fb-404c-a8c9-7cd28b3451b9/';
+const backupGroup = permanentGroups + '5d73400c-223b-4cef-9990-006d6ba5ab0e/';
+const savedGroups = {
+  [permanentGroups]: { _links: { item: [link(eveningGroup), link(backupGroup)] } },
+  [eveningGroup]: { key: 'evening-links', configuration: { group_name: 'Evening links', remote_node: ['55555'] } },
+  [backupGroup]: { key: 'backup-links', configuration: { group_name: 'Backup links', remote_node: ['55556'] } },
+};
+
+const eventTitle = 'evening-net';
+const eventTable = page => page.getByRole('table', { name: 'Scheduled Events', exact: true });
+const eventDialog = page => page.getByRole('dialog', { name: eventTitle, exact: true });
+
+const frequency = group => group.getByRole('combobox', { name: 'Frequency', exact: true }).first();
+const startBoundary = scope => scope.getByRole('group', { name: 'Start', exact: true });
+const endBoundary = scope => scope.getByRole('group', { name: 'End', exact: true });
+const boundaryToggle = (scope, name) => scope.locator('details > summary').filter({ hasText: new RegExp('^' + name + '$') });
+
+async function openEnd(scope) {
+  const toggle = boundaryToggle(scope, 'End');
+  if (!await toggle.evaluate(element => element.parentElement.open)) await toggle.press('Enter');
+  return endBoundary(scope);
+}
+
+async function customTime(group, name) {
+  await frequency(group).selectOption({ label: 'Custom schedule' });
+  return group.getByRole('textbox', { name, exact: true });
+}
+
+const enabledStartup = group => frequency(group).locator('option[value="controller_start"]:enabled');
+
+async function discardScheduledDraft(page, calls) {
+  await eventDialog(page).getByRole('button', { name: 'Discard', exact: true }).press('Enter');
+  await expect(eventDialog(page)).toHaveCount(0);
+  await expect(accountMenu(eventTable(page), eventTitle)).toBeFocused();
+  expect(calls).toHaveLength(0);
+  await chooseAccountAction(page, eventTitle, 'Edit', eventTable(page));
+}
+
+async function scheduledEvent(page, authored, applyWrite, referenceResources = {}, referenceSchemas = {}) {
+  const profile = api + 'profiles/event/';
+  const schema = api + 'schemas/event/';
+  const effective = api + 'effective/site/schedule/events/' + id + '/';
+  const openapi = api + 'openapi.json';
+  const calls = [];
+  const macros = site + 'command/macros/';
+  const messages = site + 'telemetry/messages/';
+  await installFixture(page, { resources: {
+    [api]: { _links: { 'rpt:site': link(site), describedby: link(openapi) } },
+    [site]: { configuration: { name: 'Fixture station' }, _links: {
+      'rpt:sections': [link(events)], 'rpt:events': link(events),
+      ...(referenceResources[macros] && { 'rpt:macros': link(macros), 'rpt:messages': link(messages) }),
+      ...(referenceResources[permanentGroups] && { 'rpt:permanent-groups': link(permanentGroups) }),
+    } },
+    ...referenceResources,
+    [events]: { configuration: { members: [id] }, _links: { item: [link(eventPath)] } },
+    [profile]: { profile: 'event', _links: { describedby: link(schema) } },
+    [schema]: { ...$defs.event, $defs: { eventStartBoundary: $defs.eventStartBoundary,
+      eventBoundary: $defs.eventBoundary, eventWarning: $defs.eventWarning, hronExpression: $defs.hronExpression,
+      replacementGroupKeys: $defs.replacementGroupKeys } },
+    [openapi]: { servers: [{ url: api }], paths: {
+      ...Object.fromEntries(Object.entries(referenceSchemas).map(([url, schema]) => [
+        url.slice(api.length - 1), { get: {}, post: {
+          parameters: [{ in: 'header', name: 'If-Match', required: true }],
+          requestBody: { content: { 'application/hal+json': { schema } } },
+        } },
+      ])),
+      '/configuration/site/schedule/events/{member}/': { get: {}, patch: {
+        parameters: [{ in: 'header', name: 'If-Match', required: true }],
+        requestBody: { content: { 'application/json-patch+json': { schema: { type: 'array' } } } },
+      } },
+    } },
+  } });
+  for (const url of Object.keys(referenceSchemas)) {
+    await page.route('**' + url, route => route.fulfill({
+      headers: { ETag: '"nested-draft"' }, json: referenceResources[url],
+    }));
+  }
+  await page.route('**' + effective, route => route.fulfill({ json: { id, key: 'evening-net', ...authored } }));
+  await page.route('**' + eventPath, route => {
+    const request = route.request();
+    if (request.method() === 'PATCH') {
+      const body = request.postDataJSON();
+      calls.push({ etag: request.headers()['if-match'], body });
+      if (applyWrite) authored = applyWrite(authored, body);
+      return route.fulfill({ status: 202, json: { desired_revision: 'next' } });
+    }
+    return route.fulfill({ headers: { ETag: calls.length ? '"event-saved"' : '"event-draft"' }, json: {
+      id, key: 'evening-net', ...authored, _links: { profile: link(profile), self: link(eventPath), 'rpt:effective': link(effective) },
+    } });
+  });
+  await page.goto('/?view=configuration');
+  const panel = await openConfigurationTask(page, 'Station', 'Scheduled Events');
+  const table = panel.getByRole('table', { name: 'Scheduled Events', exact: true });
+  await expect(table.getByRole('columnheader')).toHaveText(['Name', 'Start', 'End', 'Actions']);
+  const row = table.getByRole('row', { name: /evening-net/ });
+  if (authored.start?.at && authored.start.at !== 'controller_start') await expect(row).toContainText(authored.start.at);
+  if (authored.end?.at) await expect(row).toContainText(authored.end.at);
+  await chooseAccountAction(page, eventTitle, 'Edit', table);
+  const dialog = eventDialog(page);
+  const named = dialog.getByRole('textbox', { name: 'Name', exact: true });
+  await expect(named).toHaveValue(eventTitle);
+  await expect(named).toBeEditable();
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toHaveCount(1);
+  await expect(dialog.getByRole('button', { name: 'Discard', exact: true })).toHaveCount(1);
+  await expect(dialog.getByRole('button', { name: /^(Close|Done|Create member|Discard draft)$/ })).toHaveCount(0);
+  return calls;
+}
+
+test('a paired event validates the grouped calendar fields and preserves their exact expressions', async ({ page }) => {
+  const calls = await scheduledEvent(page, {
+    start: { at: 'every day at 19:00 in America/Chicago', macro: 'notice',
+      warnings: [{ at: 'every day at 18:55 in Europe/London', macro: 'notice' }] },
+    end: { at: 'every day at 20:00 in America/New_York', macro: 'notice' },
+  });
+  const start = startBoundary(page);
+  const end = await openEnd(page);
+  const warnings = start.getByRole('group', { name: 'Warnings', exact: true });
+  await expect(warnings.getByRole('button', { name: 'Add Warning', exact: true })).toBeVisible();
+  const startTime = await customTime(start, 'Start time');
+  const endTime = await customTime(end, 'End time');
+  const warningTime = await customTime(warnings, 'Start warning time');
+  const save = page.getByRole('button', { name: 'Save' });
+  const startEdit = 'every weekday at 19:05 in America/Chicago';
+  const endEdit = 'every weekday at 20:15 in America/New_York';
+  const warningEdit = 'every weekday at 18:50 in Europe/London';
+
+  await expect(enabledStartup(start)).toHaveCount(0);
+  await expect(startTime).toHaveAttribute('maxlength', '4096');
+  await expect(endTime).toHaveAttribute('maxlength', '4096');
+  await expect(endTime).toHaveJSProperty('required', true);
+  await expect(warningTime).toHaveAccessibleDescription(/local time zone.*calendar expression/);
+  await startTime.fill('');
+  await save.click();
+  const alert = page.getByRole('alert');
+  await expect(alert.getByRole('button', { name: 'Start time' })).toBeVisible();
+  await startTime.fill('controller_start');
+  await save.click();
+  await expect(alert.getByRole('button', { name: 'Start time' })).toBeVisible();
+  await expect(boundaryToggle(page, 'End').locator('..')).toHaveJSProperty('open', true);
+  await expect(endTime).toHaveValue('every day at 20:00 in America/New_York');
+  await startTime.fill(startEdit);
+  await endTime.fill('controller_start');
+  await warningTime.fill('controller_start');
+  await save.click();
+  await expect(alert.getByRole('button', { name: 'End time', exact: true })).toBeVisible();
+  await alert.getByRole('button', { name: 'Start warning time', exact: true }).click();
+  await expect(warningTime).toBeFocused();
+  await expect(warningTime).toHaveAttribute('aria-invalid', 'true');
+  expect(calls).toHaveLength(0);
+
+  await endTime.fill(endEdit);
+  await warningTime.fill(warningEdit);
+  expect(calls).toHaveLength(0);
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect.poll(() => calls.length).toBe(1);
+  expect(calls).toEqual([{ etag: '"event-draft"', body: [
+    { op: 'replace', path: '/end/at', value: endEdit },
+    { op: 'replace', path: '/start/at', value: startEdit },
+    { op: 'replace', path: '/start/warnings/0/at', value: warningEdit },
+  ] }]);
+});
+
+test('a scheduled event edits its display name, recurrence builders and replacement groups', async ({ page }) => {
+  const displayName = 'Evening repeater schedule';
+  const groupKeys = ['evening-links', 'backup-links'];
+  const nextStart = 'every weekday at 19:05 in America/Chicago';
+  const nextEnd = 'every weekday at 20:15 in America/New_York';
+  const nextWarning = 'every monday, wednesday at 18:50 in Europe/London';
+  const source = {
+    start: { at: 'every weekday at 19:00 in America/Chicago', macro: 'open',
+      warnings: [{ at: 'every monday at 18:55 in Europe/London', macro: 'notice' }] },
+    end: { at: 'every weekday at 20:00 in America/New_York', macro: 'close' },
+    replace_permanent: 'evening-links',
+  };
+  const calls = await scheduledEvent(page, source, authored => ({
+    ...authored, name: displayName, replace_permanent: groupKeys,
+    start: { ...authored.start, at: nextStart, warnings: [{ ...authored.start.warnings[0], at: nextWarning }] },
+    end: { ...authored.end, at: nextEnd },
+  }), savedGroups);
+  const dialog = eventDialog(page);
+  const start = startBoundary(dialog);
+  const endToggle = boundaryToggle(dialog, 'End');
+  await expect(start).toBeVisible();
+  await expect(boundaryToggle(dialog, 'Start').locator('..')).toHaveJSProperty('open', true);
+  await expect(endToggle.locator('..')).toHaveJSProperty('open', false);
+  await expect(endBoundary(dialog)).toHaveCount(0);
+
+  const name = dialog.getByRole('textbox', { name: 'Name', exact: true });
+  await expect(name).toHaveCount(1);
+  await name.fill(displayName);
+  for (const label of ['Daily', 'Weekdays', 'Weekends', 'Selected weekdays', 'Monthly', 'Once', 'Custom schedule']) {
+    await expect(frequency(start).getByRole('option', { name: label, exact: true })).toHaveCount(1);
+  }
+  await expect(frequency(start)).toHaveValue('weekday');
+  await expect(start.getByRole('combobox', { name: 'Time zone', exact: true }).first()).toHaveValue('America/Chicago');
+  const startTime = start.getByLabel('Start time', { exact: true });
+  await expect(startTime).toHaveAttribute('type', 'time');
+  await expect(startTime).toHaveValue('19:00');
+  await startTime.fill('19:05');
+
+  const warnings = start.getByRole('group', { name: 'Warnings', exact: true });
+  await expect(frequency(warnings)).toHaveValue('weekly');
+  await expect(warnings.getByRole('checkbox', { name: 'Monday', exact: true })).toBeChecked();
+  await warnings.getByRole('checkbox', { name: 'Wednesday', exact: true }).check();
+  const warningTime = warnings.getByLabel('Start warning time', { exact: true });
+  await expect(warningTime).toHaveAttribute('type', 'time');
+  await warningTime.fill('18:50');
+
+  const end = await openEnd(dialog);
+  await expect(frequency(end)).toHaveValue('weekday');
+  const endTime = end.getByLabel('End time', { exact: true });
+  await expect(endTime).toHaveAttribute('type', 'time');
+  await endTime.fill('20:15');
+
+  const replacements = dialog.getByRole('group', { name: 'Replace permanent', exact: true });
+  await expect(replacements.getByRole('checkbox', { name: 'Evening links', exact: true })).toBeChecked();
+  await replacements.getByRole('checkbox', { name: 'Backup links', exact: true }).check();
+  await expect(replacements).not.toContainText(eveningGroup.split('/').at(-2));
+  await expect(replacements).not.toContainText(backupGroup.split('/').at(-2));
+  expect(calls).toHaveLength(0);
+  const readback = page.waitForResponse(response => new URL(response.url()).pathname ===
+    '/api/v1/effective/site/schedule/events/' + id + '/' && response.ok());
+  await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  const saved = await (await readback).json();
+  expect(saved).toMatchObject({ id, key: eventTitle, name: displayName });
+  const body = calls[0]?.body;
+  expect(calls).toHaveLength(1);
+  expect(calls[0].etag).toBe('"event-draft"');
+  expect(body).toHaveLength(5);
+  expect(body).toEqual(expect.arrayContaining([
+    { op: 'add', path: '/name', value: displayName },
+    { op: 'replace', path: '/start/at', value: nextStart },
+    { op: 'replace', path: '/end/at', value: nextEnd },
+    { op: 'replace', path: '/start/warnings/0/at', value: nextWarning },
+    { op: 'replace', path: '/replace_permanent', value: expect.arrayContaining(groupKeys) },
+  ]));
+  expect(body.find(change => change.path === '/replace_permanent').value).toHaveLength(2);
+  await page.keyboard.press('Escape');
+  const row = eventTable(page).getByRole('row').filter({ has: page.getByRole('rowheader', { name: displayName, exact: true }) });
+  await expect(row).toContainText(nextStart);
+});
+
+test('an advanced schedule survives an unrelated event edit verbatim', async ({ page }) => {
+  const expression = 'every month on the first monday at 10:00 in America/Chicago';
+  const calls = await scheduledEvent(page, { start: { at: expression, macro: 'notice' } });
+  const dialog = eventDialog(page);
+  const start = startBoundary(dialog);
+  await expect(frequency(start)).toHaveValue('custom');
+  await expect(start.getByRole('textbox', { name: 'Start time', exact: true })).toHaveValue(expression);
+  await expect(boundaryToggle(dialog, 'End').locator('..')).toHaveJSProperty('open', false);
+  await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill('Morning net');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls).toEqual([{ etag: '"event-draft"', body: [
+    { op: 'add', path: '/name', value: 'Morning net' },
+  ] }]);
+});
+
+test('event editors select named macros and reuse a configured warning message action', async ({ page }) => {
+  const macros = site + 'command/macros/';
+  const messages = site + 'telemetry/messages/';
+  const refs = {
+    [macros]: { _links: { item: [link(macros + 'alternate/'), link(macros + 'warning/')] } },
+    [macros + 'alternate/']: { key: 'alternate', configuration: { actions: [{ action: 'pause' }] } },
+    [macros + 'warning/']: { key: 'warning', configuration: { actions: [
+      { action: 'message', message: '{ net-opening }', destination: 'local' },
+    ] } },
+    [messages]: { _links: { item: [link(messages + 'net-opening/')] } },
+    [messages + 'net-opening/']: { key: 'net-opening', configuration: { content: 'The net is about to begin.' } },
+  };
+  const intermediate = 'every day at 19:05 in America/Chicago';
+  const initial = 'every day at 19:00 in America/Chicago';
+  const nestedCreate = (name, configuration) => ({ title: name + '-collection-create',
+    type: 'object', required: ['key', 'configuration'],
+    properties: { configuration, key: { type: 'string' } }, $defs });
+  const referenceWrites = [];
+  page.on('request', request => {
+    if (request.method() === 'POST') referenceWrites.push(new URL(request.url()).pathname);
+  });
+  const calls = await scheduledEvent(page, {
+    start: { at: initial, macro: 'old',
+      warnings: [{ at: 'every day at 18:55 in America/Chicago', macro: 'old' }] },
+    end: { at: 'every day at 20:00 in America/Chicago', macro: 'old' },
+  }, undefined, refs, {
+    [macros]: nestedCreate('macro', $defs.commandMacro),
+    [messages]: nestedCreate('message', $defs.message),
+  });
+  const dialog = page.getByRole('dialog', { name: 'evening-net' });
+  const boundaries = dialog.getByRole('group', { name: /^(Start|End)$/ });
+  await expect(boundaries.first()).toHaveAccessibleName('Start');
+  const start = boundaries.first();
+  const startTime = await customTime(start, 'Start time');
+  await startTime.fill(intermediate);
+  for (const title of ['Add macro', 'Add message']) {
+    const opener = start.getByRole('button', { name: title, exact: true }).first();
+    await opener.press('Enter');
+    const nested = page.getByRole('dialog', { name: title, exact: true });
+    await expect(nested.getByRole('button', { name: 'Save', exact: true })).toHaveCount(1);
+    await expect(nested.getByRole('button', { name: /^(Close|Done|Create member|Discard draft)$/ })).toHaveCount(0);
+    await nested.getByRole('textbox', { name: 'Name', exact: true }).fill('Discarded item');
+    await nested.getByRole('button', { name: 'Discard', exact: true }).press('Enter');
+    await expect(nested).toHaveCount(0);
+    await expect(opener).toBeFocused();
+    await expect(startTime).toHaveValue(intermediate);
+  }
+  expect(referenceWrites).toHaveLength(0);
+  expect(calls).toHaveLength(0);
+  await startTime.fill(initial);
+  await start.getByRole('combobox', { name: 'Start macro' }).selectOption({ label: 'alternate' });
+  await start.getByRole('combobox', { name: 'Warning message' }).selectOption({ label: 'net-opening' });
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => calls[0]?.body).toEqual([
+    { op: 'replace', path: '/start/macro', value: 'alternate' },
+    { op: 'replace', path: '/start/warnings/0/macro', value: 'warning' },
+  ]);
+});
+
+test('removing a saved scheduled end preserves the start and submits one conditional change', async ({ page }) => {
+  const start = { at: 'every day at 19:00 in America/Chicago', macro: 'notice',
+    warnings: [{ at: 'every day at 18:50 in America/Chicago', macro: 'warning' }] };
+  const end = { at: 'every day at 20:00 in America/Chicago', macro: 'close', politeness_minutes: 5 };
+  const patch = [{ op: 'remove', path: '/end' }];
+  const calls = await scheduledEvent(page, { start, end, sequence_number: 3, restart_recovery: false }, (saved, operations) => {
+    expect(operations).toEqual(patch);
+    const next = { ...saved };
+    delete next.end;
+    return next;
+  });
+  const group = await openEnd(page);
+  const remove = group.getByRole('button', { name: 'Remove local end', exact: true });
+  const endTime = group.getByLabel('End time', { exact: true });
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  const minutes = group.getByRole('spinbutton', { name: 'Politeness minutes', exact: true });
+  await minutes.fill('-1');
+  await remove.press('Enter');
+  await expect(group).toBeFocused();
+  await expect(minutes).toHaveValue('');
+  await expect(endTime).toHaveValue('');
+  await expect(endTime).toHaveJSProperty('required', false);
+  await discardScheduledDraft(page, calls);
+  await openEnd(page);
+  const custom = await customTime(group, 'End time');
+  await expect(custom).toHaveValue(end.at);
+  await expect(minutes).toHaveValue('5');
+  await remove.press('Enter');
+
+  const recovery = page.getByRole('checkbox', { name: 'Restart recovery', exact: true });
+  await recovery.check();
+  await save.press('Enter');
+  await expect(page.getByRole('alert').getByRole('button', { name: 'End time', exact: true })).toBeVisible();
+  await recovery.uncheck();
+  expect(calls).toHaveLength(0);
+  const readback = page.waitForResponse(response => new URL(response.url()).pathname ===
+    '/api/v1/effective/site/schedule/events/' + id + '/' && response.ok());
+  await save.press('Enter');
+  const applied = await (await readback).json();
+  expect(applied).toMatchObject({ start, sequence_number: 3 });
+  expect(applied).not.toHaveProperty('end');
+  await expect.poll(() => calls).toEqual([{ etag: '"event-draft"', body: patch }]);
+  await expect(save).toBeDisabled();
+  await openEnd(page);
+  await expect(remove).toHaveCount(0);
+  await expect(endTime).toHaveValue('');
+  const actualStart = await customTime(startBoundary(page), 'Start time');
+  const warnings = startBoundary(page).getByRole('group', { name: 'Warnings', exact: true });
+  const actualWarning = await customTime(warnings, 'Start warning time');
+  await expect(actualStart).toHaveValue(start.at);
+  await expect(actualWarning).toHaveValue(start.warnings[0].at);
+  await expect(page.getByRole('spinbutton', { name: 'Sequence number', exact: true })).toHaveValue('3');
+});
+
+test('the controller-start trigger changes only the start occurrence', async ({ page }) => {
+  const calls = await scheduledEvent(page, {
+    start: { at: 'every day at 19:00 in America/Chicago', macro: 'notice' },
+  });
+  const start = startBoundary(page);
+  const end = await openEnd(page);
+  const endTime = end.getByLabel('End time', { exact: true });
+
+  await expect(endTime).toHaveJSProperty('required', false);
+  await end.getByRole('textbox', { name: 'End macro', exact: true }).fill('notice');
+  await expect(endTime).toHaveJSProperty('required', true);
+  await expect(enabledStartup(start)).toHaveCount(0);
+  await discardScheduledDraft(page, calls);
+
+  await frequency(start).selectOption({ label: 'When the controller starts' });
+  await expect(frequency(start)).toHaveValue('controller_start');
+  await expect(boundaryToggle(page, 'End')).toHaveCount(0);
+  expect(calls).toHaveLength(0);
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect.poll(() => calls.length).toBe(1);
+  expect(calls).toEqual([{ etag: '"event-draft"', body: [
+    { op: 'replace', path: '/start/at', value: 'controller_start' },
+  ] }]);
+});
+
+test('restart recovery and permanent group replacement require a scheduled end', async ({ page }) => {
+  const calls = await scheduledEvent(page, {
+    start: { at: 'every day at 19:00 in America/Chicago', macro: 'notice' },
+  }, undefined, savedGroups);
+  const recovery = page.getByRole('checkbox', { name: 'Restart recovery', exact: true });
+  const group = page.getByRole('group', { name: 'Replace permanent', exact: true })
+    .getByRole('checkbox', { name: 'Evening links', exact: true });
+  const start = startBoundary(page);
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  const end = endBoundary(page);
+  const time = end.getByLabel('End time', { exact: true });
+  const macro = end.getByRole('textbox', { name: 'End macro', exact: true });
+
+  await expect(boundaryToggle(page, 'End').locator('..')).toHaveJSProperty('open', false);
+  await recovery.check();
+  await save.press('Enter');
+  const alert = page.getByRole('alert');
+  await alert.getByRole('button', { name: 'End time', exact: true }).press('Enter');
+  await expect(time).toBeFocused();
+  await expect(alert.getByRole('button', { name: 'End macro', exact: true })).toBeVisible();
+  await expect(enabledStartup(start)).toHaveCount(0);
+  expect(calls).toHaveLength(0);
+  await recovery.uncheck();
+  await expect(time).toHaveJSProperty('required', false);
+  await expect(macro).toHaveJSProperty('required', false);
+  await expect(enabledStartup(start)).toHaveCount(1);
+
+  await group.check();
+  await save.press('Enter');
+  await alert.getByRole('button', { name: 'End macro', exact: true }).press('Enter');
+  await expect(macro).toBeFocused();
+  await expect(time).toHaveJSProperty('required', true);
+  await expect(enabledStartup(start)).toHaveCount(0);
+  expect(calls).toHaveLength(0);
+  await discardScheduledDraft(page, calls);
+  await expect(group).not.toBeChecked();
+  await frequency(start).selectOption({ label: 'When the controller starts' });
+  await group.check();
+  await save.press('Enter');
+  await alert.getByRole('button', { name: 'Start time', exact: true }).press('Enter');
+  await expect(frequency(start)).toBeFocused();
+  expect(calls).toHaveLength(0);
+  await discardScheduledDraft(page, calls);
+  await frequency(start).selectOption({ label: 'When the controller starts' });
+  await save.press('Enter');
+  await expect.poll(() => calls).toEqual([{ etag: '"event-draft"', body: [
+    { op: 'replace', path: '/start/at', value: 'controller_start' },
+  ] }]);
+});
+
+test('clearing the optional end time keeps a new schedule start-only', async ({ page }) => {
+  const openapi = api + 'openapi.json';
+  const event = $defs.event;
+  const create = { ...event, title: 'event-collection-create',
+    properties: { ...event.properties, key: { type: 'string' } }, required: ['key'],
+    $defs: { eventStartBoundary: $defs.eventStartBoundary, eventBoundary: $defs.eventBoundary,
+      eventWarning: $defs.eventWarning, hronExpression: $defs.hronExpression,
+      replacementGroupKeys: $defs.replacementGroupKeys } };
+  const calls = [];
+  await installFixture(page, { resources: {
+    [api]: { _links: { 'rpt:site': link(site), describedby: link(openapi) } },
+    [site]: { configuration: { name: 'Fixture station' }, _links: { 'rpt:events': link(events) } },
+    [openapi]: { servers: [{ url: api }], paths: { '/configuration/site/schedule/events/': {
+      get: {}, post: { requestBody: { content: { 'application/hal+json': { schema: create } } } },
+    } } },
+  } });
+  await page.route('**' + events, route => {
+    const request = route.request();
+    if (request.method() === 'GET') return route.fulfill({ headers: { ETag: '"event-collection"' }, json: {
+      configuration: { members: [] }, _links: { self: link(events), item: [] },
+    } });
+    calls.push(request.postDataJSON());
+    return route.fulfill({ status: 201, json: { desired_revision: 'new-event', _links: { up: link(events) } } });
+  });
+  await page.goto('/?view=configuration');
+  const section = await openConfigurationTask(page, 'Station', 'Scheduled Events');
+  await section.getByRole('button', { name: 'Add scheduled event', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: 'Add scheduled event', exact: true });
+  const draft = editor.getByRole('group', { name: 'Settings', exact: true });
+  await expect(draft.getByRole('button', { name: /Override/ })).toHaveCount(0);
+  await expect(draft.getByRole('textbox', { name: 'Name', exact: true })).toHaveJSProperty('required', true);
+  const end = await openEnd(draft);
+  const endTime = await customTime(end, 'End time');
+  const endMacro = end.getByRole('textbox', { name: 'End macro', exact: true });
+  await expect(endTime).toHaveValue('');
+  await expect(endTime).toHaveJSProperty('required', false);
+  await expect(endMacro).toHaveJSProperty('required', false);
+  await draft.getByRole('textbox', { name: 'Name', exact: true }).fill('evening-net');
+  const at = 'every day at 19:00 in America/Chicago';
+  await (await customTime(startBoundary(draft), 'Start time')).fill(at);
+  await draft.getByRole('textbox', { name: 'Start macro', exact: true }).fill('notice');
+
+  await endTime.fill('every day at 20:00 in America/Chicago');
+  await expect(endMacro).toHaveJSProperty('required', true);
+  await endMacro.fill('close-net');
+  await endTime.clear();
+  await expect(endTime).toHaveValue('');
+  await expect(endMacro).toHaveValue('close-net');
+  await expect(endTime).toHaveJSProperty('required', true);
+  await draft.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await editor.getByRole('alert').getByRole('button', { name: 'End time', exact: true }).press('Enter');
+  await expect(endTime).toBeFocused();
+  expect(calls).toHaveLength(0);
+  await endMacro.clear();
+  await expect(endTime).toHaveJSProperty('required', false);
+  await expect(endMacro).toHaveJSProperty('required', false);
+  expect(calls).toHaveLength(0);
+  await draft.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => calls).toEqual([{ key: 'evening-net', start: { at, macro: 'notice' } }]);
+});
+
+test('adding an end time requires its end macro before a scheduled event can be saved', async ({ page }) => {
+  const calls = await scheduledEvent(page, {
+    start: { at: 'every day at 19:00 in America/Chicago', macro: 'notice' },
+  });
+  const end = await openEnd(page);
+  const endTime = await customTime(end, 'End time');
+  const endMacro = end.getByRole('textbox', { name: 'End macro', exact: true });
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  await expect(endMacro).toHaveJSProperty('required', false);
+
+  const at = 'every day at 20:00 in America/Chicago';
+  await endTime.fill(at);
+  await save.click();
+  const macroError = page.getByRole('alert').getByRole('button', { name: 'End macro', exact: true });
+  await expect(macroError).toBeVisible();
+  await macroError.click();
+  await expect(endMacro).toBeFocused();
+  await expect(endMacro).toHaveAccessibleDescription('Provide a value for this field.');
+  await expect(endTime).toHaveValue(at);
+  expect(calls).toHaveLength(0);
+
+  await endMacro.fill('notice');
+  expect(calls).toHaveLength(0);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => calls).toEqual([{ etag: '"event-draft"', body: [
+    { op: 'add', path: '/end', value: { at, macro: 'notice' } },
+  ] }]);
+});
+
+test('saving an inherited schedule event posts only the changed root-level boundary on the port', async ({ page }) => {
+  const owner = api + 'configuration/ports/' + port + '/';
+  const collection = owner + 'schedule/events/';
+  const effective = url => url.replace('/configuration/', '/effective/');
+  const localId = 'd7356f32-0596-4a3d-b5b1-9e3274611f02';
+  const localEvent = collection + localId + '/';
+  const inheritedEvent = effective(collection) + id + '/';
+  const key = 'evening-net';
+  const at = 'every day at 19:00 in America/Chicago';
+  const changed = 'every day at 19:05 in America/Chicago';
+  const start = { at, macro: 'notice' };
+  const profile = api + 'profiles/event/';
+  const schema = api + 'schemas/event/';
+  const openapi = api + 'openapi.json';
+  const media = 'application/hal+json';
+  const event = { ...$defs.event, title: 'event', $defs: { eventStartBoundary: $defs.eventStartBoundary,
+    eventBoundary: $defs.eventBoundary, eventWarning: $defs.eventWarning, hronExpression: $defs.hronExpression,
+      replacementGroupKeys: $defs.replacementGroupKeys } };
+  const create = { ...event, title: 'event-collection-create',
+    properties: { ...event.properties, key: { type: 'string' } }, required: ['key'] };
+  const writes = [];
+  let created = false;
+  const revision = () => created ? 'schedule-2' : 'schedule-1';
+
+  await installFixture(page, { resources: {
+    [api]: { _links: { 'rpt:site': link(site), 'rpt:ports': link(api + 'configuration/ports/'), describedby: link(openapi) } },
+    [owner]: { id: port, key: 'two-meters', configuration: { name: '2 m repeater' }, _links: { 'rpt:events': link(collection) } },
+    [site]: { configuration: { name: 'Fixture station' }, _links: { 'rpt:events': link(events) } },
+    [profile]: { profile: 'event', _links: { describedby: link(schema) } },
+    [schema]: event,
+    [openapi]: { servers: [{ url: api }], paths: {
+      '/configuration/ports/{port}/schedule/events/': {
+        get: {}, post: { parameters: [{ name: 'If-Match', in: 'header', required: true, schema: { type: 'string' } }],
+          requestBody: { content: { [media]: { schema: create } } } },
+      },
+      '/configuration/ports/{port}/schedule/events/{member}/': { get: {}, patch: {
+        parameters: [{ name: 'If-Match', in: 'header', required: true, schema: { type: 'string' } }],
+        requestBody: { content: { 'application/json-patch+json': { schema: { type: 'array' } } } },
+      } },
+    } },
+  } });
+  await page.route('**/api/v1/**', route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (request.method() !== 'GET') {
+      writes.push({ path, method: request.method(), contentType: request.headers()['content-type'],
+        etag: request.headers()['if-match'], body: request.postDataJSON() });
+      if (path !== collection || request.method() !== 'POST') return route.fulfill({ status: 405 });
+      if (request.headers()['if-match'] !== '"events-1"') return route.fulfill({ status: 412 });
+      created = true;
+      return route.fulfill({ status: 201, headers: { Location: localEvent }, json: {
+        created: localId, desired_revision: revision(), _links: { self: link(localEvent), up: link(collection) },
+      } });
+    }
+    const members = (url, ids, field) => ({ [field]: { members: ids },
+      _links: { self: link(url), item: ids.map(member => link(url + member + '/')),
+        ...(field === 'configuration' && { 'rpt:effective': link(effective(url)) }) } });
+    const flat = (member, fields, relations) => ({ id: member, key, ...fields, _links: { profile: link(profile), ...relations } });
+    const data = {
+      [events]: members(events, [id], 'configuration'),
+      [collection]: members(collection, created ? [localId] : [], 'configuration'),
+      [effective(collection)]: members(effective(collection), [created ? localId : id], 'effective'),
+      [eventPath]: flat(id, { start }, { 'rpt:effective': link(effective(eventPath)) }),
+      [effective(eventPath)]: flat(id, { start }, { 'rpt:source': link(eventPath) }),
+      [inheritedEvent]: !created && flat(id, { start }, { 'rpt:source': link(eventPath) }),
+      [localEvent]: created && flat(localId, { start: { at: changed } }, { 'rpt:effective': link(effective(localEvent)) }),
+      [effective(localEvent)]: created && flat(localId, { start: { ...start, at: changed } }, { 'rpt:source': link(localEvent) }),
+    };
+    if (!Object.hasOwn(data, path)) return route.fallback();
+    if (!data[path]) return route.fulfill({ status: 404 });
+    const etag = path === collection ? (created ? '"events-2"' : '"events-1"') : '"event-resource"';
+    return route.fulfill({ headers: { ETag: etag }, json: { ...data[path], meta: { configuration_revision: revision() } } });
+  });
+
+  await page.goto('/?view=configuration&port=' + port);
+  const panel = await openConfigurationTask(page, 'Station', 'Scheduled Events');
+  const table = panel.getByRole('table', { name: 'Scheduled Events', exact: true });
+  const row = table.getByRole('row', { name: /evening-net/ });
+  await expect(row).toContainText(at);
+  await chooseAccountAction(page, key, 'Edit', table);
+  const editor = page.getByRole('dialog', { name: key, exact: true });
+  const startTime = await customTime(startBoundary(editor), 'Start time');
+  const macro = editor.getByRole('textbox', { name: 'Start macro', exact: true });
+  const save = editor.getByRole('button', { name: 'Save', exact: true });
+  await expect(startTime).toHaveValue(at);
+  await expect(macro).toHaveValue('notice');
+  await expect(save).toBeDisabled();
+  await startTime.fill(changed);
+  await expect(save).toBeEnabled();
+  expect(writes).toEqual([]);
+  await save.press('Enter');
+  await expect.poll(() => writes).toEqual([{ path: collection, method: 'POST', contentType: media,
+    etag: '"events-1"', body: { key, start: { at: changed } } }]);
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText(changed);
+  await chooseAccountAction(page, key, 'Edit', table);
+  await customTime(startBoundary(editor), 'Start time');
+  await expect(startTime).toHaveValue(changed);
+  await expect(macro).toHaveValue('notice');
+  expect(new URL(page.url()).searchParams.get('port')).toBe(port);
+});

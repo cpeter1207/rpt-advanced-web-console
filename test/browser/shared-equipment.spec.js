@@ -1,0 +1,408 @@
+import { readFileSync } from 'node:fs';
+import { expect, test } from './runner.js';
+import { homeActionName, installFixture, openNavigationPage, port } from './fixture.js';
+
+const api = '/api/v1';
+const site = api + '/configuration/site/';
+const selected = api + '/configuration/ports/' + port + '/';
+const health = api + '/openapi.json';
+const link = href => ({ href });
+const { $defs } = JSON.parse(readFileSync(new URL('../../contracts/repeater-management.schema.json', import.meta.url), 'utf8'));
+const resourceSchema = (title, properties) => ({ type: 'object', title, required: ['configuration'],
+  properties: { configuration: { type: 'object', additionalProperties: false, properties } } });
+const writable = {
+  parameters: [{ name: 'If-Match', in: 'header', required: true }],
+  requestBody: { content: { 'application/json-patch+json': { schema: { type: 'array' } } } },
+};
+function profile(name, schema) {
+  const profile = api + '/profiles/' + name + '/';
+  const description = api + '/schemas/' + name + '/';
+  return { relation: link(profile), resources: {
+    [profile]: { profile: name, _links: { describedby: link(description) } },
+    [description]: schema,
+  } };
+}
+
+test('Station Equipment keeps port context while opening the shared input collection and port alarms', async ({ page }) => {
+  const input = site + 'inputs/';
+  const siteAlarms = site + 'alarms/';
+  const portAlarms = selected + 'alarms/';
+  const requests = [];
+  await installFixture(page, { resources: {
+    [site]: { configuration: { name: 'River County Radio' }, _links: {
+      'rpt:inputs': link(input), 'rpt:alarms': link(siteAlarms), 'rpt:devices': link(site + 'devices/'),
+    } },
+    [selected]: { id: port, key: 'two-meters', configuration: { name: '2 m repeater' },
+      _links: { 'rpt:alarms': link(portAlarms) } },
+  } });
+  await page.route('**/configuration/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (![input, siteAlarms, portAlarms].includes(path)) return route.fallback();
+    requests.push(path);
+    return route.fulfill({ json: { configuration: {}, _links: { self: link(path) } } });
+  });
+  await page.goto('/?view=configuration&port=' + port);
+  await expect(page.getByRole('navigation').getByRole('button', { name: 'Equipment', exact: true })).toHaveCount(0);
+  const panel = await openNavigationPage(page, 'Station', 'Equipment', 'Inputs', 'Inputs');
+  await expect(panel.getByRole('heading', { name: 'Inputs', exact: true })).toBeVisible();
+  await expect.poll(() => requests).toEqual([input]);
+  expect(new URL(page.url()).searchParams.get('port')).toBe(port);
+  await openNavigationPage(page, 'Station', 'Equipment', 'Alarms');
+  await expect(panel.getByRole('heading', { name: 'Alarms', exact: true })).toBeVisible();
+  await expect.poll(() => requests).toEqual([input, portAlarms]);
+});
+
+test('Device Settings lists discovered and disconnected devices and opens device-specific editors', async ({ page }) => {
+  const devices = site + 'devices/';
+  const serial = devices + 'adecd507-027c-4d8c-9fc7-a4e5c3ad3de6/';
+  const createSchema = api + '/schemas/device-collection-create/';
+  const schema = resourceSchema('device', $defs.device.properties);
+  const serialProfile = profile('device', schema);
+  const discovered = [
+    { type: 'parallel', device: '/dev/parport0', name: 'Parallel port 0', available: true,
+      pins: [{ pin: '4', directions: ['output'] }] },
+    { type: 'sound_chip_gpio', device: 'usb:board-a', name: 'Radio audio GPIO', available: true,
+      pins: [{ pin: '1', directions: ['input', 'output'] }] },
+  ];
+  const writes = [];
+  await installFixture(page, { resources: {
+    [api + '/']: { _links: { 'rpt:site': link(site), 'rpt:ports': link(api + '/configuration/ports/'), describedby: link(health) } },
+    [site]: { configuration: { name: 'River County Radio' }, _links: { 'rpt:devices': link(devices) } },
+    [createSchema]: { ...schema, title: 'device-collection-create',
+      properties: { ...schema.properties, key: { type: 'string' } }, required: ['configuration', 'key'] },
+    ...serialProfile.resources,
+    [health]: { servers: [{ url: api }], paths: {
+      '/configuration/site/devices/': { get: {}, post: { ...writable, requestBody: { content: {
+        'application/hal+json': { schema: { $ref: createSchema } },
+      } } } },
+      '/configuration/site/devices/{member}/': { get: {}, patch: writable },
+    } },
+  } });
+  await page.route('**' + serial, route => route.fulfill({ headers: { ETag: '"serial-1"' }, json: {
+    key: 'serial-legacy', configuration: { type: 'serial', device: '/dev/ttyUSB0', baud: 9600 },
+    _links: { self: link(serial), profile: serialProfile.relation },
+  } }));
+  await page.route('**' + devices, route => {
+    if (route.request().method() === 'POST') {
+      writes.push(route.request().postDataJSON());
+      return route.fulfill({ status: 201, json: { desired_revision: 'device-2' } });
+    }
+    return route.fulfill({ headers: { ETag: '"device-1"' }, json: { discovered,
+      _links: { self: link(devices), item: [link(serial)] } } });
+  });
+  await page.goto('/?view=configuration&task=devices');
+  const panel = page.getByRole('main').locator('.workspace-page');
+  const table = panel.getByRole('table', { name: 'Device Settings' });
+  const parallel = table.getByRole('row').filter({ hasText: 'Parallel port 0' });
+  const unplugged = table.getByRole('row').filter({ hasText: '/dev/ttyUSB0' });
+  const gpio = table.getByRole('row').filter({ hasText: 'Radio audio GPIO' });
+  await expect(unplugged).toContainText('Unavailable');
+  const serialButton = unplugged.getByRole('button', { name: homeActionName('/dev/ttyUSB0', 'Configure') });
+  await expect(serialButton).not.toHaveAttribute('aria-haspopup', 'menu');
+  await serialButton.press('Enter');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('group', { name: 'Configuration', exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole('spinbutton', { name: 'Baud rate' })).toHaveValue('9600');
+  await expect(dialog.getByRole('spinbutton', { name: 'Base address' })).toHaveCount(0);
+  const parity = dialog.getByRole('combobox', { name: 'Parity', exact: true });
+  await expect(parity.getByRole('option', { name: 'Mark', exact: true })).toHaveCount(1);
+  await expect(parity.getByRole('option', { name: 'Space', exact: true })).toHaveCount(1);
+  await expect(dialog.getByRole('combobox', { name: 'Stop bits', exact: true }).getByRole('option', { name: '1.5', exact: true })).toHaveCount(1);
+  await dialog.getByRole('button', { name: 'Discard', exact: true }).click();
+
+  await expect(serialButton).toBeFocused();
+  await gpio.getByRole('button', { name: homeActionName('Radio audio GPIO', 'Configure') }).press('Enter');
+  await expect(dialog.getByRole('combobox', { name: 'Wiring profile', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('spinbutton', { name: 'Clip LED pin', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('spinbutton', { name: 'Baud rate' })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Discard', exact: true }).click();
+
+  await parallel.getByRole('button', { name: homeActionName('Parallel port 0', 'Configure') }).press('Enter');
+  await expect(dialog.getByRole('spinbutton', { name: 'Baud rate' })).toHaveCount(0);
+  await dialog.getByRole('spinbutton', { name: 'Base address', exact: true }).fill('632');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => writes).toHaveLength(1);
+  expect(writes[0].configuration).toEqual({ type: 'parallel', device: '/dev/parport0', base_address: 632 });
+});
+
+test('General Settings groups transmit timing and edits activity indication with one save action', async ({ page }) => {
+  const signaling = selected + 'tx-signaling/';
+  const telemetry = selected + 'telemetry/settings/';
+  const signalingProfile = profile('tx-signaling', resourceSchema('TX signaling', {
+    ptt: { type: 'object', properties: { timing: { type: 'object', properties: {
+      hang_ms: { type: 'integer' }, settle_ms: { type: 'integer' },
+    } } } },
+    ctcss: { type: 'object', properties: { timing: { type: 'object', properties: { hang_ms: { type: 'integer' } } } } },
+  }));
+  const telemetryProfile = profile('telemetry-settings', resourceSchema('Telemetry settings', {
+    duck_db: { type: 'number', default: -20 },
+    timing: { type: 'object', properties: { courtesy_delay_ms: { type: 'integer' }, clock_format: { type: 'integer' } } },
+    activity_indicator: { type: 'object', properties: {
+      mode: { type: 'string', enum: ['tone', 'silent', 'disabled'], default: 'tone' },
+      frequency_hz: { type: 'integer', minimum: 1, maximum: 23999, default: 880 },
+      timing: { type: 'object', properties: { interval_ms: { type: 'integer', minimum: 61, default: 1000 } } },
+    } },
+  }));
+  const saved = [];
+  await installFixture(page, { resources: {
+    [api + '/']: { _links: { 'rpt:site': link(site), 'rpt:ports': link(api + '/configuration/ports/'), describedby: link(health) } },
+    [selected]: { id: port, key: 'two-meters', configuration: { name: '2 m repeater' },
+      _links: { 'rpt:tx-signaling': link(signaling), 'rpt:telemetry-settings': link(telemetry) } },
+    ...signalingProfile.resources, ...telemetryProfile.resources,
+    [health]: { servers: [{ url: api }], paths: {
+      '/configuration/ports/{port}/tx-signaling/': { get: {}, patch: writable },
+      '/configuration/ports/{port}/telemetry/settings/': { get: {}, patch: writable },
+    } },
+  } });
+  for (const [href, profile, configuration] of [
+    [signaling, signalingProfile, { ptt: { timing: { hang_ms: 300, settle_ms: 60 } }, ctcss: { timing: { hang_ms: 100 } } }],
+    [telemetry, telemetryProfile, { duck_db: -20, timing: { courtesy_delay_ms: 250, clock_format: 12 },
+      activity_indicator: { mode: 'tone', frequency_hz: 880, timing: { interval_ms: 1000 } } }],
+  ]) {
+    await page.route('**' + href, route => {
+      if (route.request().method() === 'PATCH') {
+        saved.push({ href, patch: route.request().postDataJSON() });
+        return route.fulfill({ status: 202, json: { desired_revision: 'timing-' + (saved.length + 1) } });
+      }
+      return route.fulfill({ headers: { ETag: '"timing-1"' }, json: { configuration,
+        _links: { self: link(href), profile: profile.relation } } });
+    });
+  }
+  await page.goto('/?view=configuration&port=' + port);
+  const main = page.getByRole('main');
+  const tx = main.getByRole('spinbutton', { name: 'PTT hangtime (ms)' });
+  const encode = main.getByRole('spinbutton', { name: 'CTCSS encode hangtime (ms)' });
+  const courtesy = main.getByRole('spinbutton', { name: 'Courtesy delay (ms)' });
+  const duck = main.getByRole('spinbutton', { name: /duck/i });
+  const activity = main.getByRole('group', { name: 'Activity indicator', exact: true });
+  const mode = activity.getByRole('combobox', { name: /Mode/i });
+  const frequency = activity.getByRole('spinbutton', { name: 'Frequency (Hz)' });
+  const interval = activity.getByRole('spinbutton', { name: 'Interval (ms)' });
+  await expect(tx).toHaveValue('300');
+  await expect(encode).toHaveValue('100');
+  await expect(courtesy).toHaveValue('250');
+  await expect(frequency).toHaveValue('880');
+  await expect(interval).toHaveValue('1000');
+  await expect(mode.getByRole('option', { name: 'Silent (keep PTT keyed)' })).toBeAttached();
+  await expect(mode.getByRole('option', { name: 'Disabled (release PTT)' })).toBeAttached();
+  const before = async (first, second) => first.evaluate((element, next) =>
+    Boolean(element.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING), await second.elementHandle());
+  expect(await before(encode, courtesy)).toBe(true);
+  expect(await before(courtesy, duck)).toBe(true);
+  expect(await before(courtesy, activity)).toBe(true);
+  const button = main.getByRole('button', { name: 'Save', exact: true });
+  await expect(button).toHaveCount(1);
+  await tx.fill('400');
+  await encode.fill('200');
+  await courtesy.fill('180');
+  await mode.selectOption({ label: 'Silent (keep PTT keyed)' });
+  await frequency.fill('900');
+  await interval.fill('750');
+  await button.click();
+  await expect.poll(() => saved).toEqual([
+    { href: signaling, patch: [
+      { op: 'replace', path: '/configuration/ctcss/timing/hang_ms', value: 200 },
+      { op: 'replace', path: '/configuration/ptt/timing/hang_ms', value: 400 },
+    ] },
+    { href: telemetry, patch: [
+      { op: 'replace', path: '/configuration/activity_indicator/frequency_hz', value: 900 },
+      { op: 'replace', path: '/configuration/activity_indicator/mode', value: 'silent' },
+      { op: 'replace', path: '/configuration/activity_indicator/timing/interval_ms', value: 750 },
+      { op: 'replace', path: '/configuration/timing/courtesy_delay_ms', value: 180 },
+    ] },
+  ]);
+  await page.goto('/?view=configuration&task=tx-signaling&port=' + port);
+  await expect(main.getByRole('spinbutton', { name: /hang/i })).toHaveCount(0);
+  await expect(main.getByRole('spinbutton', { name: /settle/i }).first()).toBeVisible();
+});
+
+test('shared input editor saves device pins and access rules using exact port keys', async ({ page }) => {
+  const devices = site + 'devices/';
+  const inputs = site + 'inputs/';
+  const item = inputs + 'd0584555-02f0-43ff-a651-32a0b56f14cc/';
+  const otherPort = 'd668d486-c0d6-4a82-a2a2-30f1d7d2c3c4';
+  const other = selected.replace(port, otherPort);
+  const ports = api + '/configuration/ports/';
+  const source = {
+    type: 'object', properties: { type: { type: 'string', enum: ['gpiod', 'parallel', 'interface'] },
+      device: { type: 'string' }, pin: { type: 'string' }, line: { type: 'string' },
+      node: { type: 'string' }, property: { type: 'string' } },
+  };
+  const portList = { type: 'array', items: { type: 'string' } };
+  const member = profile('input', resourceSchema('input', { source, allow_ports: portList, deny_ports: portList }));
+  const writes = [];
+  await installFixture(page, { resources: {
+    [api + '/']: { _links: { 'rpt:site': link(site), 'rpt:ports': link(ports), describedby: link(health) } },
+    [ports]: { _links: { item: [link(selected), link(other)] } },
+    [selected]: { id: port, key: 'two-METERS / north', configuration: { name: 'Main repeater' } },
+    [other]: { id: otherPort, key: 'uhf-West', configuration: { name: 'Auxiliary' } },
+    [site]: { configuration: { name: 'River County Radio' }, _links: { 'rpt:inputs': link(inputs), 'rpt:devices': link(devices) } },
+    [inputs]: { _links: { item: [link(item)] } },
+    [devices]: { discovered: [
+      { name: 'Expansion port', type: 'parallel', device: '/dev/parport0', pins: [
+        { pin: '4', directions: ['output'] }, { pin: '10', label: 'Status', directions: ['input'] },
+        { pin: '12', label: 'Paper end', directions: ['input'] },
+      ] },
+    ] },
+    ...member.resources,
+    [health]: { servers: [{ url: api }], paths: { '/configuration/site/inputs/{member}/': { get: {}, patch: writable } } },
+  } });
+  await page.route('**' + item, route => {
+    if (route.request().method() === 'PATCH') {
+      writes.push(route.request().postDataJSON());
+      return route.fulfill({ status: 202, json: { desired_revision: 'input-2' } });
+    }
+    return route.fulfill({ headers: { ETag: '"equipment-1"' }, json: { key: 'door', configuration: {
+      source: { type: 'parallel', device: '/dev/parport0', pin: '10' }, allow_ports: ['two-METERS / north'],
+      deny_ports: [],
+    }, _links: { self: link(item), profile: member.relation } } });
+  });
+  await page.goto('/?view=configuration&task=inputs&port=' + port);
+  const panel = page.getByRole('main').locator('.workspace-page');
+  await panel.getByRole('button', { name: /Edit .*door/ }).click();
+  const dialog = page.getByRole('dialog');
+  const allowed = dialog.getByRole('group', { name: 'Allowed ports', exact: true });
+  const denied = dialog.getByRole('group', { name: 'Denied ports', exact: true });
+  await expect(allowed.getByRole('checkbox', { name: 'Main repeater' })).toBeChecked();
+  await expect(dialog.getByText('two-METERS / north')).toHaveCount(0);
+  const pins = dialog.getByRole('combobox', { name: 'Pin', exact: true });
+  await expect(pins.getByRole('option', { name: '4', exact: true })).toHaveCount(0);
+  await pins.selectOption('12');
+  await denied.getByRole('checkbox', { name: 'Auxiliary' }).check();
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => writes).toEqual([[
+    { op: 'add', path: '/configuration/deny_ports/0', value: 'uhf-West' },
+    { op: 'replace', path: '/configuration/source/pin', value: '12' },
+  ]]);
+});
+
+test('a port alarm override changes only edited fields, leaving the site alarm intact', async ({ page }) => {
+  const alarms = site + 'alarms/';
+  const portAlarms = selected + 'alarms/';
+  const effectiveAlarms = portAlarms.replace('/configuration/', '/effective/');
+  const id = '2bf6ea08-e9ef-41a5-89fd-9ef18eff3b93';
+  const siteAlarm = alarms + id + '/';
+  const effectiveAlarm = effectiveAlarms + id + '/';
+  const settings = resourceSchema('alarm', {
+    enabled: { type: 'boolean' }, source: { type: 'string' }, trip_value: { type: 'number' }, clear_value: { type: 'number' },
+  });
+  const member = profile('alarm', settings);
+  const create = api + '/schemas/alarm-collection-create/';
+  const fixtureAlarm = { enabled: true, source: 'cabinet-temperature', trip_value: 75, clear_value: 65 };
+  const writes = [];
+  await installFixture(page, { resources: {
+    [api + '/']: { _links: { 'rpt:site': link(site), 'rpt:ports': link(api + '/configuration/ports/'), describedby: link(health) } },
+    [selected]: { id: port, key: 'two-meters', configuration: { name: '2 m repeater' },
+      _links: { 'rpt:alarms': link(portAlarms) } },
+    [site]: { configuration: { name: 'River County Radio' }, _links: { 'rpt:alarms': link(alarms), 'rpt:devices': link(site + 'devices/') } },
+    [alarms]: { _links: { item: [link(siteAlarm)] } },
+    [effectiveAlarms]: { meta: { configuration_revision: 'alarms-1' }, _links: { item: [link(effectiveAlarm)] } },
+    [effectiveAlarm]: { id, key: 'cabinet-hot', effective: fixtureAlarm, meta: { configuration_revision: 'alarms-1' },
+      _links: { self: link(effectiveAlarm), profile: member.relation, 'rpt:source': link(siteAlarm) } },
+    [create]: { ...settings, title: 'alarm-collection-create', properties: { ...settings.properties, key: { type: 'string' } },
+      required: ['configuration', 'key'] },
+    ...member.resources,
+    [health]: { servers: [{ url: api }], paths: { '/configuration/ports/{port}/alarms/': { get: {}, post: {
+      ...writable, requestBody: { content: { 'application/hal+json': { schema: { $ref: create } } } },
+    } } } },
+  } });
+  await page.route('**' + portAlarms, route => {
+    if (route.request().method() === 'POST') {
+      writes.push({ change: route.request().postDataJSON(), etag: route.request().headers()['if-match'] });
+      return route.fulfill({ status: 201, json: { desired_revision: 'alarms-2' } });
+    }
+    return route.fulfill({ headers: { ETag: '"alarms-1"' }, json: { meta: { configuration_revision: 'alarms-1' },
+      _links: { self: link(portAlarms), 'rpt:effective': link(effectiveAlarms) } } });
+  });
+  await page.goto('/?view=configuration&task=alarms&port=' + port);
+  const panel = page.getByRole('main').locator('.workspace-page');
+  await panel.getByRole('button', { name: /Edit .*cabinet-hot/ }).click();
+  const dialog = page.getByRole('dialog');
+  const trip = dialog.getByRole('spinbutton', { name: 'Trip value' });
+  await expect(trip).toHaveValue('75');
+  await expect(dialog.getByRole('spinbutton', { name: 'Clear value' })).toHaveValue('65');
+  await trip.fill('80');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => writes).toEqual([{
+    etag: '"alarms-1"', change: { key: 'cabinet-hot', configuration: { trip_value: 80 } },
+  }]);
+});
+
+test('a radio Interface keeps its bindings and routing while shared hardware settings live in Equipment', async ({ page }) => {
+  const interfacePath = selected + 'interface/';
+  const audioPath = selected + 'tx-audio/';
+  const rxPath = selected + 'rx-signaling/';
+  const txPath = selected + 'tx-signaling/';
+  const device = { type: 'string' };
+  const settings = resourceSchema('interface', {
+    parallel: { type: 'object', properties: { device, base_address: { type: 'integer' } } },
+    serial: { type: 'object', properties: { device, baud_rate: { type: 'integer' } } },
+    gpio: { type: 'object', properties: { clip_led_pin: { type: 'integer' } } },
+    audio: { type: 'object', properties: { device_identifier: { type: 'string' } } },
+  });
+  const iface = profile('interface', settings);
+  const audio = profile('tx-audio', resourceSchema('tx-audio', {
+    output_a_assignment: { type: 'string', enum: ['off', 'voice'] },
+    output_b_assignment: { type: 'string', enum: ['off', 'voice'] },
+  }));
+  const source = { type: 'string', enum: ['dsp', 'parallel', 'external'] };
+  const receive = profile('rx-signaling', resourceSchema('rx-signaling', {
+    squelch: { type: 'object', properties: { source, level: { type: 'integer' } } },
+    ctcss: { type: 'object', properties: { source } },
+    dcs: { type: 'object', properties: { source } },
+  }));
+  const sink = { type: 'object', properties: { source } };
+  const transmit = profile('tx-signaling', resourceSchema('tx-signaling', {
+    ptt: sink, ctcss: { type: 'object', properties: { source, output: sink } },
+    dcs: { type: 'object', properties: { source, output: sink } },
+  }));
+  await installFixture(page, { resources: {
+    [api + '/']: { _links: { 'rpt:site': link(site), 'rpt:ports': link(api + '/configuration/ports/'), describedby: link(health) } },
+    [selected]: { id: port, key: 'two-meters', configuration: { name: '2 m repeater' },
+      _links: { 'rpt:interface': link(interfacePath), 'rpt:tx-audio': link(audioPath),
+        'rpt:rx-signaling': link(rxPath), 'rpt:tx-signaling': link(txPath) } },
+    [site]: { configuration: { name: 'River County Radio' }, _links: { 'rpt:devices': link(site + 'devices/') } },
+    ...iface.resources, ...audio.resources, ...receive.resources, ...transmit.resources,
+    [health]: { servers: [{ url: api }], paths: Object.fromEntries(['interface', 'tx-audio', 'rx-signaling', 'tx-signaling'].map(key =>
+      ['/configuration/ports/{port}/' + key + '/', { get: {}, patch: writable }])) },
+  } });
+  await page.route('**' + interfacePath, route => route.fulfill({ headers: { ETag: '"i-1"' }, json: {
+    configuration: { parallel: { device: '/dev/parport0', base_address: 888 },
+      serial: { device: '/dev/ttyUSB0', baud_rate: 9600 }, gpio: { clip_led_pin: 2 },
+      audio: { device_identifier: 'hw:2,0' } },
+    _links: { self: link(interfacePath), profile: iface.relation },
+  } }));
+  await page.route('**' + audioPath, route => route.fulfill({ headers: { ETag: '"audio-1"' }, json: {
+    configuration: { output_a_assignment: 'voice', output_b_assignment: 'off' },
+    _links: { self: link(audioPath), profile: audio.relation },
+  } }));
+  await page.route('**' + rxPath, route => route.fulfill({ headers: { ETag: '"rx-1"' }, json: {
+    configuration: { squelch: { source: 'parallel', level: 50 }, ctcss: { source: 'dsp' }, dcs: { source: 'dsp' } },
+    _links: { self: link(rxPath), profile: receive.relation },
+  } }));
+  await page.route('**' + txPath, route => route.fulfill({ headers: { ETag: '"tx-1"' }, json: {
+    configuration: { ptt: { source: 'parallel' },
+      ctcss: { source: 'external', output: { source: 'parallel' } },
+      dcs: { source: 'external', output: { source: 'parallel' } } },
+    _links: { self: link(txPath), profile: transmit.relation },
+  } }));
+  await page.goto('/?view=configuration&task=interface&port=' + port);
+  const main = page.getByRole('main');
+  await expect(main.getByRole('textbox', { name: 'Device identifier' })).toHaveValue('hw:2,0');
+  const bindings = main.getByRole('textbox', { name: 'Device', exact: true });
+  await expect(bindings.nth(0)).toHaveValue('/dev/parport0');
+  await expect(bindings.nth(1)).toHaveValue('/dev/ttyUSB0');
+  await expect(main.getByRole('combobox', { name: 'Output A assignment' })).toBeVisible();
+  await expect(main.getByRole('combobox', { name: 'Output B assignment' })).toBeVisible();
+  await expect(main.getByRole('spinbutton', { name: 'Base address' })).toHaveCount(0);
+  await expect(main.getByRole('spinbutton', { name: 'Baud rate' })).toHaveCount(0);
+  await expect(main.getByRole('spinbutton', { name: 'Clip LED pin' })).toHaveCount(0);
+  const receiveBindings = main.getByRole('region', { name: 'Receive bindings', exact: true });
+  const transmitBindings = main.getByRole('region', { name: 'Transmit bindings', exact: true });
+  await expect(receiveBindings.getByRole('combobox')).toHaveCount(3);
+  await expect(transmitBindings.getByRole('combobox')).toHaveCount(5);
+  await expect(receiveBindings.getByRole('spinbutton')).toHaveCount(0);
+  await page.goto('/?view=configuration&task=rx-signaling&port=' + port);
+  await expect(main.getByRole('spinbutton', { name: 'Level', exact: true })).toHaveValue('50');
+  await expect(main.getByRole('combobox', { name: /source/i })).toHaveCount(0);
+});

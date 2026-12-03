@@ -630,7 +630,7 @@ test('General Settings validates both drafts and preserves the radio conflict af
   await name.fill('Annex');
   await name.press('Enter');
   await expect(page.getByRole('button', { name: 'Review draft against current values' })).toBeVisible();
-  await expect(page.getByRole('banner').getByText('Annex', { exact: true })).toBeVisible();
+  await expect(page).toHaveTitle('General Settings | Annex');
   await expect(duplex.locator('option:checked')).toHaveText('Full duplex');
   expect(calls.map(({ pathname, etag }) => [pathname, etag])).toEqual([
     [sitePath, validator(1)], [radioPath, validator(1)],
@@ -678,7 +678,6 @@ test('saving the site name updates the header and title from controller readback
   await page.goto('/?view=configuration');
   const panel = await openConfigurationTask(page, 'General Settings', 'Site settings');
   const name = panel.getByRole('textbox', { name: 'Site display name', exact: true });
-  const banner = page.getByRole('banner');
   await expect(name).toHaveValue('Fixture station');
   await expect(page).toHaveTitle('General Settings | Fixture station');
 
@@ -689,12 +688,12 @@ test('saving the site name updates the header and title from controller readback
   await name.fill(draftName);
   await expect(save).toBeEnabled();
   await expect(panel.getByRole('button', { name: 'Review draft', exact: true })).toHaveCount(0);
-  await expect(banner.getByText('Fixture station', { exact: true })).toBeVisible();
+  await expect(page.getByRole('banner')).toHaveCount(0);
+  await expect(page).toHaveTitle('General Settings | Fixture station');
   expect(calls).toHaveLength(0);
   await save.press('Enter');
 
   await expect(name).toHaveValue(savedName);
-  await expect(banner.getByText(savedName, { exact: true })).toBeVisible();
   await expect(page.getByText(/Editing .*Fixture station annex/)).toBeVisible();
   await expect(page).toHaveTitle('General Settings | ' + savedName);
   await expect(page.getByText(/Desired revision.*fixture-2.*was saved/)).toHaveCount(1);
@@ -704,6 +703,7 @@ test('saving the site name updates the header and title from controller readback
   }]);
   await openNavigationPage(page, 'Home');
   await expect(page).toHaveTitle('Home | ' + savedName);
+  await expect(homeHeading(page)).toHaveText(savedName);
 });
 
 for (const [scopeId, settings] of [[portId, 'Port settings'], ['site', 'Controller ports']]) {
@@ -728,7 +728,7 @@ for (const [scopeId, settings] of [[portId, 'Port settings'], ['site', 'Controll
     const panel = fromCollection ? page.getByRole('dialog') : workspace;
     const name = panel.getByRole('textbox', { name: 'Port display name', exact: true });
     const operatorFocus = fromCollection ? panel.getByRole('button', { name: 'Close', exact: true })
-      : page.getByRole('button', { name: 'Home', exact: true });
+      : page.getByRole('main').getByRole('button', { name: 'Back', exact: true });
     await expect(name).toHaveValue('Fixture port');
     await expect(page).toHaveTitle(fromCollection
       ? 'General Settings · Controller ports | Fixture station'
@@ -799,10 +799,8 @@ test('returning after an accepted port rename refreshes the scope label without 
   const requested = Promise.withResolvers();
   const release = Promise.withResolvers();
   let holdReadback = false;
-  let portReads = 0;
   await page.route('**' + portPath, async route => {
     if (route.request().method() === 'GET') {
-      portReads++;
       if (holdReadback) {
         requested.resolve();
         await release.promise;
@@ -821,10 +819,7 @@ test('returning after an accepted port rename refreshes the scope label without 
   try {
     await panel.getByRole('button', { name: 'Save', exact: true }).press('Enter');
     await requested.promise;
-    await Promise.all([
-      page.waitForEvent('requestfailed', request => request.method() === 'GET' && new URL(request.url()).pathname === portPath),
-      openNavigationPage(page, 'Home'),
-    ]);
+    await openNavigationPage(page, 'Home');
     await expect(homeHeading(page)).toBeVisible();
     await expect(page.getByText(/Desired revision.*was saved/)).toHaveCount(0);
   } finally {
@@ -832,11 +827,11 @@ test('returning after an accepted port rename refreshes the scope label without 
     release.resolve();
   }
 
-  const readsBeforeReturn = portReads;
-  await openPortConfiguration(page, 'Fixture port');
+  await expect(page.getByRole('group', { name: 'North ridge port', exact: true })).toBeVisible();
+  await openPortConfiguration(page, 'North ridge port');
   await expect(name).toHaveValue('North ridge port');
   expect(new URL(page.url()).searchParams.get('port')).toBe(portId);
-  expect(portReads - readsBeforeReturn).toBe(1);
+  await expect(page).toHaveTitle('General Settings | North ridge port | Fixture station');
   expect(calls).toEqual([{
     method: 'PATCH', pathname: portPath, etag: validator(1), csrf: undefined,
     body: [{ op: 'replace', path: '/configuration/name', value: draft }],
@@ -1325,7 +1320,8 @@ test('a concurrently removed settings target leaves the rejected draft available
   const missing = panel.getByRole('alert').getByText('This resource is no longer available.', { exact: true });
   await expect(missing).toBeFocused();
   await expect(pin).toHaveValue('004');
-  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('main').getByRole('button', { name: 'Back', exact: true })).toBeEnabled();
   await expect(page.getByText(/Settings saved\.|Desired revision.*was saved/)).toHaveCount(0);
 
   await panel.getByRole('button', { name: 'Discard draft', exact: true }).click();

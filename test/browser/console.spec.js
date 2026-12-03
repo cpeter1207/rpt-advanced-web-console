@@ -282,16 +282,17 @@ test("a denied entry offers sign-in and clears the content area", async ({ page 
   await expect(page.getByRole("button", { name: "Add Port", exact: true })).toHaveCount(0);
 });
 
-test("compact authorization recovery puts Sign in directly after Home", async ({ page }) => {
+test("compact authorization recovery focuses the Station bar Sign in button", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 720 });
   await page.route("**/api/v1/", route => route.fulfill({ status: 401, json: {} }));
   await page.goto("/");
-  const menu = page.getByRole("menu", { name: "Menu", exact: true });
-  const signIn = menu.getByRole("menuitem", { name: "Sign in", exact: true });
+  const station = page.getByRole("banner");
+  const signIn = station.getByRole("button", { name: "Sign in", exact: true });
   await expect(signIn).toBeFocused();
-  await page.keyboard.press("ArrowUp");
-  await expect(menu.getByRole("menuitem", { name: "Home", exact: true })).toBeFocused();
-  await page.keyboard.press("ArrowDown");
+  await expect(station.getByRole("button", { name: "Home", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Shift+Tab");
+  await expect(station.getByRole("button", { name: "Settings", exact: true })).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(signIn).toBeFocused();
 });
 
@@ -340,19 +341,17 @@ test("enlarged text reflows with visible and reachable navigation", async ({ pag
   await skip.focus();
   await expect(skip).toBeFocused();
   await page.keyboard.press("Tab");
-  const menu = page.getByRole("button", { name: "Menu", exact: true });
-  await expect(menu).toBeFocused();
-  const style = await menu.evaluate((element) => {
+  const stationActions = page.getByRole("banner").getByRole("navigation").getByRole("button");
+  await expect(stationActions).toHaveText(["Settings", "Sign out"]);
+  await expect(stationActions.first()).toBeFocused();
+  const style = await stationActions.first().evaluate((element) => {
     const { outlineColor, outlineWidth } = getComputedStyle(element);
     return { outlineColor, outlineWidth, width: document.documentElement.scrollWidth };
   });
   expect(style).toEqual({ outlineColor: "rgb(255, 255, 255)", outlineWidth: "3px", width: 320 });
-  await menu.press("Enter");
-  await page.keyboard.press("ArrowDown");
-  await expect(page.getByRole("menuitem", { name: "Sign out", exact: true })).toBeFocused();
-  const items = page.getByRole("menu", { name: "Menu", exact: true }).getByRole("menuitem");
-  await expect(items).not.toHaveCount(0);
-  for (const item of await items.all()) {
+  await page.keyboard.press("Tab");
+  await expect(stationActions.last()).toBeFocused();
+  for (const item of await stationActions.all()) {
     const rect = await item.boundingBox();
     expect(rect.width).toBeGreaterThanOrEqual(44);
     expect(rect.height).toBeGreaterThanOrEqual(44);
@@ -457,19 +456,17 @@ test("right-to-left reflow keeps a long skip control fully visible with enlarged
   ` });
   const skip = page.locator(".skip-control");
   await skip.evaluate((link) => { link.textContent = "انتقالإلىالمحتوىالرئيسي".repeat(3); });
-  const menu = page.getByRole("button", { name: "Menu", exact: true });
-  const menuItems = page.getByRole("menu", { name: "Menu", exact: true }).getByRole("menuitem");
-  let order;
+  const stationActions = page.getByRole("banner").getByRole("navigation").getByRole("button");
+  await expect(stationActions).toHaveText(["Settings", "Sign out"]);
 
   for (const viewport of [{ width: 320, height: 640 }, { width: 640, height: 320 }]) {
     await page.setViewportSize(viewport);
-    await menu.press("Enter");
-    await expect(page.getByRole("menuitem", { name: "Home", exact: true })).toBeVisible();
-    const visibleOrder = await menuItems.allTextContents();
-    order ??= visibleOrder;
-    expect(visibleOrder).toEqual(order);
+    await expect(stationActions.nth(0)).toBeVisible();
+    await expect(stationActions.nth(1)).toBeVisible();
+    await stationActions.nth(0).focus();
+    await page.keyboard.press("Tab");
+    await expect(stationActions.nth(1)).toBeFocused();
     await skip.focus();
-    await expect(menuItems).toHaveCount(0);
     await expect(skip).toBeInViewport({ ratio: 1 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(viewport.width);
   }
@@ -502,7 +499,7 @@ test.describe("mixed-script controller names", () => {
     const html = page.locator("html");
     const header = page.getByRole("banner");
     const site = header.getByText(siteName, { exact: true });
-    const menu = header.getByRole("button", { name: "Menu", exact: true });
+    const settings = header.getByRole("button", { name: "Settings", exact: true });
     await expect(site).toHaveCSS("direction", "rtl");
     await expect(html).toHaveAttribute("lang", "en-US");
     await expect(html).toHaveAttribute("dir", "ltr");
@@ -521,8 +518,8 @@ test.describe("mixed-script controller names", () => {
     });
     for (const viewport of [{ width: 320, height: 640 }, { width: 640, height: 320 }]) {
       await page.setViewportSize(viewport);
-      await menu.focus();
-      await expect(menu).toBeInViewport({ ratio: 1 });
+      await settings.focus();
+      await expect(settings).toBeInViewport({ ratio: 1 });
       expect(await textFits(site)).toBe(true);
 
       await openPortConfiguration(page, portName);

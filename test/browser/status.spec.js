@@ -701,7 +701,7 @@ test("an unchanged port roster permits one automatic snapshot retry", async ({ p
 
 test("expired authorization clears the paused observations and moves focus to sign-in", async ({ page }) => {
   const { streams } = await liveStatus(page);
-  await page.goto("/?port=" + port);
+  await page.goto("/?view=diagnostics&port=" + port);
   await expect.poll(() => streams.length).toBeGreaterThan(0);
   await page.getByRole("button", { name: "Pause status updates" }).press("Space");
   await streams[0].close({ code: 1008, reason: "authorization_expired" });
@@ -714,11 +714,11 @@ test("authorization expiry preserves focus on persistent navigation", async ({ p
   const { streams } = await liveStatus(page);
   await page.goto("/");
   await expect.poll(() => streams.length).toBe(1);
-  const home = page.getByRole("navigation").getByRole("button", { name: "Home", exact: true });
-  await home.focus();
+  const settings = page.getByRole("banner").getByRole("button", { name: "Settings", exact: true });
+  await settings.focus();
   await streams[0].close({ code: 1008, reason: "authorization_expired" });
   await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
-  await expect(home).toBeFocused();
+  await expect(settings).toBeFocused();
 });
 
 test("a scoped status denial leaves authorized console navigation available", async ({ page }) => {

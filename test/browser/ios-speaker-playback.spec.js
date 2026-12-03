@@ -6,8 +6,9 @@ test.use({
   userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 27_2_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1",
 })
 
-const homeButton = page => page.getByRole("group", { name: "2 m repeater", exact: true })
-  .getByRole("menuitem", { name: homeActionName("2 m repeater", "Connect to", "Disconnect from") })
+const homePort = page => page.getByRole("group", { name: "2 m repeater", exact: true })
+const connect = page => homePort(page).getByRole("menuitem", { name: homeActionName("2 m repeater", "Connect to") })
+const disconnect = page => homePort(page).getByRole("button", { name: homeActionName("2 m repeater", "Disconnect from") })
 const radio = page => page.getByRole("region", { name: "Radio connection", exact: true })
 const captures = page => page.evaluate(() => window.radioFixture.state().microphoneRequests)
 
@@ -139,10 +140,10 @@ async function connectHome(page) {
   await page.goto("/")
   test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
   await openHomePortActions(page)
-  await expect(homeButton(page)).toHaveAccessibleName(homeActionName("2 m repeater", "Connect to"))
+  await expect(connect(page)).toBeVisible()
   expect(await captures(page)).toBe(0)
-  await homeButton(page).press("Enter")
-  await expect(homeButton(page)).toHaveAccessibleName(homeActionName("2 m repeater", "Disconnect from"))
+  await connect(page).press("Enter")
+  await expect(disconnect(page)).toBeVisible()
   const panel = radio(page)
   await expect(panel.getByRole("button", { name: "Push to Talk", exact: true })).toBeEnabled()
   await expect(page).toHaveURL("/")
@@ -199,10 +200,9 @@ test("iOS Speaker bridges the remote track and Receiver restores the original", 
     const secondDerived = await audio.evaluateHandle(element => element.srcObject.getAudioTracks()[0])
     try {
       await openNavigationPage(page, "Home")
-      await openHomePortActions(page)
       const stopped = page.waitForResponse(response =>
         response.request().method() === "DELETE" && new URL(response.url()).pathname === member)
-      await homeButton(page).press("Enter")
+      await disconnect(page).press("Enter")
       await stopped
       await expect.poll(() => secondDerived.evaluate(track => track.readyState)).toBe("ended")
     } finally {

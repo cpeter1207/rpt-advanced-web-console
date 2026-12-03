@@ -184,20 +184,20 @@ test('keyboard Save restores Settings focus unless the operator moved focus duri
   await expect(gain).toHaveValue('7');
   await expect(save).toBeDisabled();
 
-  const home = page.getByRole('button', { name: 'Home', exact: true });
+  const back = page.getByRole('main').getByRole('button', { name: 'Back', exact: true });
   await gain.fill('8');
   await save.press('Enter');
   try {
     await expect(page.getByText(/Active revision.*settings-3/)).toBeVisible();
     await expect(gain).toBeDisabled();
-    await home.focus();
-    await expect(home).toBeFocused();
+    await back.focus();
+    await expect(back).toBeFocused();
   } finally {
     readback.resolve();
   }
   await expect(gain).toBeEnabled();
   await expect(gain).toHaveValue('8');
-  await expect(home).toBeFocused();
+  await expect(back).toBeFocused();
   expect(calls).toEqual([
     { etag: tag(1), body: [{ op: 'replace', path: '/configuration/input_gain_db', value: 7 }] },
     { etag: tag(2), body: [{ op: 'replace', path: '/configuration/input_gain_db', value: 8 }] },

@@ -144,14 +144,12 @@ test('service account setup is port-only and site permanent links remain availab
   const replacement = globalThis.crypto.randomUUID();
   const { writes, requested } = await optionalEchoLink(page, replacement);
   await page.goto('/?view=configuration');
-  await expect(page.getByRole('button', { name: 'General Settings', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Links and Phone Patch', exact: true })).toBeDisabled();
-  await expect(page.getByRole('menu', { name: 'Links and Phone Patch', exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Station', exact: true }).press('Enter');
-  const menu = page.getByRole('menu', { name: 'Station', exact: true });
-  await expect(menu.getByRole('menuitem').first()).toHaveAccessibleName('General Settings');
-  await expect(menu.getByRole('menuitem', { name: 'DTMF Commands', exact: true })).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: 'Permanent Connections', exact: true })).toHaveCount(0);
+  const categories = page.getByRole('navigation', { name: 'Settings categories' });
+  await expect(categories.getByRole('heading', { name: 'Station', exact: true })).toBeVisible();
+  await expect(categories.getByRole('button').first()).toHaveAccessibleName('General Settings');
+  await expect(categories.getByRole('heading', { name: 'Links and Phone Patch', exact: true })).toHaveCount(0);
+  await expect(categories.getByRole('button', { name: 'Accounts', exact: true })).toHaveCount(0);
+  await expect(categories.getByRole('button', { name: 'DTMF Commands', exact: true })).toBeVisible();
 
   await page.goto('/?view=configuration&task=permanent-groups');
   const main = page.getByRole('main');
@@ -283,7 +281,7 @@ test('Mailboxes belongs to Station in both site and port scopes', async ({ page 
   await expect(page).toHaveURL(new RegExp('task=mailboxes&port=' + port + '$'));
 });
 
-test('site Links and Phone Patch stays disabled when multiple ports are available', async ({ page }) => {
+test('site Settings omits port accounts when multiple ports are available', async ({ page }) => {
   const { requested, writes } = await optionalEchoLink(page, '');
   const roster = mount + '/configuration/ports/';
   const hill = roster + 'ca29efde-b552-4e3f-80a0-b9247ba9df33/';
@@ -300,32 +298,37 @@ test('site Links and Phone Patch stays disabled when multiple ports are availabl
   });
   await page.goto('/');
   await expect(page.getByRole('group', { name: 'Hilltop', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Links and Phone Patch', exact: true })).toBeDisabled();
-  await expect(page.getByRole('menu', { name: 'Accounts', exact: true })).toHaveCount(0);
-  await expect(page).toHaveURL(new URL('/', page.url()).href);
+  await openNavigationPage(page, 'Settings');
+  const categories = page.getByRole('navigation', { name: 'Settings categories' });
+  await expect(categories.getByRole('heading', { name: 'Station', exact: true })).toBeVisible();
+  await expect(categories.getByRole('heading', { name: 'Links and Phone Patch', exact: true })).toHaveCount(0);
+  await expect(categories.getByRole('button', { name: 'Accounts', exact: true })).toHaveCount(0);
+  await expect(page).toHaveURL(/[?&]view=preferences$/);
   expect(requested.some(path => path.includes('/site/protocol-defaults/'))).toBe(false);
   expect(writes).toHaveLength(0);
 });
 
-test('compact site Links and Phone Patch cannot be opened with the keyboard', async ({ page }) => {
+test('keyboard navigation reaches compact site Settings without exposing port accounts', async ({ page }) => {
   await installFixture(page, { resources: { [site]: { configuration: { name: 'Site' }, _links: {
     'rpt:protocols': link(siteProtocols), 'rpt:peer-audio': link(site + 'peer-audio/'),
   } } } });
   await page.setViewportSize({ width: 360, height: 720 });
   await page.goto('/');
-  await expect(page.getByRole('group', { name: '2 m repeater', exact: true })).toBeVisible();
-  const nav = page.getByRole('navigation', { name: 'Menu', exact: true });
-  await nav.getByRole('button', { name: 'Menu', exact: true }).press('Enter');
-  const links = nav.getByRole('menuitem', { name: 'Links and Phone Patch', exact: true });
-  await expect(links).toBeDisabled();
-  for (const key of ['Enter', 'Space', 'ArrowRight']) await links.press(key);
-  await expect(nav.getByRole('menu', { name: 'Links and Phone Patch', exact: true })).toHaveCount(0);
-  await expect(nav.getByRole('menu', { name: 'Menu', exact: true })).toBeVisible();
+  const nav = page.getByRole('banner').getByRole('navigation');
+  const settings = nav.getByRole('button', { name: 'Settings', exact: true });
+  await settings.press('Enter');
+  const disclosure = page.locator('summary').filter({ hasText: /^Settings categories$/ });
+  await disclosure.press('Enter');
+  const categories = page.getByRole('navigation', { name: 'Settings categories' });
+  await expect(categories.getByRole('heading', { name: 'Station', exact: true })).toBeVisible();
+  await expect(categories.getByRole('heading', { name: 'Links and Phone Patch', exact: true })).toHaveCount(0);
+  await expect(categories.getByRole('button', { name: 'Accounts', exact: true })).toHaveCount(0);
+  await categories.getByRole('button', { name: 'General Settings', exact: true }).press('Enter');
+  await expect(page.getByRole('heading', { name: 'General Settings', exact: true, level: 1 })).toBeFocused();
 });
 
 for (const width of [360, 1280]) {
-  test('one Links and Phone Patch menu serves site and port at width ' + width, async ({ page }) => {
-    const name = 'Links and Phone Patch';
+  test('port Settings exposes one Links and Phone Patch category at width ' + width, async ({ page }) => {
     const roster = mount + '/configuration/ports/';
     await installFixture(page, { resources: {
       [mount + '/']: { _links: { 'rpt:site': link(site), 'rpt:ports': link(roster),
@@ -335,46 +338,21 @@ for (const width of [360, 1280]) {
     } });
     await page.setViewportSize({ width, height: 800 });
     await page.goto('/');
-    const nav = page.getByRole('navigation', { name: 'Menu', exact: true });
-    const toggle = nav.getByRole('button', { name: 'Menu', exact: true });
-    const links = nav.getByRole('button', { name, exact: true }).or(nav.getByRole('menuitem', { name, exact: true }));
-    async function showCategories() {
-      if (await toggle.isVisible()) await toggle.press('Enter');
-      await expect(links).toHaveCount(1);
-      const buttons = width === 360 ? nav.getByRole('menuitem') : nav.getByRole('button');
-      await expect(buttons.nth(0)).toHaveText('Home');
-      await expect(buttons.nth(1)).toHaveText('Sign out');
-      expect(await buttons.evaluateAll(items => items.every(item => item.tagName === 'BUTTON'))).toBe(true);
-      await expect(nav.getByRole('link')).toHaveCount(0);
-    }
-    await expect(page.getByRole('group', { name: '2 m repeater', exact: true })).toBeVisible();
-    await showCategories();
-    await expect(links).toBeDisabled();
-    await expect(links).toHaveAttribute('aria-label', name);
-    await expect(links.locator('[aria-hidden="true"]')).toHaveText(name);
-    expect(await links.evaluate(button => button.closest('li')?.getAttribute('role') ?? null))
-      .toBe(width === 360 ? 'none' : null);
-    for (const attr of ['aria-haspopup', 'aria-expanded', 'aria-controls']) {
-      expect(await links.getAttribute(attr)).toBeNull();
-    }
-    if (width === 360) {
-      await links.focus();
-      await expect(links).toBeFocused();
-      await page.keyboard.press('Escape');
-    }
+    const nav = page.getByRole('banner').getByRole('navigation');
+    await expect(nav.getByRole('button', { name: /Links and Phone Patch|Accounts/ })).toHaveCount(0);
+    await expect(nav.getByRole('link')).toHaveCount(0);
     await openPortConfiguration(page);
-    await showCategories();
-    await expect(links).toBeEnabled();
-    await links.press('Enter');
-    const menu = nav.getByRole('menu', { name, exact: true });
-    await expect(menu).toHaveCount(1);
-    await expect(menu.getByRole('menuitem', { name: 'Connections', exact: true })).toHaveCount(0);
-    const accountsPage = menu.getByRole('menuitem', { name: 'Accounts', exact: true });
-    await expect(links).toBeFocused();
-    await page.keyboard.press('ArrowDown');
-    await expect(accountsPage).toBeFocused();
-    await accountsPage.press('Enter');
+
+    const disclosure = page.locator('summary').filter({ hasText: /^Settings categories$/ });
+    if (width === 360) await disclosure.press('Enter');
+    const categories = page.getByRole('navigation', { name: 'Settings categories' });
+    await expect(categories.getByRole('heading', { name: 'Links and Phone Patch', exact: true })).toHaveCount(1);
+    await expect(categories.getByRole('button', { name: 'Connections', exact: true })).toHaveCount(0);
+    const accountPage = categories.getByRole('button', { name: 'Accounts', exact: true });
+    await expect(accountPage).toHaveCount(1);
+    await accountPage.press('Enter');
     await expect(page.getByRole('heading', { name: /Accounts$/, level: 1 })).toBeFocused();
+    await expect(page).toHaveURL(new RegExp('task=accounts&port=' + port + '$'));
   });
 }
 

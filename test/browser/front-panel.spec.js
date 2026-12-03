@@ -139,6 +139,10 @@ test("the connected Home port stays expanded and follows the site's live and pau
   const disconnect = card.getByRole("button", { name: /^Disconnect from .*2 m repeater/ });
   await disconnect.click();
   await expect(name).toBeEnabled();
+  await expect(name).toHaveAttribute("aria-expanded", "true");
+  await expect(panel).toBeVisible();
+  await name.press("Enter");
+  await expect(name).toBeFocused();
   await expect(name).toHaveAttribute("aria-expanded", "false");
   await expect(panel).toHaveCount(0);
 });

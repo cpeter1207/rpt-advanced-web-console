@@ -38,7 +38,9 @@ test("the selected port keeps radio audio and timed PTT across console views", a
       await page.getByRole("button", { name: "Expand radio", exact: true }).press("Enter")
       await page.getByRole("button", { name: "Diagnostics", exact: true }).press("Enter")
     }
-    await expect(page.getByRole("heading", { name: name === "Accounts" ? /Accounts$/ : name, level: 1 })).toBeFocused()
+    const heading = name === "Home" ? homeHeading(page)
+      : page.getByRole("heading", { name: name === "Accounts" ? /Accounts$/ : name, level: 1 })
+    await expect(heading).toBeFocused()
     if (name === "Accounts") {
       await expect(radio).toHaveCount(0)
     } else {
@@ -154,13 +156,14 @@ test("mobile Home card cancels discovery and the footer identifies only the conn
   const connectedName = radio.getByText(/^Connected to /)
   const compact = page.locator(".workspace-radio[data-minimized=true]")
   const primaryCard = await openHomePortActions(page)
-  const primary = primaryCard.getByRole("menuitem", { name: homeActionName("2 m repeater", "Connect to", "Disconnect from") })
+  const actionName = homeActionName("2 m repeater", "Connect to", "Disconnect from")
+  const inlineAction = primaryCard.getByRole("button", { name: actionName })
+  const primary = primaryCard.getByRole("menuitem", { name: actionName }).or(inlineAction)
   async function expectSecondary(disabled) {
     const other = await openHomePortActions(page, "70 cm repeater")
     const connect = other.getByRole("menuitem", { name: homeActionName("70 cm repeater", "Connect to") })
     if (disabled) await expect(connect).toBeDisabled()
     else await expect(connect).toBeEnabled()
-    await openHomePortActions(page)
   }
 
   await expect(compact).toHaveCSS("position", "fixed")
@@ -173,7 +176,6 @@ test("mobile Home card cancels discovery and the footer identifies only the conn
   expect(box.y + box.height).toBeGreaterThanOrEqual(675)
   expect(box.y + box.height).toBeLessThanOrEqual(700)
   await expect(primary).toHaveAccessibleName(homeActionName("2 m repeater", "Connect to"))
-  const originalButton = await primary.evaluateHandle(button => button)
 
   try {
     await primary.focus()
@@ -190,8 +192,7 @@ test("mobile Home card cancels discovery and the footer identifies only the conn
     expect(new URL(page.url()).search).toBe("")
     await expect(primary).toHaveAccessibleName(homeActionName("2 m repeater", "Disconnect from"))
     await expect(primary).toBeEnabled()
-    await expect(primary).toBeFocused()
-    expect(await primary.evaluate((button, previous) => button === previous, originalButton)).toBe(true)
+    await expect(inlineAction).toBeFocused()
     await expectSecondary(true)
     await expect(footerDisconnect).toHaveCount(0)
     await expect(connectedName).toHaveCount(0)
@@ -233,6 +234,5 @@ test("mobile Home card cancels discovery and the footer identifies only the conn
     expect(sessionRequests).toEqual(["POST", "DELETE"])
   } finally {
     releaseFirstRead.resolve()
-    await originalButton.dispose()
   }
 })

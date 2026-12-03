@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright"
 import { expect, test } from "./runner.js"
-import { homeHeading, homeActionName, openHomePortActions } from "./fixture.js"
+import { homeHeading, homeActionName, openHomePortActions, openNavigationPage } from "./fixture.js"
 import { collection, installRadio, member, port } from "./radio-fixture.js"
 
 const captureAudio = { autoGainControl: false, echoCancellation: false }
@@ -474,6 +474,7 @@ test("signing out releases the active talk lease when HAL cleanup cannot complet
   const button = name => radioButton(page, name)
   const radioState = () => page.evaluate(() => window.radioFixture.state())
   await button("Connect").click()
+  await openNavigationPage(page, "Home")
   await holdKey(page, button("Push to Talk"))
   await expect.poll(async () => (await radioState()).requests.length).toBe(1)
   await page.evaluate(() => window.radioFixture.grants())
@@ -485,7 +486,7 @@ test("signing out releases the active talk lease when HAL cleanup cannot complet
   await page.route(url => url.pathname === member && url.searchParams.has("ice_generation"), route => route.abort())
   const signOut = page.waitForRequest(request => new URL(request.url()).pathname === "/oauth2/sign_out")
   // Keep the real keyboard hold active until sign-out retires the session.
-  await page.getByRole("button", { name: "Sign out", exact: true }).evaluate(link => link.click())
+  await page.getByRole("button", { name: "Sign out", exact: true }).evaluate(button => button.click())
   await signOut
   await page.keyboard.up("Enter")
   await expect.poll(async () => (await radioState()).releases).toEqual([
@@ -722,6 +723,8 @@ async function verifyReceiverMeter(page, navigate) {
     const radioStream = stream
     const audio = page.getByRole("region", { name: "Radio connection" }).locator("audio")
     const received = await audio.evaluateHandle(element => element.srcObject)
+    await openNavigationPage(page, "Home")
+    await page.getByRole("button", { name: "Expand radio", exact: true }).press("Enter")
     await page.getByRole("button", { name: "Diagnostics", exact: true }).press("Enter")
     await expect(page.getByRole("heading", { name: "Diagnostics", level: 1 })).toBeFocused()
     await expect.poll(() => stream !== radioStream).toBe(true)
@@ -1166,8 +1169,8 @@ test("a port still has Diagnostics when this browser has no WebRTC audio", async
   await expect(unavailable).toBeVisible()
   await expect(radio.getByRole("button", { name: "Connect", exact: true })).toHaveCount(0)
   await expect(radio.getByRole("button", { name: "Push to Talk", exact: true })).toBeDisabled()
-  await page.getByRole("button", { name: "Diagnostics", exact: true }).press("Enter")
-  await expect(page.getByRole("heading", { name: "Diagnostics", level: 1 })).toBeFocused()
+  await page.getByRole("button", { name: "Show diagnostics pane", exact: true }).press("Enter")
+  await expect(page.getByRole("heading", { name: "Diagnostics", level: 2 })).toBeVisible()
   await expect(page).toHaveURL(new RegExp("[?&]port=" + port + "(?:&|$)"))
   await expect(unavailable).toBeVisible()
   expect(await page.evaluate(() => window.radioFixture.state().microphoneRequests)).toBe(0)

@@ -1008,9 +1008,7 @@ test("Diagnostics keeps same-key site and port sensor readings under their own t
   const override = table("Port gauge radio");
   await expect(value(site)).toHaveText("5");
   await expect(override).toHaveCount(0);
-  await openNavigationPage(page, "Home");
-  await openPortConfiguration(page);
-  await page.getByRole("button", { name: "Diagnostics", exact: true }).press("Enter");
+  await page.goto("/?view=diagnostics&port=" + port);
   await expect(value(override)).toHaveText("10");
   await expect(site).toHaveCount(0);
   const spoken = await override.evaluate(async element => {

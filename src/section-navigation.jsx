@@ -138,6 +138,8 @@ function NavigationMenus({ items, move, sessionAction, busy, title, accessibleTi
   const pendingFocus = useRef(null);
   const sessionButton = useRef(null);
   const compactButton = useRef(null);
+  const inlineAction = useRef(null);
+  const restoreInlineFocus = useRef(false);
   const [chain, setChain] = useState([]);
   const [compact, setCompact] = useState(() => !matchMedia(desktop).matches);
   const actionMenu = Boolean(accessibleTitle);
@@ -186,6 +188,13 @@ function NavigationMenus({ items, move, sessionAction, busy, title, accessibleTi
     pendingFocus.current = null;
   }, [chain]);
 
+  useLayoutEffect(() => {
+    if (!inline || !chain.length) return;
+    if (restoreInlineFocus.current && document.activeElement === document.body) inlineAction.current?.focus();
+    restoreInlineFocus.current = false;
+    setChain([]);
+  }, [chain, inline]);
+
   const sessionKey = sessionAction?.key;
   useEffect(() => {
     if (sessionKey !== "sign-in" || document.activeElement !== document.body) return;
@@ -196,6 +205,7 @@ function NavigationMenus({ items, move, sessionAction, busy, title, accessibleTi
   }, [popupRoot, sessionKey]);
 
   function close(restore = false) {
+    restoreInlineFocus.current = false;
     if (restore) root?.anchor.focus();
     setChain([]);
   }
@@ -226,8 +236,9 @@ function NavigationMenus({ items, move, sessionAction, busy, title, accessibleTi
     setChain(previous => previous.slice(0, depth));
   }
 
-  function activate(item) {
-    if (!item.keepOpen) close(actionMenu);
+  function activate(item, control) {
+    if (item.keepOpen && popupRoot) restoreInlineFocus.current = control === document.activeElement;
+    else if (!item.keepOpen) close(actionMenu);
     if (item.activate) item.activate();
     else move(item.target, item.current);
   }
@@ -294,7 +305,7 @@ function NavigationMenus({ items, move, sessionAction, busy, title, accessibleTi
             }}><ControlIcon name={item.icon ?? item.key} />{item.title}</button>
           {child === item.key && !compact && popup(depth + 1)}
         </> : <button type="button" role="menuitem" tabIndex={-1} data-menu-key={item.key}
-          aria-label={item.accessibleTitle} aria-current={item.current ? "page" : undefined} onClick={() => activate(item)}><PageLabel item={item} /></button>}
+          aria-label={item.accessibleTitle} aria-current={item.current ? "page" : undefined} onClick={event => activate(item, event.currentTarget)}><PageLabel item={item} /></button>}
       </li>}
     </PopupMenu>;
   }
@@ -313,9 +324,9 @@ function NavigationMenus({ items, move, sessionAction, busy, title, accessibleTi
         if (item.disabled) return <DisabledCategory key={item.key} item={item} className="nav-page-button" disabled />;
         if (item.items) return <MenuButton key={item.key} item={item} expanded={root?.item.key === item.key}
           controls={menuId(0)} className="nav-menu-button" open={open} />;
-        return <button key={item.key} type="button" className="nav-page-button" ref={item === sessionAction ? sessionButton : undefined}
+        return <button key={item.key} type="button" className="nav-page-button" ref={item === sessionAction ? sessionButton : item.keepOpen ? inlineAction : undefined}
           aria-label={item.accessibleTitle} aria-current={item.current ? "page" : undefined}
-          onClick={() => activate(item)}><PageLabel item={item} /></button>;
+          onClick={event => activate(item, event.currentTarget)}><PageLabel item={item} /></button>;
       })}
     </div>}
     {root && popup(compact ? menus.length - 1 : 0)}

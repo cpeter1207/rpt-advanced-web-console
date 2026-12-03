@@ -11,6 +11,7 @@ const portSensors = selectedPort + 'sensors/';
 const outside = 'd4788370-9be1-4e61-8b1a-defe01490123';
 const shared = 'd4788370-9be1-4e61-8b1a-defe01490124';
 const override = 'd4788370-9be1-4e61-8b1a-defe01490125';
+const portMember = portSensors + override + '/';
 const key = 'cabinet-temperature';
 const name = 'Cabinet temperature';
 const profile = api + '/profiles/sensor/';
@@ -73,7 +74,9 @@ test('a fan blocks duplicate PTT port keys and preserves their exact spelling af
   });
 
   await page.goto('/?view=configuration');
-  const panel = await openConfigurationTask(page, 'Equipment', 'Fans');
+  const list = await openConfigurationTask(page, 'Equipment', 'Fans');
+  await list.getByRole('button', { name: /^Edit.*standby$/ }).press('Enter');
+  const panel = page.getByRole('dialog', { name: 'standby', exact: true });
   const nodes = panel.getByRole('group', { name: 'PTT nodes', exact: true });
   const first = nodes.getByRole('textbox').nth(0);
   const second = nodes.getByRole('textbox').nth(1);
@@ -113,7 +116,6 @@ async function installEquipment(page) {
   const weather = { ...sensor, label: 'Outside temperature', source: { ...sensor.source, channel: 'temp2' } };
   const siteMember = siteSensors + shared + '/';
   const outsideMember = siteSensors + outside + '/';
-  const portMember = portSensors + override + '/';
   const writes = [];
   let revision = 1;
   let local;
@@ -222,64 +224,80 @@ async function installEquipment(page) {
   return { writes, createOverride };
 }
 
+const outsideName = 'Outside temperature';
+async function openSensor(page, list, label) {
+  await list.getByRole('combobox', { name: 'Select a member', exact: true }).selectOption({ label });
+  await list.getByRole('button', { name: new RegExp('^Edit.*' + label) }).press('Enter');
+  const editor = page.getByRole('dialog');
+  await expect(editor).toHaveAccessibleName(label);
+  return editor;
+}
+
 test('saving an inherited sensor creates a sparse port override and removing it reveals the site settings', async ({ page }) => {
   const { writes } = await installEquipment(page);
   await page.goto('/?view=configuration&port=' + port);
-  const panel = await openConfigurationTask(page, 'Equipment', 'Sensors');
-  const roster = panel.getByRole('combobox', { name: 'Select a member', exact: true });
-  const precision = panel.getByRole('spinbutton', { name: 'Precision', exact: true });
-  const remove = panel.getByRole('button', { name: 'Remove resource', exact: true });
-
-  await roster.selectOption({ label: name });
-  await expect(panel.getByRole('heading', { name, exact: true })).toBeVisible();
+  const list = await openConfigurationTask(page, 'Equipment', 'Sensors');
+  const roster = list.getByRole('combobox', { name: 'Select a member', exact: true });
+  const editor = await openSensor(page, list, name);
+  const precision = editor.getByRole('spinbutton', { name: 'Precision', exact: true });
+  const remove = editor.getByRole('button', { name: 'Remove resource', exact: true });
   await expect(precision).toHaveValue('3');
   await expect(remove).toHaveCount(0);
   await precision.fill('2');
   expect(writes).toEqual([]);
-  await panel.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await editor.getByRole('button', { name: 'Save', exact: true }).press('Enter');
   const post = { method: 'POST', pathname: portSensors, match: '"collection-1"',
     contentType: 'application/hal+json', body: { key, configuration: { precision: 2 } } };
   await expect.poll(() => writes).toEqual([post]);
+  await expect(editor).toHaveCount(0);
   await expect(roster.locator('option:checked')).toHaveText(name);
+  await expect(roster).toHaveValue(new URL(portMember, page.url()).href);
+  await openSensor(page, list, name);
   await expect(precision).toHaveValue('2');
 
   await remove.press('Enter');
-  await panel.getByRole('button', { name: 'Confirm resource removal', exact: true }).press('Enter');
-  await expect.poll(() => writes).toEqual([post, { method: 'DELETE', pathname: portSensors + override + '/',
+  await editor.getByRole('button', { name: 'Confirm resource removal', exact: true }).press('Enter');
+  await expect.poll(() => writes).toEqual([post, { method: 'DELETE', pathname: portMember,
     match: '"member-2"', contentType: undefined, body: null }]);
+  await expect(editor).toHaveCount(0);
   await expect(roster.locator('option:checked')).toHaveText(name);
+  await expect(roster).toHaveValue(new URL(effective(portSensors) + shared + '/', page.url()).href);
+  await openSensor(page, list, name);
   await expect(precision).toHaveValue('3');
   await expect(remove).toHaveCount(0);
   expect(new URL(page.url()).searchParams.get('port')).toBe(port);
 });
 
-test('saving one inherited sensor preserves the other sensor draft and its reviewed validator', async ({ page }) => {
+test('closing an inherited sensor editor writes nothing and a sibling save refreshes the validator', async ({ page }) => {
   const { writes } = await installEquipment(page);
   await page.goto('/?view=configuration&port=' + port);
-  const panel = await openConfigurationTask(page, 'Equipment', 'Sensors');
-  const roster = panel.getByRole('combobox', { name: 'Select a member', exact: true });
-  const precision = panel.getByRole('spinbutton', { name: 'Precision', exact: true });
-  const save = panel.getByRole('button', { name: 'Save', exact: true });
-  await roster.selectOption({ label: 'Outside temperature' });
+  const list = await openConfigurationTask(page, 'Equipment', 'Sensors');
+  const editor = await openSensor(page, list, outsideName);
+  const precision = editor.getByRole('spinbutton', { name: 'Precision', exact: true });
+  const save = editor.getByRole('button', { name: 'Save', exact: true });
   await expect(precision).toHaveValue('3');
   await precision.fill('1');
-  await roster.selectOption({ label: name });
+  await editor.getByRole('button', { name: 'Close', exact: true }).press('Enter');
+  await expect(editor).toHaveCount(0);
+  expect(writes).toEqual([]);
+
+  await openSensor(page, list, name);
   await precision.fill('2');
   await save.press('Enter');
-  await expect(panel.getByRole('button', { name: 'Remove resource', exact: true })).toBeVisible();
-  await roster.selectOption({ label: 'Outside temperature' });
-  await expect(precision).toHaveValue('1');
-  await expect(save).toBeEnabled();
-  expect(writes).toHaveLength(1);
-
+  await expect(editor).toHaveCount(0);
+  await expect(list.getByRole('combobox', { name: 'Select a member' }).getByRole('option', { name }))
+    .toHaveAttribute('value', new URL(portMember, page.url()).href);
+  await openSensor(page, list, outsideName);
+  await expect(precision).toHaveValue('3');
+  await precision.fill('1');
   await save.press('Enter');
+  // This fixture accepts writes for Cabinet temperature only. The rejection must leave this draft open.
   await expect.poll(() => writes.map(({ method, pathname, match, body }) => ({ method, pathname, match, body })))
     .toEqual([
       { method: 'POST', pathname: portSensors, match: '"collection-1"', body: { key, configuration: { precision: 2 } } },
-      { method: 'POST', pathname: portSensors, match: '"collection-1"',
+      { method: 'POST', pathname: portSensors, match: '"collection-2"',
         body: { key: 'outside-temperature', configuration: { precision: 1 } } },
     ]);
-  await expect(save).toBeDisabled();
   await expect(precision).toHaveValue('1');
 });
 
@@ -293,25 +311,26 @@ for (const [race, target] of [
     return route.fallback();
   }, { times: 1 });
   await page.goto('/?view=configuration&port=' + port);
-  const panel = await openConfigurationTask(page, 'Equipment', 'Sensors');
-  const roster = panel.getByRole('combobox', { name: 'Select a member', exact: true });
-  const warning = panel.getByRole('alert').filter({ hasText: 'Inherited settings could not be refreshed.' });
+  const list = await openConfigurationTask(page, 'Equipment', 'Sensors');
+  const roster = list.getByRole('combobox', { name: 'Select a member', exact: true });
+  const warning = list.getByRole('alert').filter({ hasText: 'Inherited settings could not be refreshed.' });
   await expect(warning).toBeVisible();
   await expect(roster).toHaveCount(0);
-  await panel.getByRole('button', { name: 'Read current settings', exact: true }).press('Enter');
-  await expect(panel.getByRole('heading', { name: 'Sensors', exact: true })).toBeFocused();
+  await list.getByRole('button', { name: 'Read current settings', exact: true }).press('Enter');
+  await expect(list.getByRole('heading', { name: 'Sensors', exact: true })).toBeFocused();
   await expect(roster).toHaveValue(new URL(portSensors + override + '/', page.url()).href);
   await expect(roster.getByRole('option', { name: 'Outside temperature', exact: true })).toHaveCount(1);
-  await expect(panel.getByRole('spinbutton', { name: 'Precision', exact: true })).toHaveValue('2');
   await expect(warning).toHaveCount(0);
+  const panel = await openSensor(page, list, name);
+  await expect(panel.getByRole('spinbutton', { name: 'Precision', exact: true })).toHaveValue('2');
   expect(writes).toEqual([]);
 });
 
 test('an inherited sensor draft survives a denied read of its current value after a conflict', async ({ page }) => {
   const { writes, createOverride } = await installEquipment(page);
   await page.goto('/?view=configuration&port=' + port);
-  const panel = await openConfigurationTask(page, 'Equipment', 'Sensors');
-  await panel.getByRole('combobox', { name: 'Select a member', exact: true }).selectOption({ label: 'Outside temperature' });
+  const list = await openConfigurationTask(page, 'Equipment', 'Sensors');
+  const panel = await openSensor(page, list, outsideName);
   const precision = panel.getByRole('spinbutton', { name: 'Precision', exact: true });
   const save = panel.getByRole('button', { name: 'Save', exact: true });
   await expect(precision).toHaveValue('3');
@@ -337,11 +356,10 @@ test('an inherited sensor draft survives a denied read of its current value afte
 test('discarding a stale inherited draft rediscovers a concurrent override without replaying the write', async ({ page }) => {
   const { writes, createOverride } = await installEquipment(page);
   await page.goto('/?view=configuration&port=' + port);
-  const panel = await openConfigurationTask(page, 'Equipment', 'Sensors');
-  const roster = panel.getByRole('combobox', { name: 'Select a member', exact: true });
+  const list = await openConfigurationTask(page, 'Equipment', 'Sensors');
+  const panel = await openSensor(page, list, name);
   const precision = panel.getByRole('spinbutton', { name: 'Precision', exact: true });
   const save = panel.getByRole('button', { name: 'Save', exact: true });
-  await roster.selectOption({ label: name });
   await expect(precision).toHaveValue('3');
   await precision.fill('2');
   createOverride({ precision: 1 });
@@ -353,7 +371,7 @@ test('discarding a stale inherited draft rediscovers a concurrent override witho
   const discard = panel.getByRole('button', { name: 'Discard draft', exact: true });
   await expect(discard).toBeEnabled();
   await discard.press('Enter');
-  await expect(roster).toHaveValue(new URL(portSensors + override + '/', page.url()).href);
+  await expect(list.locator('select')).toHaveValue(new URL(portMember, page.url()).href);
   await expect(precision).toHaveValue('1');
   await expect(panel.getByRole('button', { name: 'Remove resource', exact: true })).toBeVisible();
   await expect(save).toBeDisabled();
@@ -361,18 +379,13 @@ test('discarding a stale inherited draft rediscovers a concurrent override witho
   expect(writes).toHaveLength(1);
 });
 
-test('a failed effective collection read after sibling Save keeps the selected inherited draft through retry', async ({ page }) => {
+test('a failed effective collection read after sibling Save leaves the open sensor draft intact', async ({ page }) => {
   const { writes } = await installEquipment(page);
   await page.goto('/?view=configuration&port=' + port);
-  const panel = await openConfigurationTask(page, 'Equipment', 'Sensors');
-  const roster = panel.getByRole('combobox', { name: 'Select a member', exact: true });
+  const list = await openConfigurationTask(page, 'Equipment', 'Sensors');
+  const roster = list.getByRole('combobox', { name: 'Select a member', exact: true });
+  const panel = await openSensor(page, list, name);
   const precision = panel.getByRole('spinbutton', { name: 'Precision', exact: true });
-  const retry = panel.getByRole('button', { name: 'Read current settings', exact: true });
-  const outsideUrl = new URL(effective(portSensors) + outside + '/', page.url()).href;
-  await roster.selectOption({ label: 'Outside temperature' });
-  await expect(precision).toHaveValue('3');
-  await precision.fill('1');
-  await roster.selectOption({ label: name });
   await precision.fill('2');
 
   const pending = Promise.withResolvers();
@@ -388,24 +401,22 @@ test('a failed effective collection read after sibling Save keeps the selected i
   try {
     await panel.getByRole('button', { name: 'Save', exact: true }).press('Enter');
     await pending.promise;
-    await roster.selectOption({ label: 'Outside temperature' });
-    await expect(precision).toHaveValue('1');
+    await openSensor(page, list, outsideName);
+    await expect(precision).toHaveValue('3');
+    await precision.fill('1');
   } finally {
     release.resolve();
   }
 
-  await expect(retry).toBeVisible();
-  await expect(roster).toHaveValue(outsideUrl);
+  await expect(list.locator('[role="alert"]')).toContainText('Inherited settings could not be refreshed.');
   await expect(precision).toHaveValue('1');
-  expect(effectiveReads).toBe(1);
+  await panel.getByRole('button', { name: 'Close', exact: true }).press('Enter');
+  const retry = list.getByRole('button', { name: 'Read current settings', exact: true });
   await retry.press('Enter');
-  await expect(panel.getByRole('heading', { name: 'Sensors', exact: true })).toBeFocused();
-  // The new authored member URL proves the successful retry updated the roster.
-  const authoredUrl = new URL(portSensors + override + '/', page.url()).href;
-  await expect(roster.locator('option[value="' + authoredUrl + '"]')).toHaveCount(1);
+  await expect(list.getByRole('heading', { name: 'Sensors', exact: true })).toBeFocused();
+  await expect(roster.locator('option[value="' + new URL(portMember, page.url()).href + '"]')).toHaveCount(1);
   await expect(retry).toHaveCount(0);
-  await expect(roster).toHaveValue(outsideUrl);
-  await expect(precision).toHaveValue('1');
+  await expect(roster.locator('option:checked')).toHaveText(outsideName);
   expect(new URL(page.url()).searchParams.get('port')).toBe(port);
   expect(effectiveReads).toBe(2);
   expect(writes).toEqual([{ method: 'POST', pathname: portSensors, match: '"collection-1"',

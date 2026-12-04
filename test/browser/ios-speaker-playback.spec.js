@@ -14,9 +14,10 @@ const captures = page => page.evaluate(() => window.radioFixture.state().microph
 
 async function installIOSPlayback(page, {
   failSource = false, failBridgeConnection = false, denyBridgePlayback = false, requireSpeakerGesture = false, feedTone = false,
+  deferBridgePlayback = false,
 } = {}) {
   await installRadio(page)
-  await page.addInitScript(({ failSource, failBridgeConnection, denyBridgePlayback, requireSpeakerGesture, feedTone }) => {
+  await page.addInitScript(({ failSource, failBridgeConnection, denyBridgePlayback, requireSpeakerGesture, feedTone, deferBridgePlayback }) => {
     const receiver = { deviceId: "receiver", groupId: "earpiece", label: "Receiver", kind: "audiooutput" }
     const speaker = { deviceId: "speaker", groupId: "loudspeaker", label: "Speaker", kind: "audiooutput" }
     Object.defineProperty(navigator.mediaDevices, "enumerateDevices", {
@@ -49,6 +50,7 @@ async function installIOSPlayback(page, {
     const play = HTMLMediaElement.prototype.play
     const contexts = new WeakMap()
     const attempts = []
+    let pendingBridge
     function record(context) {
       if (!contexts.has(context)) contexts.set(context, { context, connections: [] })
       return contexts.get(context)
@@ -94,6 +96,10 @@ async function installIOSPlayback(page, {
     }
 
     HTMLMediaElement.prototype.play = function () {
+      if (deferBridgePlayback && this.muted && !this.isConnected) {
+        pendingBridge = Promise.withResolvers()
+        return pendingBridge.promise
+      }
       if (denyBridgePlayback && this.muted && !this.isConnected) {
         return Promise.reject(new DOMException("Fixture cannot start muted audio", "NotAllowedError"))
       }
@@ -107,6 +113,10 @@ async function installIOSPlayback(page, {
     window.iosPlayback = {
       attempts,
       denied: () => denied,
+      finishBridgePlayback(accept) {
+        if (accept) pendingBridge.resolve()
+        else pendingBridge.reject(new DOMException("Playback permission was denied", "NotAllowedError"))
+      },
       playingBridge,
       async stopTone() {
         const owned = attempts.flatMap(bridge => [bridge.generator, bridge.observer])
@@ -145,7 +155,7 @@ async function installIOSPlayback(page, {
         }
       },
     }
-  }, { failSource, failBridgeConnection, denyBridgePlayback, requireSpeakerGesture, feedTone })
+  }, { failSource, failBridgeConnection, denyBridgePlayback, requireSpeakerGesture, feedTone, deferBridgePlayback })
 }
 
 async function connectHome(page) {
@@ -175,6 +185,28 @@ async function expectRunningBridge(page, audio) {
   await expect.poll(async () => await resume.isVisible() || Boolean(await graph())).toBe(true)
   if (await resume.isVisible()) await resume.press("Enter")
   await expect.poll(graph).toEqual({ state: "running", input: "live", output: "live", connected: true })
+}
+
+for (const allowed of [true, false]) {
+  test(`disconnect retires an audio graph before late playback ${allowed ? "approval" : "denial"}`, async ({ page }) => {
+    await installIOSPlayback(page, { deferBridgePlayback: true })
+    const audio = await connectHome(page)
+    const bridgeStatus = () => page.evaluate(() => window.iosPlayback.attempts.map(({ context, output }) =>
+      [context.state, output.getAudioTracks()[0].readyState]))
+    await expect.poll(async () => (await bridgeStatus()).length).toBe(1)
+    const closed = page.waitForResponse(response => response.request().method() === "DELETE" &&
+      new URL(response.url()).pathname === member)
+    await disconnect(page).press("Enter")
+    await closed
+    await expect.poll(bridgeStatus).toEqual([["closed", "ended"]])
+    await page.evaluate(async accept => {
+      window.iosPlayback.finishBridgePlayback(accept)
+      await new Promise(resolve => requestAnimationFrame(resolve))
+    }, allowed)
+    await expect(audio).toHaveJSProperty("srcObject", null)
+    await expect(radio(page).getByRole("button", { name: "Push to Talk" })).toBeDisabled()
+    expect(await bridgeStatus()).toEqual([["closed", "ended"]])
+  })
 }
 
 test("iOS changes speaker routes without replacing the active audio graph", async ({ page }) => {

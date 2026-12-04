@@ -2608,6 +2608,48 @@ test('account-wide link actions target the account protocol and update from the 
     })));
 });
 
+test('leaving Accounts stops an unfinished action request and supports a fresh retry', async ({ page }) => {
+  const { operations } = await installPortManagement(page, undefined, {
+    connectionStatus: true, phoneAccount: false,
+  });
+  const sent = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let attempts = 0;
+  await page.route('**' + requestPath + '**', async route => {
+    if (route.request().method() !== 'PUT' || ++attempts !== 1) return route.fallback();
+    sent.resolve(route.request());
+    await release.promise;
+    return route.fulfill({ json: { receipt: { state: 'submitted' } } });
+  });
+  const pause = async () => {
+    await accountMenu(page.getByRole('main'), 'EchoLink').press('Enter');
+    const action = menuItem(page, 'Pause Permanent Links');
+    await expect(action).toBeEnabled();
+    await action.press('Enter');
+  };
+  await page.goto('/?view=configuration&task=accounts&port=' + portId);
+  try {
+    await pause();
+    const request = await sent.promise;
+    const canceled = page.waitForEvent('requestfailed', {
+      predicate: failed => failed.method() === 'PUT' && failed.url() === request.url(),
+    });
+    await openConfigurationTask(page, 'General Settings', 'Port settings');
+    await canceled;
+    expect(operations).toHaveLength(0);
+  } finally {
+    release.resolve();
+  }
+  const accounts = await openNavigationPage(page, 'Links and Phone Patch', 'Accounts');
+  await expect(accounts.getByText(/Completed/i)).toHaveCount(0);
+  await pause();
+  await expect(accounts.getByText(/Completed/i)).toBeVisible();
+  expect(attempts).toBe(2);
+  expect(operations.map(({ body }) => body.action)).toEqual([
+    { action: 'pause_permanent_links', link_type: 'echolink' },
+  ]);
+});
+
 test('account bulk controls stay disabled when HAL only advertises port-wide operations', async ({ page }) => {
   const { operations, statusReady } = await installPortManagement(page, undefined, {
     connectionStatus: true, phoneAccount: false, legacyBulkActions: true,

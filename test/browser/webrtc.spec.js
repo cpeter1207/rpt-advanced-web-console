@@ -150,12 +150,13 @@ test("PTT ramps the outgoing audio over one frame after the observed RTP grant",
     window.pttSamples = []
     window.AudioContext = class extends Context {
       createMediaStreamSource(stream) {
-        this.microphoneGraph = window.radioFixture.isMicrophoneStream(stream)
-        return super.createMediaStreamSource(stream)
+        const source = super.createMediaStreamSource(stream)
+        if (window.radioFixture.isMicrophoneStream(stream)) this.microphoneSource = source
+        return source
       }
       createGain() {
         const node = super.createGain()
-        if (!this.microphoneGraph) return node
+        if (!this.microphoneSource) return node
         const set = node.gain.setValueAtTime.bind(node.gain)
         const ramp = node.gain.linearRampToValueAtTime.bind(node.gain)
         let start
@@ -169,13 +170,16 @@ test("PTT ramps the outgoing audio over one frame after the observed RTP grant",
         }
         const worklet = URL.createObjectURL(new Blob([
           "class PttProbe extends AudioWorkletProcessor { process(inputs) { " +
-          "const samples = inputs[0]?.[0]; if (samples) this.port.postMessage({ currentFrame, sampleRate, samples }); " +
+          "const samples = inputs[0]?.[0]; const microphone = inputs[1]?.[0]; " +
+          "const microphoneActive = microphone?.some(sample => Math.abs(sample) > 0.02) ?? false; " +
+          "if (samples) this.port.postMessage({ currentFrame, sampleRate, samples, microphoneActive }); " +
           "return true; } } registerProcessor('ptt-probe', PttProbe);",
         ], { type: "text/javascript" }))
         void this.audioWorklet.addModule(worklet).then(() => {
-          const probe = new AudioWorkletNode(this, "ptt-probe", { numberOfOutputs: 0 })
+          const probe = new AudioWorkletNode(this, "ptt-probe", { numberOfInputs: 2, numberOfOutputs: 0 })
           probe.port.onmessage = event => window.pttSamples.push(event.data)
           node.connect(probe)
+          this.microphoneSource.connect(probe, 0, 1)
           window.pttProbeReady = true
         }).finally(() => URL.revokeObjectURL(worklet))
         return node
@@ -196,6 +200,8 @@ test("PTT ramps the outgoing audio over one frame after the observed RTP grant",
   await page.evaluate(() => window.radioFixture.grants())
   await page.waitForFunction(() => Number.isInteger(window.radioFixture.observation()?.rtpTimestamp))
   expect(await state()).toMatchObject({ processedOutput: true, outputEnabled: true, microphoneEnabled: true })
+  // Chromium connects the synthetic stream to the capture graph asynchronously.
+  await page.waitForFunction(() => window.pttSamples.at(-1)?.microphoneActive)
   expect(await page.evaluate(() => window.pttEnvelope)).toEqual([])
   expect(await page.evaluate(() => Math.max(...window.pttSamples.slice(-4)
     .flatMap(({ samples }) => Array.from(samples, Math.abs))))).toBe(0)
@@ -203,8 +209,16 @@ test("PTT ramps the outgoing audio over one frame after the observed RTP grant",
 
   await page.evaluate(() => window.radioFixture.observe())
   await expect.poll(() => page.evaluate(() => window.pttEnvelope.map(event => event.gain))).toEqual([1])
+  // Release after the worklet has rendered the rise, not just after it was scheduled.
+  const renderedLatestRamp = () => {
+    const envelope = window.pttEnvelope.at(-1)
+    const chunk = window.pttSamples.at(-1)
+    return chunk && (chunk.currentFrame + chunk.samples.length) / chunk.sampleRate >= envelope.end
+  }
+  await page.waitForFunction(renderedLatestRamp)
   await page.keyboard.up("Enter")
   await expect.poll(() => page.evaluate(() => window.pttEnvelope.map(event => event.gain))).toEqual([1, 0])
+  await page.waitForFunction(renderedLatestRamp)
   await expect.poll(async () => (await state()).releases.length).toBe(1)
   for (const { duration } of await page.evaluate(() => window.pttEnvelope)) {
     expect(duration).toBeCloseTo(0.020, 6)
@@ -216,10 +230,11 @@ test("PTT ramps the outgoing audio over one frame after the observed RTP grant",
         const index = Math.round(time * sampleRate) - currentFrame
         if (index >= 0 && index < samples.length) return samples[index]
       }
-      return 0
+      return null
     }
     return window.pttEnvelope.map(({ end }) => [0.25, 0.50, 0.70].map(progress => sampleAt(end - 0.020 * (1 - progress))))
   })
+  expect([...rising, ...falling]).not.toContain(null)
   expect(rising[0]).toBeGreaterThan(0)
   expect(rising[1]).toBeGreaterThan(rising[0])
   expect(rising[2]).toBeGreaterThan(rising[1])

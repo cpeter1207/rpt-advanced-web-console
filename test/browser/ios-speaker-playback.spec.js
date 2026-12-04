@@ -14,11 +14,11 @@ const captures = page => page.evaluate(() => window.radioFixture.state().microph
 
 async function installIOSPlayback(page, {
   failSource = false, failBridgeConnection = false, denyBridgePlayback = false, requireSpeakerGesture = false, feedTone = false,
-  deferBridgePlayback = false, requireContextGesture = false,
+  deferBridgePlayback = false, requireContextGesture = false, denyAttachedBridgePlayback = false,
 } = {}) {
   await installRadio(page)
   await page.addInitScript(({ failSource, failBridgeConnection, denyBridgePlayback, requireSpeakerGesture, feedTone,
-    deferBridgePlayback, requireContextGesture }) => {
+    deferBridgePlayback, requireContextGesture, denyAttachedBridgePlayback }) => {
     const receiver = { deviceId: "receiver", groupId: "earpiece", label: "Receiver", kind: "audiooutput" }
     const speaker = { deviceId: "speaker", groupId: "loudspeaker", label: "Speaker", kind: "audiooutput" }
     Object.defineProperty(navigator.mediaDevices, "enumerateDevices", {
@@ -105,6 +105,9 @@ async function installIOSPlayback(page, {
     }
 
     HTMLMediaElement.prototype.play = function () {
+      if (denyAttachedBridgePlayback && this.isConnected && playingBridge(this)) {
+        return Promise.reject(new DOMException("Fixture bridged output unavailable", "NotAllowedError"))
+      }
       if (deferBridgePlayback && this.muted && !this.isConnected) {
         pendingBridge = Promise.withResolvers()
         return pendingBridge.promise
@@ -165,7 +168,7 @@ async function installIOSPlayback(page, {
       },
     }
   }, { failSource, failBridgeConnection, denyBridgePlayback, requireSpeakerGesture, feedTone,
-    deferBridgePlayback, requireContextGesture })
+    deferBridgePlayback, requireContextGesture, denyAttachedBridgePlayback })
 }
 
 async function connectHome(page) {
@@ -335,6 +338,46 @@ test("playback recovery preserves focus after the operator moves to another cont
   await expect(audio).toHaveJSProperty("paused", false)
   await expect(play).toHaveCount(0)
   await expect(talk).toBeFocused()
+})
+
+test("a failed native playback retry focuses Expand radio in the compact pane", async ({ page }) => {
+  await installIOSPlayback(page, { failSource: true })
+  const audio = await connectHome(page)
+  const panel = radio(page)
+  const play = panel.getByRole("button", { name: "Play audio", exact: true })
+  await expect(play).toBeVisible()
+  await audio.evaluate(player => {
+    player.play = () => Promise.reject(new DOMException("Fixture media output unavailable", "NotSupportedError"))
+  })
+
+  await play.press("Enter")
+  await expect(panel.getByText("Audio playback could not start. Disconnect and reconnect to try again.", {
+    exact: true,
+  })).toBeVisible()
+  await expect(play).toHaveCount(0)
+  await expect(panel.getByRole("button", { name: "Expand radio", exact: true })).toBeFocused()
+  expect(await captures(page)).toBe(1)
+})
+
+test("a denied playback retry retires only the bridged stream and resumes the original audio", async ({ page }) => {
+  await installIOSPlayback(page, { denyAttachedBridgePlayback: true })
+  const audio = await connectHome(page)
+  const play = radio(page).getByRole("button", { name: "Play audio", exact: true })
+  await expect.poll(() => audio.evaluate(element => Boolean(window.iosPlayback.playingBridge(element)))).toBe(true)
+  await expect(play).toBeVisible()
+
+  const original = await audio.evaluateHandle(element => window.iosPlayback.playingBridge(element).input)
+  const oldTrack = await audio.evaluateHandle(element => element.srcObject.getAudioTracks()[0])
+  try {
+    await play.press("Enter")
+    await expect.poll(() => audio.evaluate((element, input) => element.srcObject === input, original)).toBe(true)
+    await expect.poll(() => oldTrack.evaluate(track => track.readyState)).toBe("ended")
+    await expect(audio).toHaveJSProperty("sinkId", "speaker")
+    await allowPlayback(page, audio)
+    expect(await captures(page)).toBe(1)
+  } finally {
+    await Promise.all([original.dispose(), oldTrack.dispose()])
+  }
 })
 
 for (const unavailable of ["failBridgeConnection", "denyBridgePlayback"]) {

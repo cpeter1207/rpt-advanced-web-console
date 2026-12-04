@@ -30,7 +30,6 @@ async function configuredAccounts(api, port, signal) {
 export function useRegistrationLabels(api, port, revision, refreshedAt) {
   const [loaded, setLoaded] = useState();
   useEffect(() => {
-    if (!api || !port) return;
     const controller = new AbortController();
     const { signal } = controller;
     configuredAccounts(api, port, signal).then(accounts => {

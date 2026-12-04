@@ -938,21 +938,20 @@ function EventReference({ value, update, name, warning, context, required }) {
   </div>;
 }
 
-function PermanentGroupSelection({ schema, name, value, update, context }) {
-  const { root, t } = context;
+function PermanentGroupSelection({ name, value, update, context }) {
+  const { t } = context;
   const selected = Array.isArray(value) ? value : typeof value === 'string' && value ? [value] : [];
   const choices = new Map((context.eventReferences?.groups ?? []).map(({ key, title }) => [key, title]));
   for (const key of selected) {
     if (!choices.has(key)) choices.set(key, publicSettingText(key, t('config-controller-reference')));
   }
-  const multiple = (schema.anyOf ?? [schema]).some(node => schemaNode(root, node).type === 'array');
   return <fieldset>
     <legend>{name}</legend>
     {choices.size ? [...choices].map(([key, title]) => <div key={key}><label>
       <input type="checkbox" checked={selected.includes(key)} onChange={event => {
         const checked = event.target.checked;
         const next = checked ? [...selected, key] : selected.filter(current => current !== key);
-        update(multiple ? next : checked ? key : '');
+        update(next);
       }} />
       {title}
     </label></div>) : <p>{t('config-event-no-permanent-groups')}</p>}
@@ -1339,7 +1338,7 @@ function Field({ node, path, name, value, effective, context, required, update, 
     editor = <ScheduleBuilder {...{ name, path, value, update, context, schema }}
       required={required || path.length === 2 && path[0] === 'start'} />;
   } else if (context.profile === 'event' && path.length === 1 && path[0] === 'replace_permanent') {
-    editor = <PermanentGroupSelection {...{ schema, name, value, update, context }} />;
+    editor = <PermanentGroupSelection {...{ name, value, update, context }} />;
   } else if (['event', 'command'].includes(context.profile) && path.at(-1) === 'macro' && context.eventReferences?.macros) {
     editor = <EventReference value={value} update={update} name={name} warning={path.includes('warnings')}
       context={context} required={required || context.profile === 'command'} />;

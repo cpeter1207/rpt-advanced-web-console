@@ -1176,7 +1176,7 @@ test("microphone permission reveals selectable audio devices", async ({ page }) 
   expect((await state()).requests).toEqual([])
 })
 
-test("a port still has Diagnostics when this browser has no WebRTC audio", async ({ page }) => {
+test("Home reports unavailable WebRTC and the port still offers Diagnostics", async ({ page }) => {
   await installRadio(page)
   await page.addInitScript(() => {
     Object.defineProperty(window, "RTCPeerConnection", { value: undefined, configurable: true })
@@ -1185,6 +1185,14 @@ test("a port still has Diagnostics when this browser has no WebRTC audio", async
   page.on("request", request => {
     if (new URL(request.url()).pathname.startsWith(collection)) sessionRequests.push(request.method())
   })
+
+  await page.goto("/")
+  const card = await openHomePortActions(page)
+  await card.getByRole("menuitem", { name: homeActionName("2 m repeater", "Connect to") }).press("Enter")
+  await expect(page.locator('[aria-live="assertive"]').filter({
+    hasText: "WebRTC audio is unavailable in this browser.",
+  })).toBeVisible()
+  await expect(radioButton(page, "Push to Talk")).toBeDisabled()
 
   await page.goto("/?port=" + port)
   const radio = page.getByRole("region", { name: "Radio connection", exact: true })
@@ -1198,4 +1206,19 @@ test("a port still has Diagnostics when this browser has no WebRTC audio", async
   await expect(unavailable).toBeVisible()
   expect(await page.evaluate(() => window.radioFixture.state().microphoneRequests)).toBe(0)
   expect(sessionRequests).toEqual([])
+})
+
+test("Home announces a denied port audio connection and leaves Push to Talk disabled", async ({ page }) => {
+  await installRadio(page)
+  await page.route("**/api/v1/status/ports/" + port + "/", route => route.fulfill({ status: 403, json: {} }))
+  await page.goto("/")
+  test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
+  const card = await openHomePortActions(page)
+  await card.getByRole("menuitem", { name: homeActionName("2 m repeater", "Connect to") }).press("Enter")
+  await expect(page.locator('[aria-live="assertive"]').filter({
+    hasText: "The controller denied this audio connection.",
+  })).toBeVisible()
+  await expect(radioButton(page, "Push to Talk")).toBeDisabled()
+  await expect(card.getByRole("button", { name: "2 m repeater", exact: true })).toHaveAttribute("aria-expanded", "false")
+  expect(await page.evaluate(() => window.radioFixture.state().microphoneRequests)).toBe(0)
 })

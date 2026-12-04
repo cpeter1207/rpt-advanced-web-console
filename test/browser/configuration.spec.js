@@ -637,6 +637,101 @@ test('General Settings validates both drafts and preserves the radio conflict af
   ]);
 });
 
+async function exposePortStation(page, resources, metadata) {
+  await page.route('**' + portPath, route => route.fulfill({ json: {
+    id: portId, key: 'fixture-port', configuration: { name: 'Fixture port', inherit_from: 'site', ...metadata },
+    _links: Object.fromEntries(resources.map(([relation, path]) => ['rpt:' + relation, link(portPath + path)])),
+  } }));
+  for (const [, path, body] of resources) {
+    await page.route('**' + portPath + path, route => route.fulfill(
+      body ? { json: body } : { status: 403, json: { error: 'forbidden' } },
+    ));
+  }
+}
+
+for (const [name, relation, path, body, metadata] of [
+  ['an announcement', 'announcements', 'telemetry/announcements/', { _links: { item: link(portPath + 'telemetry/announcements/recording/') } }],
+  ['a DTMF override', 'command', 'command/', { configuration: { terminator: 'A' } }],
+  ['a telemetry override', 'telemetry-settings', 'telemetry/settings/', { configuration: { duck_db: -14 } }],
+  ['a PTT hangtime override', 'tx-signaling', 'tx/signaling/', { configuration: { ptt: { timing: { hang_ms: 0 } } } }],
+  ['a CTCSS hangtime override', 'tx-signaling', 'tx/signaling/', { configuration: { ctcss: { timing: { hang_ms: 100 } } } }],
+  ['an alarm', 'alarms', 'automation/alarms/', { _links: { item: [link(portPath + 'automation/alarms/contact/')] } }],
+  ['a callsign override', null, null, null, { callsign: 'N0FIX' }],
+  ['a language override', null, null, null, { language: 'en-US' }],
+]) {
+  test('switching to single-port confirms before saving with ' + name, async ({ page }) => {
+    const calls = await installAuthoring(page, { configuredPort: true, multiport: true, generalRadio: true });
+    await exposePortStation(page, relation ? [[relation, path, body]] : [], metadata);
+    await page.goto('/?view=configuration');
+    const multiport = page.getByRole('checkbox', { name: 'Multiport', exact: true });
+    const save = page.getByRole('button', { name: 'Save', exact: true });
+    const dialog = page.getByRole('dialog', { name: 'Switch to single-port mode' });
+    await multiport.uncheck();
+    await page.getByRole('combobox', { name: 'Duplex mode', exact: true }).selectOption({ label: 'Full duplex' });
+    await save.press('Enter');
+    await expect(dialog).toBeVisible();
+    expect(calls).toEqual([]);
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).press('Enter');
+    await expect(dialog).toHaveCount(0);
+    await expect(save).toBeFocused();
+    expect(calls).toEqual([]);
+
+    await save.press('Enter');
+    await dialog.getByRole('button', { name: 'Switch to single-port', exact: true }).press('Enter');
+    await expect.poll(() => calls.map(({ pathname }) => pathname)).toEqual([sitePath, radioPath]);
+    expect(calls[0].body).toEqual([{ op: 'replace', path: '/configuration/multiport', value: false }]);
+    await expect(dialog).toHaveCount(0);
+  });
+}
+
+test('backing out of single-port confirmation closes it and leaves the draft unsaved', async ({ page }) => {
+  const calls = await installAuthoring(page, { configuredPort: true, multiport: true });
+  await exposePortStation(page, [['command', 'command/', { configuration: { terminator: 'A' } }]]);
+  await page.goto('/');
+  await openNavigationPage(page, 'Settings', 'General Settings');
+  const multiport = page.getByRole('checkbox', { name: 'Multiport', exact: true });
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Switch to single-port mode' });
+  await multiport.uncheck();
+  await save.press('Enter');
+  await expect(dialog).toBeVisible();
+  await page.goBack();
+  await expect(dialog).toHaveCount(0);
+  expect(calls).toEqual([]);
+  await page.goForward();
+  await expect(multiport).not.toBeChecked();
+  await save.press('Enter');
+  await expect(dialog).toBeVisible();
+  await dialog.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  expect(calls).toEqual([]);
+});
+
+test('switching to single-port ignores inherited Station values and radio signaling settings', async ({ page }) => {
+  const calls = await installAuthoring(page, { configuredPort: true, multiport: true });
+  await exposePortStation(page, [
+    ['command', 'command/', { configuration: {}, effective: { terminator: '#' } }],
+    ['telemetry-settings', 'telemetry/settings/', { configuration: {}, effective: { duck_db: -20 } }],
+    ['tx-signaling', 'tx/signaling/', { configuration: { ptt: { source: 'gpio' }, ctcss: { enabled: true } } }],
+    ['announcements', 'telemetry/announcements/', { _links: { 'rpt:effective': link(effectivePath(portPath) + 'telemetry/announcements/'), item: [] } }],
+  ]);
+  await page.goto('/?view=configuration');
+  await page.getByRole('checkbox', { name: 'Multiport', exact: true }).uncheck();
+  await page.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls).toHaveLength(1);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('switching to single-port waits when saved port Station settings cannot be checked', async ({ page }) => {
+  const calls = await installAuthoring(page, { configuredPort: true, multiport: true });
+  await exposePortStation(page, [['announcements', 'telemetry/announcements/']]);
+  await page.goto('/?view=configuration');
+  await page.getByRole('checkbox', { name: 'Multiport', exact: true }).uncheck();
+  await page.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect(page.getByRole('alert')).toContainText('Could not check saved port Station settings. Try saving again.');
+  expect(calls).toEqual([]);
+});
+
 test('saving Multiport writes only the site and restores controls for the same port', async ({ page }) => {
   const calls = await installAuthoring(page, { configuredPort: true, multiport: false });
   const name = 'Fixture port';

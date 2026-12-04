@@ -11,6 +11,8 @@ import { FieldError, fieldErrorAttributes, ProfileFields } from './fields.jsx';
 import { messageProfiles } from './message-parts.jsx';
 import { accountCreationDefaults, isProtocolAccount, ProtocolAccountSections } from './protocol-accounts.jsx';
 import { GeneralActions } from './general-actions.jsx';
+import { SettingsModal } from './modal.jsx';
+import { hasPortStationSettings } from './port-station.js';
 import { publicSettingPreview, publicSettingText } from './presentation.js';
 import { createSettingsPreview, previewCollection } from './preview.js';
 
@@ -58,6 +60,7 @@ const errorId = error => {
   if (error?.code === 'account_exists') return 'access-account-exists-error';
   if (error?.code === 'last_account') return 'access-last-account-error';
   if (error?.code === 'invalid_fields') return 'config-client-invalid';
+  if (error?.code === 'port_station_settings_unavailable') return 'config-single-port-settings-unavailable';
   if (error?.status === 403) return 'config-denied';
   if (error?.status === 404 || error?.status === 410) return 'config-missing';
   if (error?.status === 409) return 'config-conflict';
@@ -432,6 +435,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
   const [fieldErrors, setFieldErrors] = useState([]);
   const fieldMessages = new Map(fieldErrors.map(({ id, message }) => [id, message]));
   const [busy, setBusy] = useState(false);
+  const [modeConfirmation, setModeConfirmation] = useState(null);
   const [pendingRead, setPendingRead] = useState(null);
   const readbackRequired = Boolean(pendingRead);
   useLayoutEffect(() => { onBusyChange?.(busy || readbackRequired); }, [busy, readbackRequired, onBusyChange]);
@@ -467,6 +471,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
     }
   }, [draft, edits, fieldErrors]);
   const patch = showSecrets && !create ? [] : draftPatch(baseline, localDraft);
+  const disablingMultiport = baseline.configuration?.multiport === true && localDraft.configuration?.multiport !== true;
   const hasChanges = (create && !inherited) || showSecrets || passwordIntent || patch.length > 0;
   const lifecycleBlocked = stale || readbackRequired;
   const writeBlocked = lifecycleBlocked || comparisonBlocked;
@@ -544,6 +549,33 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
       setBusy(false);
     }
   };
+  const confirmSinglePort = async controller => {
+    const { signal } = controller;
+    const cancel = () => controller.abort();
+    window.addEventListener('popstate', cancel);
+    try {
+      const hasSettings = await hasPortStationSettings(api, entry, signal);
+      signal.throwIfAborted();
+      if (!hasSettings) return true;
+      return await new Promise(resolve => {
+        const settle = confirmed => {
+          signal.removeEventListener('abort', abort);
+          setModeConfirmation(null);
+          resolve(confirmed);
+        };
+        const abort = () => settle(false);
+        signal.addEventListener('abort', abort, { once: true });
+        setModeConfirmation(() => settle);
+      });
+    } catch (error) {
+      if (signal.aborted) return false;
+      throw Object.assign(new Error('Could not check port Station settings', { cause: error }), {
+        code: 'port_station_settings_unavailable',
+      });
+    } finally {
+      window.removeEventListener('popstate', cancel);
+    }
+  };
   const submit = async (method, form, siblingRevision, selectedSave) => {
     const focusSettings = form?.contains(form.ownerDocument.activeElement);
     const data = form ? new FormData(form) : undefined;
@@ -555,6 +587,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
     setFieldErrors([]);
     setFallback(false);
     try {
+      if (disablingMultiport && !await confirmSinglePort(controller)) return;
       let body = method === 'DELETE' ? undefined : selectedSave?.local ?? localDraft;
       if (method === 'PATCH') body = selectedSave ? draftPatch(baseline, selectedSave.local) : patch;
       if (data && (showSecrets || inlinePassword)) {
@@ -609,7 +642,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
       }
       if (selectedSave) throw failure;
     } finally {
-      if (!signal.aborted) setBusy(false);
+      if (!signal.aborted || disablingMultiport) setBusy(false);
     }
   };
   const valid = form => {
@@ -684,7 +717,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
   const register = general?.register;
   useLayoutEffect(() => {
     actions.current = { dirty: hasChanges, blocked: busy || writeBlocked, canReset, reset, discard,
-      order: Number(profile === 'radio'),
+      order: disablingMultiport ? -1 : Number(profile === 'radio'),
       url: resource.url, validate: () => valid(editorForm.current),
       save: revision => submit(method, editorForm.current, revision) };
   });
@@ -758,6 +791,12 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
     settings.current = form;
   };
   return <>
+    {modeConfirmation && <SettingsModal title={t('config-single-port-confirm-title')} t={t}
+      showClose={false} onClose={() => modeConfirmation(false)}>
+      <p>{t('config-single-port-confirm-warning')}</p>
+      <button type="button" onClick={() => modeConfirmation(false)}>{t('config-cancel')}</button>{' '}
+      <button type="button" onClick={() => modeConfirmation(true)}>{t('config-single-port-confirm-button')}</button>
+    </SettingsModal>}
     <Feedback error={error} fields={fieldErrors} t={t} />
     {receipt && <Activation api={api} receipt={receipt} t={t} />}
     {readbackRequired && <button type="button" aria-disabled={busy} onClick={event => void refreshReadback(event)}>

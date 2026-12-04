@@ -24,6 +24,8 @@ const { ConfigurationCollectionTable, collectionColumns } = await app.ssrLoadMod
 const { accountCreationDefaults } = await app.ssrLoadModule('/src/configuration/protocol-accounts.jsx');
 const { SpeechVoiceSetting } = await app.ssrLoadModule('/src/configuration/speech-voices.jsx');
 const { CodecOrder } = await app.ssrLoadModule('/src/configuration/codec-order.jsx');
+const { accountStatus, accountConnectionOptions, AccountOperationFeedback } =
+  await app.ssrLoadModule('/src/configuration/account-connections.jsx');
 const { readScheduleTime, writeScheduleTime } = await app.ssrLoadModule('/src/configuration/schedule-builder.jsx');
 const localized = key => key;
 const render = (Component, props) => renderToStaticMarkup(createElement(Component, { ...props, t: localized }));
@@ -206,6 +208,44 @@ test('single-port settings checks include legacy port mailboxes only before an a
   assert(!reads.includes('rpt:mailboxes'));
   collection = undefined;
   await assert.rejects(hasPortStationSettings(api, entry, signal), /Port collection unavailable/u);
+});
+
+test('account status counts only live connections and honors an explicitly reported permanent pause state', () => {
+  const links = {
+    paused: { type: 'allstarlink', state: 'paused', permanent: true },
+    temporary: { type: 'allstarlink', state: 'connected' },
+    unrelated: { type: 'echolink', state: 'connected', permanent: true },
+  };
+  const status = accountStatus({ links }, 'allstarlink', 'account');
+  assert.equal(status.paused, true);
+  assert.equal(status.temporary, 1);
+  assert.equal(status.permanent, 0);
+  assert.equal(accountStatus({ links, link_registrations: { registrations: {
+    account: { registered: true, permanent_links_paused: false },
+  } } }, 'allstarlink', 'account').paused, false);
+
+  const active = { account: 'phone', phase: 'authenticated' };
+  const calls = { active, ended: { account: 'phone', phase: 'disconnected' },
+    another: { account: 'another-account', attached: true } };
+  const phone = accountStatus({ phone_patch: { calls } }, 'phone-patch', 'phone');
+  assert.deepEqual(phone.connections, [['active', active]]);
+  const invoked = [];
+  const actions = { available: true, variant: () => true, reset: () => invoked.push('reset') };
+  const items = accountConnectionOptions('phone-patch', phone, actions, dialog => invoked.push(dialog), localized);
+  assert(!items.some(item => item.key === 'permanent' || item.key === 'connect-permanent'));
+  const disconnect = items.find(item => item.key === 'disconnect-all');
+  assert.equal(disconnect.disabled, false);
+  disconnect.activate();
+  assert.deepEqual(invoked, ['reset', { kind: 'confirm', command: { action: 'phone_hangup', parameter: 'all' } }]);
+});
+
+test('account operation receipts display a public fallback for an unrecognized state', () => {
+  const feedback = renderToStaticMarkup(createElement(AccountOperationFeedback, {
+    actions: { receipt: { state: 'vendor-specific' } }, label: () => undefined,
+    t: (key, args) => [key, args?.state].filter(Boolean).join(' '),
+  }));
+  assert.match(feedback, /connections-receipt config-not-set/u);
+  assert.doesNotMatch(feedback, /vendor-specific/u);
 });
 
 test('equipment source selectors preserve existing pins and omit unavailable or incompatible devices', () => {

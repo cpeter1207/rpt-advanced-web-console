@@ -556,9 +556,87 @@ async function aggregateStatus(page) {
   };
 }
 
-test("site Overview drops a retired port announced by its status stream", async ({ page }) => {
+test("the all-port feed assembles pages and refreshes the Home roster for a new port", async ({ page }) => {
+  const streams = [];
+  let rosterReads = 0;
+  let members = [port];
+  let snapshot;
+  await installFixture(page, {
+    resources: {
+      "/api/v1/status/": { _links: { "rpt:status-all-ports": { href: "/api/v1/status/snapshot/" } } },
+      [portCollection + otherPort + "/"]: {
+        id: otherPort, key: "70cm", configuration: { name: "70 cm repeater" },
+      },
+    },
+    statusSnapshot: (_, cut) => {
+      snapshot = {
+        ...cut, state_cursor: String(members.length),
+        _links: { "rpt:status-stream": { href: streamHref } },
+        status: {
+          site: { resources: cpuResources(members.length === 1 ? 18 : 47) },
+          ports: Object.fromEntries(members.map(id => [id, { identity: { id, generation: "2" } }])),
+        },
+      };
+      return snapshot;
+    },
+  });
+  await page.route("**" + portCollection, route => {
+    rosterReads++;
+    return route.fulfill({ json: { configuration: { members }, _links: {
+      item: members.map(id => ({ href: portCollection + id + "/" })),
+    } } });
+  });
+  const sendPage = (socket, seq, data) => socket.send(JSON.stringify({
+    boot_id: data.boot_id, type: "snapshot", seq, data,
+  }));
+  await page.routeWebSocket("**" + streamHref + "**", socket => {
+    streams.push(socket);
+    if (streams.length > 1) sendPage(socket, "1", snapshot);
+  });
+  await page.goto("/");
+  await expect(cpuReading(page)).toHaveText(/18.*%/);
+  await expect.poll(() => streams.length).toBe(1);
+  const feed = new URL(streams[0].url());
+  expect(feed.searchParams.get("all_ports")).toBe("true");
+  expect(feed.searchParams.has("port")).toBe(false);
+  sendPage(streams[0], "1", { ...snapshot, complete: false, status: {
+    site: { resources: cpuResources(33) },
+  } });
+  sendPage(streams[0], "2", { ...snapshot, page_index: 1, status: { ports: snapshot.status.ports } });
+  await expect(cpuReading(page)).toHaveText(/33.*%/);
+
+  members = [port, otherPort];
+  const added = {
+    scope: { port_id: otherPort }, subject: { type: "port", id: otherPort, generation: "2" },
+    kind: "port.added", operation: "upsert", data: { id: otherPort, generation: "2" },
+  };
+  sendStatusEvent(streams[0], { ...added, seq: "3" });
+  await expect(portCard(page, "70 cm repeater")).toBeVisible();
+  await expect(cpuReading(page)).toHaveText(/47.*%/);
+  await expect.poll(() => streams.length).toBe(2);
+
+  // A duplicate announcement and an old owner's retirement leave the current feed intact.
+  sendStatusEvent(streams[1], { ...added, state_cursor: "3" });
+  sendStatusEvent(streams[1], {
+    ...added, subject: { ...added.subject, generation: "1" },
+    seq: "3", state_cursor: "4", kind: "port.removed", operation: "remove", data: {},
+  });
+  sendStatusEvent(streams[1], {
+    seq: "4", state_cursor: "5", scope: { site: true }, subject: { type: "resources", id: "site" },
+    kind: "resources.sampled", data: cpuResources(61), operation: "upsert",
+  });
+  await expect(cpuReading(page)).toHaveText(/61.*%/);
+  await expect(portCard(page, "70 cm repeater")).toBeVisible();
+  expect(streams).toHaveLength(2);
+  expect(rosterReads).toBe(2);
+});
+
+test("site Overview drops a retired port even while its observations are paused", async ({ page }) => {
   const { streams, retire } = await aggregateStatus(page);
-  await expect(portCard(page)).toBeVisible();
+  await portCard(page).getByRole("button", { name: "2 m repeater", exact: true }).click();
+  const retiredPanel = page.getByRole("region", { name: /2 m repeater.*front panel/i });
+  await expect(retiredPanel).toBeVisible();
+  await page.getByRole("button", { name: "Pause status updates" }).press("Space");
 
   retire();
   sendStatusEvent(streams[0], {
@@ -568,12 +646,14 @@ test("site Overview drops a retired port announced by its status stream", async 
   await expect(portCard(page)).toHaveCount(0);
   await expect(page).not.toHaveURL(/port=/);
   await expect(portCard(page, "70 cm repeater")).toBeVisible();
-  await expect(cpuReading(page)).toHaveText(/36.*%/);
-  await expect(page.getByRole("region", { name: /2 m repeater.*front panel/i })).toHaveCount(0);
+  await expect(cpuReading(page)).toHaveText(/18.*%/);
+  await expect(retiredPanel).toHaveCount(0);
   await expect(portCard(page, "70 cm repeater").getByRole("button", { name: "70 cm repeater", exact: true }))
     .toHaveAttribute("aria-expanded", "false");
   await expect.poll(() => streams.at(-1) && new URL(streams.at(-1).url()).searchParams.getAll("port"))
     .toEqual([otherPort]);
+  await page.getByRole("button", { name: "Resume status updates" }).press("Space");
+  await expect(cpuReading(page)).toHaveText(/36.*%/);
 });
 
 test("site Overview recovers a missed retirement through the advertised port collection", async ({ page }) => {
@@ -663,6 +743,30 @@ test("a deleted port retires after its accepted configuration roster recovers", 
   await expect(portCard(page)).toHaveCount(0);
   await expect(portCard(page, "70 cm repeater")).toBeVisible();
   await expect(cpuReading(page)).toHaveText(/36.*%/);
+});
+
+test("a selected port reconnects after a retirement with an unavailable roster", async ({ page }) => {
+  const { streams } = await liveStatus(page);
+  let rosterAvailable = true;
+  await page.route("**" + portCollection, route => route.fulfill({ json: {
+    ...(rosterAvailable && { configuration: { members: [port] } }),
+    _links: { item: [{ href: portCollection + port + "/" }] },
+  } }));
+  await page.goto("/?view=diagnostics&port=" + port);
+  const live = page.getByText("Live status connected.", { exact: true });
+  await expect(live).toBeVisible();
+
+  rosterAvailable = false;
+  sendStatusEvent(streams[0], {
+    scope: { port_id: port }, subject: { type: "port", id: port },
+    operation: "remove", kind: "port.removed", data: {},
+  });
+  await expect(page.getByRole("alert")).toContainText("Status feed interrupted");
+  await expect(page).toHaveURL(portUrl());
+  rosterAvailable = true;
+  await expect.poll(() => streams.length).toBe(2);
+  await expect(live).toBeVisible();
+  await expect(page).toHaveURL(portUrl());
 });
 
 test("a selected port survives a snapshot 404 while it is still configured", async ({ page }) => {

@@ -537,6 +537,60 @@ test('discarding an event cancels its pending warning selection and leaves the o
   expect(calls).toHaveLength(0);
 });
 
+test('retrying a stale warning selection reuses the matching macro saved by another operator', async ({ page }) => {
+  const macros = site + 'command/macros/';
+  const messages = site + 'telemetry/messages/';
+  const original = macros + 'existing/';
+  const notice = messages + 'notice/';
+  const concurrent = macros + 'warning-notice/';
+  const action = { action: 'message', message: '{ notice }', destination: 'local' };
+  const writes = [];
+  const calls = await scheduledEvent(page, {
+    start: { at: 'every day at 19:00 in America/Chicago', macro: 'existing',
+      warnings: [{ at: 'every day at 18:55 in America/Chicago', macro: 'existing' }] },
+  }, undefined, {
+    [macros]: { _links: { item: [link(original)] } },
+    [original]: { key: 'existing', configuration: { actions: [{ action: 'pause' }] } },
+    [messages]: { _links: { item: [link(notice)] } },
+    [notice]: { key: 'notice', configuration: { content: 'The net is about to begin.' } },
+  }, { [macros]: nestedCreate('macro', $defs.commandMacro) });
+  await page.route('**' + concurrent, route => route.fulfill({
+    json: { key: 'warning-notice', configuration: { actions: [action] } },
+  }));
+  await page.route('**' + macros, route => {
+    const request = route.request();
+    if (request.method() === 'POST') {
+      writes.push({ etag: request.headers()['if-match'], body: request.postDataJSON() });
+      return route.fulfill({ status: 412, json: { error: 'precondition_failed' } });
+    }
+    if (writes.length) return route.fulfill({ headers: { ETag: '"macro-collection-updated"' },
+      json: { _links: { item: [link(original), link(concurrent)] } } });
+    return route.fallback();
+  });
+
+  const dialog = eventDialog(page);
+  const start = startBoundary(dialog);
+  const time = start.getByLabel('Start time', { exact: true });
+  const warning = start.getByRole('combobox', { name: 'Warning message', exact: true });
+  await time.fill('19:05');
+  await warning.selectOption({ label: 'notice' });
+  await expect(start.getByRole('alert')).toHaveText('The event reference could not be updated.');
+  await expect(warning.locator('option:checked')).toHaveText(/existing/u);
+
+  await warning.selectOption({ label: 'notice' });
+  await expect(warning).toBeEnabled();
+  await expect(start.getByRole('alert')).toHaveCount(0);
+  await expect(time).toHaveValue('19:05');
+  expect(calls).toHaveLength(0);
+  await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls).toEqual([{ etag: '"event-draft"', body: [
+    { op: 'replace', path: '/start/at', value: 'every day at 19:05 in America/Chicago' },
+    { op: 'replace', path: '/start/warnings/0/macro', value: 'warning-notice' },
+  ] }]);
+  expect(writes).toEqual([{ etag: '"nested-draft"',
+    body: { key: 'warning-notice', configuration: { actions: [action] } } }]);
+});
+
 for (const existing of [false, true]) {
   test(existing ? 'event warning reuses the macro added since the editor opened'
     : 'event warning creates a separate macro when the proposed name is taken', async ({ page }) => {

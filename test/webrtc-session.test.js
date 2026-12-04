@@ -463,6 +463,53 @@ test("abandoned local offers do not request a controller session", async (t) => 
   }
 })
 
+test("disconnect while applying the remote answer cannot open the microphone or resume negotiation", async (t) => {
+  const { owner, peer, writes, microphones } = fixture()
+  const entered = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  t.mock.method(peer, "setRemoteDescription", () => {
+    entered.resolve()
+    return finish.promise
+  })
+  t.after(() => { owner.close(); finish.resolve() })
+  await owner.connect("transceive")
+  await entered.promise
+  owner.close()
+  finish.resolve()
+  await new Promise(setImmediate)
+  assert.equal(owner.view().closed, true)
+  assert.equal(owner.view().canTalk, false)
+  assert.equal(peer.closed, true)
+  assert.equal(microphones(), 0)
+  assert.deepEqual(writes.map(({ target, method }) => ({ target, method })), [
+    { target: "/sessions/", method: "POST" },
+    { target: "/session/?ice_generation=1", method: "DELETE" },
+  ])
+})
+
+test("ICE restart ignores candidates from the previous description and a duplicate restart request", async (t) => {
+  const { owner, peer, writes } = fixture()
+  const entered = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  const offer = { type: "offer", sdp: "a=ice-ufrag:two\r\n" }
+  t.after(() => { owner.close(); finish.resolve(offer); peer.channels.control?.finishClosing() })
+  await owner.connect("receive_only")
+  await until(() => peer.remoteDescription)
+  peer.channels.control.receive({ type: "ready", binding: "binding", ice_generation: "1" })
+  t.mock.method(peer, "createOffer", () => { entered.resolve(); return finish.promise })
+  const restarting = owner.restart()
+  await entered.promise
+  await owner.restart()
+  peer.dispatchEvent(Object.assign(new Event("icecandidate"), {
+    candidate: { candidate: "candidate:outdated", usernameFragment: "one" },
+  }))
+  finish.resolve(offer)
+  await restarting
+  await until(() => writes.some(({ body }) => body?.candidate === "candidate:two"))
+  assert.equal(writes.filter(({ body }) => body?.action === "restart").length, 1)
+  assert.equal(writes.some(({ body }) => body?.candidate === "candidate:outdated"), false)
+})
+
 test("only audio tracks and bounded text control messages can activate the session", async (t) => {
   const { owner, peer } = fixture()
   t.after(() => owner.close())

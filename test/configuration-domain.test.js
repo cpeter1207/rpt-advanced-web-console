@@ -308,6 +308,13 @@ test('equipment access shows unavailable port references and exposes a disabled 
   const props = { title: 'Devices', rows: [row], canCreate: false };
   assert.match(render(DeviceTable, { ...props, methods: method('GET') }), /<button[^>]+disabled=""[^>]*aria-haspopup="dialog"/u);
   assert.doesNotMatch(render(DeviceTable, { ...props, methods: method('PUT') }), /<button[^>]+disabled=""/u);
+  const hidden = 'dd7d2580-35a3-478e-bfe0-7b83111dde56';
+  const unnamed = { type: 'gpiod', device: hidden, available: true };
+  for (const rows of [[row, unnamed], [unnamed, row]]) {
+    const devices = render(DeviceTable, { ...props, rows, methods: method('PUT') });
+    assert.match(devices, /scope="row">config-equipment-device<\/th>/u);
+    assert(!devices.includes(hidden));
+  }
 });
 
 test('an advertised port with a mismatched returned identity cannot be used for settings', async () => {
@@ -561,9 +568,10 @@ test('the calendar model preserves controller startup and custom expressions and
   assert.equal(readScheduleTime('').time, '');
   assert.equal(readScheduleTime('controller_start').rule, 'controller_start');
   assert.deepEqual(readScheduleTime('every mon, fri at 8:05').days, ['monday', 'friday']);
-  const unmodeled = 'every last day of the month at 10:15';
-  assert.equal(readScheduleTime(unmodeled).expression, unmodeled);
-  assert.equal(writeScheduleTime(readScheduleTime(unmodeled)), unmodeled);
+  for (const unmodeled of ['every last day of the month at 10:15', 'on the final Monday at 10:15']) {
+    assert.equal(readScheduleTime(unmodeled).expression, unmodeled);
+    assert.equal(writeScheduleTime(readScheduleTime(unmodeled)), unmodeled);
+  }
 });
 
 test('the calendar model waits for required date and time fields and uses ordinary ordinals', () => {

@@ -142,7 +142,7 @@ test("radio uses timed PTT without a status socket where browser WebRTC is avail
   expect(sockets).toEqual([])
 })
 
-test("PTT ramps the outgoing audio over one frame after the observed RTP grant", async ({ page }) => {
+test("PTT ramps the outgoing audio over one frame and sends RTP only while keyed", async ({ page }) => {
   await installRadio(page, { steadyMicrophone: true })
   await page.addInitScript(() => {
     const Context = window.AudioContext
@@ -210,7 +210,16 @@ test("PTT ramps the outgoing audio over one frame after the observed RTP grant",
     }
   })
   const receiving = () => page.waitForFunction(() => window.pttReceiving())
+  const packets = () => page.evaluate(() => window.radioFixture.audioRtpPackets())
+  async function afterReceiveWindow(before) {
+    // Incoming audio RTP supplies a live observation window without counting RTCP or ICE.
+    await expect.poll(async () => (await packets()).received).toBeGreaterThanOrEqual(before.received + 10)
+    return packets()
+  }
   await receiving()
+  const beforeTalk = await packets()
+  expect(beforeTalk.transmitted).toBe(0)
+  expect((await afterReceiveWindow(beforeTalk)).transmitted).toBe(0)
 
   await holdKey(page, talk)
   await expect.poll(async () => (await state()).requests.length).toBe(1)
@@ -226,6 +235,9 @@ test("PTT ramps the outgoing audio over one frame after the observed RTP grant",
 
   await page.evaluate(() => window.radioFixture.observe())
   await expect.poll(() => page.evaluate(() => window.pttEnvelope.map(event => event.gain))).toEqual([1])
+  const heldStart = await packets()
+  const heldEnd = await afterReceiveWindow(heldStart)
+  expect(heldEnd.transmitted).toBeGreaterThan(heldStart.transmitted)
   await receiving()
   // Release after the worklet has rendered the rise, not just after it was scheduled.
   const renderedLatestRamp = () => {
@@ -242,6 +254,10 @@ test("PTT ramps the outgoing audio over one frame after the observed RTP grant",
     expect(duration).toBeCloseTo(0.020, 6)
   }
   expect(await state()).toMatchObject({ microphoneEnabled: false, outputEnabled: false })
+  // Allow the release ramp and any already submitted packets to reach the peer.
+  const drained = await afterReceiveWindow(await packets())
+  expect(drained.transmitted).toBeGreaterThanOrEqual(heldEnd.transmitted)
+  expect((await afterReceiveWindow(drained)).transmitted).toBe(drained.transmitted)
   await receiving()
   const [rising, falling] = await page.evaluate(() => {
     const sampleAt = time => {

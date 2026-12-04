@@ -148,6 +148,17 @@ export async function installRadio(page, {
         control.send(JSON.stringify({ type: "talk_granted", grant: id, epoch: id }))
       },
       receiveObservation: () => consolePeer?.getReceivers()[0]?.getSynchronizationSources()[0],
+      async audioRtpPackets() {
+        async function inboundPackets(connection) {
+          let count = 0
+          for (const report of (await connection.getStats()).values()) {
+            if (report.type === "inbound-rtp" && report.kind === "audio") count += report.packetsReceived
+          }
+          return count
+        }
+        const [transmitted, received] = await Promise.all([inboundPackets(peer), inboundPackets(consolePeer)])
+        return { transmitted, received }
+      },
       sendAnchor() {
         const { source, rtpTimestamp } = this.receiveObservation()
         const reference = {

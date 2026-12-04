@@ -2704,6 +2704,63 @@ test('permanent link group choices require current settings and the matching wri
   expect(operations).toHaveLength(0);
 });
 
+test('a permanent link can connect directly when its group projection is unavailable', async ({ page }) => {
+  const { groupWrites, operations } = await installPortManagement(page, undefined, {
+    connectionStatus: true, phoneAccount: false, permanentGroups: true,
+  });
+  const groups = portPath + 'permanent-groups/';
+  await page.route('**' + groups, route => route.fulfill({ json: { _links: { self: link(groups), item: [] } } }));
+  await page.goto('/?view=configuration&task=accounts&port=' + portId);
+  const roster = page.waitForResponse(response => new URL(response.url()).pathname === groups);
+  await chooseAccountAction(page, 'EchoLink', 'Connect Permanent Link');
+  const dialog = page.getByRole('dialog', { name: 'Connect Permanent Link', exact: true });
+  await roster;
+  await expect(dialog.getByRole('combobox', { name: 'Link Group', exact: true })).toHaveCount(0);
+  await dialog.getByRole('textbox', { name: 'Node number', exact: true }).fill('521');
+  await dialog.getByRole('button', { name: 'Connect Permanent Link', exact: true }).press('Enter');
+  await expect(dialog.getByText(/Completed/i)).toBeVisible();
+  expect(operations.map(({ body }) => body.action)).toEqual([
+    { action: 'connect_permanent', parameter: echoParameter(echoNode), mode: 'transceive' },
+  ]);
+  expect(groupWrites).toHaveLength(0);
+});
+
+test('closing a permanent group dialog aborts its pending write without starting a direct link', async ({ page }) => {
+  const { groupWrites, operations } = await installPortManagement(page, undefined, {
+    connectionStatus: true, phoneAccount: false, permanentGroups: true,
+  });
+  const local = portPath + 'permanent-groups/2b733568-8a34-4d4f-a5a4-f572b4431e82/';
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route('**' + local, async route => {
+    if (route.request().method() !== 'PATCH') return route.fallback();
+    started.resolve(route.request());
+    await release.promise;
+    return route.abort();
+  });
+  await page.goto('/?view=configuration&task=accounts&port=' + portId);
+  await chooseAccountAction(page, 'EchoLink', 'Connect Permanent Link');
+  const dialog = page.getByRole('dialog', { name: 'Connect Permanent Link', exact: true });
+  const group = dialog.getByRole('combobox', { name: 'Link Group', exact: true });
+  const submit = dialog.getByRole('button', { name: 'Connect Permanent Link', exact: true });
+  await group.selectOption({ label: 'Local crew' });
+  await dialog.getByRole('textbox', { name: 'Node number', exact: true }).fill('5712');
+  try {
+    await submit.press('Enter');
+    const request = await started.promise;
+    const canceled = page.waitForEvent('requestfailed', event => event === request);
+    await expect(submit).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await canceled;
+  } finally {
+    release.resolve();
+  }
+  await expect(accountMenu(page.getByRole('main'), 'EchoLink')).toBeFocused();
+  expect(groupWrites).toHaveLength(0);
+  expect(operations).toHaveLength(0);
+});
+
 test('link row actions refuse to disconnect after an owner change until reviewed again', async ({ page }) => {
   const { operations, updateOwner } = await installPortManagement(page, undefined, { phoneAccount: false, connectionStatus: true });
   await page.goto('/?view=configuration&task=accounts&port=' + portId);

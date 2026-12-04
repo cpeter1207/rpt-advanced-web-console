@@ -1,5 +1,5 @@
 import { expect, test } from './runner.js';
-import { openConfigurationTask, port } from './fixture.js';
+import { openConfigurationTask, openNavigationPage, port } from './fixture.js';
 
 const mount = '/api/v1';
 const sitePath = mount + '/configuration/site/';
@@ -23,7 +23,7 @@ const audio = {
 const tag = revision => '"settings-' + revision + '"';
 
 async function installAudio(page, {
-  concurrentChange, siteAvailable = () => true, changeSiteOnReadback = false, waitForReadback,
+  concurrentChange, siteAvailable = () => true, changeSiteOnReadback = false, waitForReadback, multiport,
 } = {}) {
   const calls = [];
   let revision = 1;
@@ -45,7 +45,7 @@ async function installAudio(page, {
       '/configuration/ports/{port}/rx/audio/': patch,
       '/configuration/ports/{port}/tx/audio/': patch,
     } }),
-    [sitePath]: () => current({ configuration: { name: 'Site' }, _links: { self: link(sitePath), ...audio } }),
+    [sitePath]: () => current({ configuration: { name: 'Site', multiport }, _links: { self: link(sitePath), ...audio } }),
     [portsPath]: () => current({ _links: { item: [link(portPath)] } }),
     [portPath]: () => current({ id: port, configuration: { name: 'Radio port' }, _links: { self: link(portPath), ...audio } }),
     [siteAudio]: () => section(siteAudio, site),
@@ -352,6 +352,43 @@ test('an accepted port Reset waits for matching readback without replaying the w
     { op: 'add', path: '/configuration/input_gain_db', value: 3.75 },
   ] });
 });
+
+for (const accepted of [true, false]) {
+  test(`switching settings scope cancels the ${accepted ? 'accepted' : 'stale'} save readback`, async ({ page }) => {
+    const calls = await installAudio(page, { multiport: true, concurrentChange: accepted ? undefined : 'remove-port-gain' });
+    await openAudio(page);
+    const gain = page.getByRole('spinbutton', { name: 'Receive input gain (dB)', exact: true });
+    await expect(gain).toHaveValue('4');
+    const requested = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const readback = '**' + (accepted ? portAudio : effective(siteAudio));
+    await page.route(readback, async route => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      requested.resolve(route.request());
+      await release.promise;
+      return route.fallback();
+    });
+
+    try {
+      await gain.fill('8');
+      await saveSettings(page);
+      const request = await requested.promise;
+      const canceled = page.waitForEvent('requestfailed', candidate => candidate === request);
+      await openNavigationPage(page, 'Home');
+      await openNavigationPage(page, 'Settings', 'Application Settings');
+      await canceled;
+    } finally {
+      release.resolve();
+    }
+
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await openAudio(page);
+    await expect(gain).toHaveValue(accepted ? '8' : '-4.25');
+    expect(calls).toEqual([{ etag: tag(1), body: [
+      { op: 'replace', path: '/configuration/input_gain_db', value: 8 },
+    ] }]);
+  });
+}
 
 test('correcting one invalid audio gain leaves the other validation error available', async ({ page }) => {
   const calls = await installAudio(page);

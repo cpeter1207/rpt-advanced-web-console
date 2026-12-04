@@ -15,7 +15,7 @@ const gainLabel = { name: 'Receive input gain (dB)', exact: true };
 const media = 'application/hal+json';
 const parameter = (name, required) => ({ name, in: 'header', required });
 
-async function installPreview(page) {
+async function installPreview(page, { previewBusy = false, activated = () => true } = {}) {
   let revision = 1;
   let saved = { input_gain_db: -2 };
   let active;
@@ -78,8 +78,8 @@ async function installPreview(page) {
         effective: { input_gain_db: 1 }, meta: meta(),
       } });
       if (pathname === changes) return route.fulfill({ json: { status: {
-        active_revision: 'saved-' + revision, desired_revision: 'saved-' + revision,
-        historical_activation: 'confirmed', storage: 'ready',
+        active_revision: activated() ? 'saved-' + revision : null, desired_revision: 'saved-' + revision,
+        historical_activation: activated() ? 'confirmed' : 'pending', storage: 'ready',
       } } });
     }
     if (pathname.startsWith(preview)) {
@@ -100,6 +100,7 @@ async function installPreview(page) {
       expect(headers['content-type']).toBe(media);
       if (active) expect(active).toMatchObject({ member, etag: headers['if-match'] });
       else expect(headers['if-none-match']).toBe('*');
+      if (previewBusy) return route.fulfill({ status: 409, json: { error: 'conflict' } });
       active = { member, etag: '"preview-' + ++previewVersion + '"' };
       return route.fulfill({ headers: { ETag: active.etag }, json: { phase: 'applied', lease_seconds: 60 } });
     }
@@ -220,4 +221,25 @@ test('hiding the document releases the current preview without saving a draft', 
   await expect(active).toHaveCount(0);
   expect(requests).toHaveLength(4);
   expect(patches).toHaveLength(0);
+});
+
+test('a busy preview leaves the draft ready to save and activation can be checked separately', async ({ page }) => {
+  let active = false;
+  const { panel, gain, requests, patches } = await installPreview(page, { previewBusy: true, activated: () => active });
+  await gain.fill('-5');
+  await expect(panel.getByRole('status').getByText('Preview is busy. You can still save the draft.')).toBeVisible();
+  await expect(gain).toHaveValue('-5');
+  expect(requests.map(request => request.method)).toEqual(['PUT']);
+  expect(patches).toHaveLength(0);
+
+  await panel.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(panel.getByText('Activation pending.', { exact: true })).toBeVisible();
+  await expect(panel.getByText(/^Active revision/u)).toContainText('Unavailable');
+  await expect(panel.getByText('Preview is busy. You can still save the draft.')).toHaveCount(0);
+  active = true;
+  await panel.getByRole('button', { name: 'Refresh activation status', exact: true }).click();
+  await expect(panel.getByText(/^Active revision/u)).toContainText('saved-2');
+  await expect(panel.getByText('Activation pending.', { exact: true })).toHaveCount(0);
+  await expect(gain).toHaveValue('-5');
+  expect(patches).toEqual([[{ op: 'replace', path: '/configuration/input_gain_db', value: -5 }]]);
 });

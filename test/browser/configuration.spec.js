@@ -2099,6 +2099,33 @@ test('credential edits omit, mask, replace and clear while refreshing the valida
   ]);
 });
 
+test('an interrupted account roster read keeps the last known rows after a credential save', async ({ page }) => {
+  const replacement = globalThis.crypto.randomUUID();
+  const { credentials } = await installPortManagement(page, replacement);
+  let interrupted = 0;
+  await page.route('**' + echoPath, route => {
+    if (!credentials.length || route.request().method() !== 'GET') return route.fallback();
+    interrupted++;
+    return route.fulfill({ status: 503, json: { error: 'unavailable' } });
+  });
+  await page.goto('/?view=configuration&task=accounts&port=' + portId);
+  const editor = await openConfigurationTask(page, 'Link & Phone Accounts', 'EchoLink');
+  const password = editor.getByLabel('Password', { exact: true });
+  await password.fill(replacement);
+  await editor.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => interrupted).toBe(3);
+  await expect(password).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await expect(editor).toHaveCount(0);
+
+  const accounts = page.getByRole('main');
+  await expect(accounts.getByRole('alert')).toContainText('The controller request failed.');
+  await expect(accounts.getByRole('rowheader', { name: 'EchoLink', exact: true })).toBeVisible();
+  await expect(accountMenu(accounts, 'EchoLink')).toBeFocused();
+  expect(credentials).toEqual([{ etag: validator(1), op: 'replace', path: credentialSlot, count: 1,
+    replacement: true, cleared: false }]);
+});
+
 test('a stale credential save requires a fresh deliberate password replacement', async ({ page }) => {
   const replacement = globalThis.crypto.randomUUID();
   const { credentials, credentialReads } = await installPortManagement(page, replacement, { staleCredential: true });

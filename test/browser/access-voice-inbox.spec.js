@@ -852,3 +852,37 @@ test('removing a managed login confirms its identity and preserves the last acco
   expect(removals).toEqual(['"operator-v1"']);
   await expect(panel.getByRole('table', { name: 'Linux users' }).getByRole('rowheader')).toHaveText(['owner']);
 });
+
+test('editing a role preserves system grants the signed-in administrator cannot change', async ({ page }) => {
+  const roles = '/access/roles/';
+  const member = mount + roles + 'test-role/';
+  const grants = [{ permission: 'sudo' }, { permission: 'system_administration' }];
+  const role = hal(member, { id: 'test-role', name: 'Technical lead', etag: '"role-v1"', grants });
+  const updates = [];
+  await installAccessFixture(page, { 'rpt:access-roles': link(mount + roles) }, {
+    [roles + '{id}/']: { get: {}, patch },
+  }, { [mount + roles]: list(mount + roles, [role]) }, {
+    account_administration: true, system_administration: false,
+  });
+  await page.route('**' + member, route => {
+    expect(route.request().method()).toBe('PATCH');
+    expect(route.request().headers()['if-match']).toBe('"role-v1"');
+    updates.push(route.request().postDataJSON());
+    return route.fulfill({ json: role });
+  });
+  await page.goto('/');
+  const panel = await openNavigationPage(page, 'Settings', 'Roles');
+  const editor = await profileAction(page, panel, 'Technical lead');
+  for (const name of ['Full sudo access', 'Delegate system administration']) {
+    const grant = editor.getByRole('checkbox', { name, exact: true });
+    await expect(grant).toBeDisabled();
+    await expect(grant).toBeChecked();
+  }
+  await editor.getByRole('group', { name: '2 m repeater', exact: true }).getByRole('checkbox', { name: 'Listen', exact: true }).check();
+  await editor.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect(editor).toHaveCount(0);
+  expect(updates).toEqual([[
+    { op: 'add', path: '/name', value: 'Technical lead' },
+    { op: 'add', path: '/grants', value: [{ permission: 'radio_listen', port }, ...grants] },
+  ]]);
+});

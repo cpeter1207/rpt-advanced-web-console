@@ -120,6 +120,42 @@ for (const control of ["port card", "expanded radio pane"]) {
   })
 }
 
+test("Home roster refresh preserves an active radio until its port is removed", async ({ page }) => {
+  await installRadio(page)
+  const other = "1c8c415a-5808-48a6-a725-9cfe6c69ac21"
+  const ports = "/api/v1/configuration/ports/"
+  let roster = [port]
+  await page.route("**" + ports, route => route.fulfill({ json: {
+    configuration: { members: roster }, _links: { item: roster.map(id => ({ href: ports + id + "/" })) },
+  } }))
+  await page.route("**" + ports + other + "/", route => route.fulfill({ json: {
+    id: other, configuration: { name: "70 cm repeater" }, _links: {},
+  } }))
+  await page.goto("/")
+  test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
+  const active = await openHomePortActions(page)
+  await active.getByRole("menuitem", { name: homeActionName("2 m repeater", "Connect to") }).press("Enter")
+  await expect(radioButton(page, "Push to Talk")).toBeEnabled()
+
+  const released = []
+  page.on("request", request => {
+    if (request.method() === "DELETE" && new URL(request.url()).pathname === member) released.push(request)
+  })
+  const refresh = page.getByRole("main").getByRole("button", { name: "Refresh status", exact: true })
+  roster = [port, other]
+  await refresh.press("Enter")
+  await expect(page.getByRole("group", { name: "70 cm repeater", exact: true })).toBeVisible()
+  await expect(radioButton(page, "Push to Talk")).toBeEnabled()
+  expect(released).toHaveLength(0)
+
+  roster = [other]
+  await refresh.press("Enter")
+  await expect(active).toHaveCount(0)
+  await expect(radioButton(page, "Push to Talk")).toBeDisabled()
+  await expect.poll(() => released.length).toBe(1)
+  await expect(page).toHaveURL("/")
+})
+
 test("radio uses timed PTT without a status socket where browser WebRTC is available", async ({ page }) => {
   const sockets = []
   page.on("websocket", socket => {

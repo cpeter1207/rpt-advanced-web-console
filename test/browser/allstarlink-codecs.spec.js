@@ -60,6 +60,13 @@ test('site AllStarLink codecs preserve the advertised priority and only save cod
   await move('up').press('Enter');
   await expect(rows.first().getByText('G.722', { exact: true })).toBeVisible();
   await expect(move('down')).toBeFocused();
+  await move('down').press('Enter');
+  await expect(rows.nth(1).getByText('G.722', { exact: true })).toBeVisible();
+  await expect(move('down')).toBeFocused();
+  await pick.focus();
+  await move('up').dispatchEvent('click');
+  await expect(rows.first().getByText('G.722', { exact: true })).toBeVisible();
+  await expect(pick).toBeFocused();
   await settings.getByRole('button', { name: /Remove.*Opus/ }).press('Enter');
   await settings.getByRole('button', { name: /Remove.*Signed linear/ }).press('Enter');
   await expect(settings.getByRole('button', { name: /Remove.*G\.722/ })).toBeDisabled();

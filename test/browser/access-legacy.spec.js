@@ -76,7 +76,8 @@ test('legacy account controls add a user, reset a password, and remove only a ma
   }
   await expect(reset).toHaveCount(0);
 
-  await settings.getByRole('button', { name: 'Remove user', exact: true }).press('Enter');
+  const operator = settings.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'operator' }) });
+  await operator.getByRole('button', { name: 'Remove user', exact: true }).press('Enter');
   const remove = page.getByRole('dialog', { name: 'Remove user', exact: true });
   await expect(remove.getByText('operator', { exact: true })).toBeVisible();
   await remove.getByRole('button', { name: 'Remove user', exact: true }).press('Enter');
@@ -128,11 +129,21 @@ test('API key issuance shows the credential once and revocation refreshes the ro
   await expect(settings.getByText('fixture-key-once')).toHaveCount(0);
   await expect(settings.getByRole('rowheader', { name: 'Receiver app' })).toBeVisible();
 
-  await settings.getByRole('button', { name: 'Revoke API key', exact: true }).press('Enter');
+  const keyRow = settings.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'Receiver app' }) });
+  const revokeKey = keyRow.getByRole('button', { name: 'Revoke API key', exact: true });
+  await revokeKey.press('Enter');
   const revoke = page.getByRole('dialog', { name: 'Revoke API key', exact: true });
+  const cancel = revoke.getByRole('button', { name: 'Cancel', exact: true });
+  const reopen = await revokeKey.elementHandle();
+  await cancel.evaluate((button, opener) => {
+    // The next activation can arrive before the native queued close event.
+    button.click();
+    opener.click();
+  }, reopen);
+  await expect(revoke).toBeVisible();
   await revoke.getByRole('button', { name: 'Cancel', exact: true }).press('Enter');
   await expect(revoke).toHaveCount(0);
-  await settings.getByRole('button', { name: 'Revoke API key', exact: true }).press('Enter');
+  await revokeKey.press('Enter');
   await revoke.getByRole('button', { name: 'Revoke API key', exact: true }).press('Enter');
   await expect(revoke).toHaveCount(0);
   await expect(settings.getByText('No API keys', { exact: true })).toBeVisible();

@@ -97,13 +97,14 @@ function AccessDialog({ action, api, entry, collection, family, t, onClose, onCh
 function AccessCollection({ api, entry, family, t }) {
   const [version, setVersion] = useState(0);
   const add = useRef(null);
+  const nextDialog = useRef(0);
   const [action, setAction] = useState();
   const result = useRead(signal => api.follow(entry, family.relation, { signal }), [api, entry, family, version]);
   // Keep the active dialog rendered while the public roster is refreshed.
   const collection = result.data ?? action?.collection;
   const members = collection ? accessMembers(api, collection, family.name) : [];
   const mayCreate = accessCapability(entry, family === users ? 'account_lifecycle' : 'issue_api_keys');
-  const open = (method, title, member) => setAction({ collection, method, title, ...member });
+  const open = (method, title, member) => setAction({ id: ++nextDialog.current, collection, method, title, ...member });
   return <section>
     <h2>{t(family.title)}</h2>
     {!collection && (result.error ? <Feedback error={result.error} t={t} /> : <p>{t('access-loading')}</p>)}
@@ -122,11 +123,11 @@ function AccessCollection({ api, entry, family, t }) {
         </tr>)}</tbody>
       </table>}
     </>}
-    {action && <AccessDialog action={action} api={api} entry={entry} collection={action.collection}
+    {action && <AccessDialog key={action.id} action={action} api={api} entry={entry} collection={action.collection}
       family={family} t={t} onChanged={method => {
         setVersion(value => value + 1);
         if (method === 'DELETE') add.current?.focus();
-      }} onClose={() => setAction(undefined)} />}
+      }} onClose={() => setAction(current => current === action ? undefined : current)} />}
   </section>;
 }
 

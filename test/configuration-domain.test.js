@@ -217,6 +217,69 @@ test('the editor preserves an existing enum value absent from the advertised cho
   assert.match(authored, /<option value="1">alternate<\/option>/u);
 });
 
+test('frequency range inputs bound the upper frequency and still allow an unentered range', () => {
+  const bound = { type: 'number', exclusiveMinimum: 0, multipleOf: 0.000001 };
+  const properties = { frequency: { type: 'array', prefixItems: [bound, bound], items: false } };
+  const configured = profileFields(properties, { frequency: [144.25, 148] }, { profile: 'limits' });
+  assert.match(configured, /min="0\.000001" step="0\.000001"[^>]*value="144\.25"/u);
+  assert.match(configured, /min="144\.25" step="0\.000001"[^>]*value="148"/u);
+  const empty = profileFields(properties, {}, { profile: 'limits', creating: true });
+  assert.equal(Array.from(empty.matchAll(/min="0\.000001" step="0\.000001"[^>]*value=""/gu)).length, 2);
+});
+
+test('a DCS editor preserves inverted polarity and leaves polarity unavailable before a code is entered', () => {
+  const properties = { code: { type: 'string', pattern: '^[0-7]{3}[NI]$' } };
+  const empty = profileFields(properties, {}, { creating: true });
+  assert.match(empty, /aria-label="config-dcs-polarity" disabled=""/u);
+  const inverted = profileFields(properties, { code: '023I' });
+  assert.match(inverted, /pattern="\[0-7\]\{3\}"[^>]*value="023"/u);
+  assert.match(inverted, /<option value="023" selected=""/u);
+  assert.match(inverted, /<option value="I" selected="">config-inverted-polarity<\/option>/u);
+});
+
+test('fan inputs allow a blank port and flag only later occurrences of a duplicate port', () => {
+  const properties = { ptt_nodes: { type: 'array', items: { type: 'string', minLength: 1 }, uniqueItems: true } };
+  const fan = profileFields(properties, { ptt_nodes: ['local', '', 'local'] }, { profile: 'fan' });
+  assert.equal((fan.match(/data-config-issue="config-duplicate-ptt-port"/gu) ?? []).length, 1);
+  assert.doesNotMatch(fan, /<input[^>]* required=""/u);
+  const other = profileFields(properties, { ptt_nodes: ['local', 'local'] });
+  assert.match(other, /data-config-issue="config-duplicate-row"/u);
+  assert.match(other, /<input[^>]* required=""/u);
+});
+
+test('field provenance recognizes calculated values and ignores missing or invalid sources', () => {
+  const properties = { limit: { type: 'integer' } };
+  const base = 'https://controller.test/ports/local/';
+  const source = kind => ({ '/configuration/limit': kind });
+  const options = { readOnly: true, effective: { configuration: { limit: 12 } }, base,
+    api: { resolve: href => new URL(href, base).href } };
+  const renderSource = sources => profileFields(properties, {}, { ...options, sources });
+  assert.match(renderSource(source({ kind: 'derived' })), /config-derived/u);
+  assert.match(renderSource({ '/limit': { kind: 'resource', href: '/site/' } }), /config-inherited-resource/u);
+  assert.doesNotMatch(renderSource(source({ kind: 'resource', href: base })), /config-inherited-resource/u);
+  assert.doesNotMatch(renderSource(source({ kind: 'resource', href: 'http://[' })), /config-inherited-resource/u);
+});
+
+test('a general-purpose output uses the devices and output pins available to its settings editor', () => {
+  const properties = { source: { type: 'object', properties: { type: { type: 'string' }, pin: { type: 'string' } } } };
+  const output = { type: 'serial', device: '/dev/ttyUSB0', pin: 'RTS' };
+  const devices = [{ type: 'serial', device: output.device, pins: [{ pin: 'RTS', directions: ['output'] },
+    { pin: 'CTS', directions: ['input'] }] }];
+  const bindings = profileFields(properties, { source: output }, { profile: 'output', equipment: { devices } });
+  assert.match(bindings, /<option value="RTS" selected=""/u);
+  assert.doesNotMatch(bindings, /<option value="CTS"/u);
+});
+
+test('a scheduled event displays Start before End even when the schema advertises End first', () => {
+  const boundary = { type: 'object', properties: { macro: { type: 'string' } } };
+  const editor = render(ProfileFields, {
+    schema: { type: 'object', properties: { end: boundary, start: boundary } },
+    draft: { end: { macro: 'close' }, start: { macro: 'open' } },
+    profile: 'event', editableAll: true, label: ({ key }) => key,
+  });
+  assert.match(editor, /<details[^>]* open=""><summary>start<\/summary>.*<details[^>]*><summary>end<\/summary>/u);
+});
+
 test('the calendar model preserves controller startup and custom expressions and exposes saved weekday aliases', () => {
   assert.equal(readScheduleTime('').time, '');
   assert.equal(readScheduleTime('controller_start').rule, 'controller_start');

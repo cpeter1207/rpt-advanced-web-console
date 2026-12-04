@@ -557,6 +557,56 @@ test("a failed control send leaves the talk request idle and retryable", async (
 
 const captureOptions = { autoGainControl: false, echoCancellation: false, noiseSuppression: false, voiceIsolation: false }
 
+test("microphone capture requests a duplex audio session and restores playback after disconnect", async (t) => {
+  const { owner, peer, track } = fixture()
+  t.after(() => { owner.close(); peer.channels.control?.finishClosing() })
+  let type = "playback"
+  const changes = []
+  const audioSession = {
+    get type() { return type },
+    set type(value) { type = value; changes.push([value, track.readyState]) },
+  }
+  owner.browser.window.navigator = { audioSession }
+  const media = owner.browser.mediaDevices
+  const capture = media.getUserMedia
+  const capturedTypes = []
+  const acquire = t.mock.method(media, "getUserMedia", options => {
+    capturedTypes.push(audioSession.type)
+    return capture(options)
+  })
+
+  await owner.connect("transceive")
+  await until(() => peer.remoteDescription)
+  assert.deepEqual(changes, [])
+  peer.channels.control.receive({ type: "ready", binding: "binding", ice_generation: "1" })
+  await until(() => owner.view().canTalk)
+  assert.deepEqual(capturedTypes, ["play-and-record"])
+  assert.deepEqual(acquire.mock.calls[0].arguments, [{ audio: captureOptions }])
+  await owner.openMicrophone()
+  assert.deepEqual(changes, [["play-and-record", "live"]])
+  assert.equal(peer.sending, undefined)
+
+  owner.close()
+  assert.deepEqual(changes, [["play-and-record", "live"], ["playback", "ended"]])
+})
+
+test("a browser may refuse the audio-session preference without denying capture", async (t) => {
+  const { owner, peer } = fixture()
+  t.after(() => { owner.close(); peer.channels.control?.finishClosing() })
+  const choices = []
+  owner.browser.window.navigator = { audioSession: {
+    get type() { return "auto" },
+    set type(value) { choices.push(value); throw new DOMException("Fixture preference denied", "NotAllowedError") },
+  } }
+
+  await owner.connect("transceive")
+  await until(() => peer.remoteDescription)
+  peer.channels.control.receive({ type: "ready", binding: "binding", ice_generation: "1" })
+  await until(() => owner.view().canTalk)
+  owner.close()
+  assert.deepEqual(choices, ["play-and-record"])
+})
+
 test("selecting a microphone before connecting waits for transceive admission", async (t) => {
   const { owner, peer } = fixture()
   t.after(() => owner.close())
@@ -610,6 +660,8 @@ test("a superseded microphone acquisition cannot replace or deny the current dev
     const first = Promise.withResolvers()
     const media = owner.browser.mediaDevices
     const current = media.getUserMedia
+    const audioSession = { type: "auto" }
+    owner.browser.window.navigator = { audioSession }
     media.getUserMedia = () => first.promise
     await owner.selectMicrophone("previous")
     await owner.connect("transceive")
@@ -626,6 +678,7 @@ test("a superseded microphone acquisition cannot replace or deny the current dev
     await new Promise(setImmediate)
     assert.equal(stale.stopped, !denied)
     assert.equal(owner.view().canTalk, true)
+    assert.equal(audioSession.type, "play-and-record")
     assert.equal(track.enabled, false)
     assert.deepEqual(peer.channels.control.sent, [])
   })
@@ -633,6 +686,8 @@ test("a superseded microphone acquisition cannot replace or deny the current dev
 
 test("microphone permission can be retried without starting a talk request", async () => {
   const { owner, peer, track } = fixture()
+  const audioSession = { type: "auto" }
+  owner.browser.window.navigator = { audioSession }
   const getUserMedia = owner.browser.mediaDevices.getUserMedia
   owner.browser.mediaDevices.getUserMedia = async () => {
     throw new DOMException("Fixture permission denial", "NotAllowedError")
@@ -643,6 +698,7 @@ test("microphone permission can be retried without starting a talk request", asy
     const { control, timing } = peer.channels
     control.receive({ type: "ready", binding: "binding", ice_generation: "1" })
     await until(() => owner.view().microphone === "denied")
+    assert.equal(audioSession.type, "auto")
     assert.equal(owner.view().phase, "connected")
     assert.equal(owner.view().canTalk, false)
     owner.startTalk()
@@ -651,6 +707,7 @@ test("microphone permission can be retried without starting a talk request", asy
     owner.browser.mediaDevices.getUserMedia = getUserMedia
     await owner.openMicrophone()
     assert.equal(owner.view().microphone, "ready")
+    assert.equal(audioSession.type, "play-and-record")
     assert.equal(owner.view().canTalk, true)
     assert.equal(track.enabled, false)
     assert.deepEqual(control.sent, [])
@@ -726,6 +783,8 @@ test("a permission result arriving after page teardown cannot restore microphone
     await t.test(allowed ? "late approval stops its microphone track" : "late denial leaves microphone retired", async () => {
       const { owner, peer, track, writes } = fixture()
       const { promise, resolve, reject } = Promise.withResolvers()
+      const audioSession = { type: "ambient" }
+      owner.browser.window.navigator = { audioSession }
       owner.browser.mediaDevices.getUserMedia = () => promise
       try {
         await owner.connect("transceive")
@@ -733,14 +792,17 @@ test("a permission result arriving after page teardown cannot restore microphone
         const { control, timing } = peer.channels
         control.receive({ type: "ready", binding: "binding", ice_generation: "1" })
         assert.equal(owner.view().microphone, "requesting")
+        assert.equal(audioSession.type, "play-and-record")
 
         owner.browser.window.dispatchEvent(new Event("pagehide"))
         assert.equal(owner.view().closed, true)
+        assert.equal(audioSession.type, "ambient")
         assert.equal(writes.at(-1).method, "DELETE")
         if (allowed) resolve({ getTracks: () => [track], getAudioTracks: () => [track] })
         else reject(new DOMException("Fixture permission denial", "NotAllowedError"))
         await new Promise(setImmediate)
         assert.equal(owner.view().microphone, "idle")
+        assert.equal(audioSession.type, "ambient")
         assert.equal(owner.view().canTalk, false)
         assert.deepEqual(control.sent, [])
         assert.deepEqual(timing.sent, [])

@@ -1,3 +1,9 @@
+rpt-advanced-console (0.1.0~alpha1+trial.20261204.1705) unstable; urgency=medium
+
+  * Request a duplex browser audio session before radio microphone capture.
+
+ -- Codex <codex@users.noreply.github.com>  Fri, 04 Dec 2026 17:05:00 +0000
+
 rpt-advanced-console (0.1.0~alpha1+trial.20261204.1633) unstable; urgency=medium
 
   * Add AllStarLink codec preferences and negotiated codec diagnostics.

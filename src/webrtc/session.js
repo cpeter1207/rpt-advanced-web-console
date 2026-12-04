@@ -9,6 +9,7 @@ const HANDSHAKE_TIMEOUT = 20_000
 const AUTH_RENEW_INTERVAL = 30_000
 const DISCONNECTED_GRACE = 5_000
 const CONTROL_CLOSE_TIMEOUT = 250
+const duplexAudioSession = "play-and-record"
 const controlLimit = 4096
 const usableIce = new Set(["connected", "completed"])
 
@@ -30,6 +31,7 @@ export class RadioSession {
   #transmitAudio
   #microphoneId = ""
   #capture
+  #audioSessionPreference
   #micState = "idle"
   #sending = false
   #microphoneChange = 0
@@ -384,6 +386,30 @@ export class RadioSession {
     await this.openMicrophone()
   }
 
+  #preferDuplexAudioSession() {
+    if (this.#audioSessionPreference) return
+    try {
+      const session = this.browser.window?.navigator?.audioSession
+      const previous = session?.type
+      if (!previous || previous === duplexAudioSession) return
+      session.type = duplexAudioSession
+      if (session.type === duplexAudioSession) this.#audioSessionPreference = { session, previous }
+    } catch {
+      // Audio routing is a browser preference. Capture can succeed without it.
+    }
+  }
+
+  #restoreAudioSession() {
+    const preference = this.#audioSessionPreference
+    if (!preference) return
+    this.#audioSessionPreference = undefined
+    try {
+      if (preference.session.type === duplexAudioSession) preference.session.type = preference.previous
+    } catch {
+      // Releasing capture must finish even if the browser refuses the change.
+    }
+  }
+
   async openMicrophone() {
     if (!this.#usable() || this.#direction !== "transceive" || this.#micState === "requesting" || this.#mic) return
     const capture = this.#capture = new AbortController()
@@ -396,6 +422,7 @@ export class RadioSession {
       if (!media?.getUserMedia) throw new Error("microphone-unavailable")
       const audio = { ...rawMicrophoneAudio }
       if (this.#microphoneId) audio.deviceId = { exact: this.#microphoneId }
+      this.#preferDuplexAudioSession()
       stream = await media.getUserMedia({ audio })
       const [track] = stream.getAudioTracks()
       if (signal.aborted || track?.readyState !== "live") {
@@ -417,6 +444,7 @@ export class RadioSession {
           this.#transmitAudio = undefined
           this.#mic = undefined
           this.#micState = "ended"
+          this.#restoreAudioSession()
           this.#emit()
         }, { once: true, signal })
         track.addEventListener("mute", () => {
@@ -438,6 +466,7 @@ export class RadioSession {
       }
       if (!signal.aborted) this.#micState = error?.name === "NotAllowedError" ? "denied" : "unavailable"
     }
+    if (!signal.aborted && !this.#mic) this.#restoreAudioSession()
     this.#emit()
   }
 
@@ -512,6 +541,7 @@ export class RadioSession {
     this.#transmitAudio?.close()
     this.#transmitAudio = undefined
     this.#mic?.stop()
+    this.#restoreAudioSession()
     this.#mic = this.#receiver = this.#stream = undefined
     this.#micState = "idle"
     this.timeline.clear()

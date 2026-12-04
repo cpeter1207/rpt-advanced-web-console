@@ -3212,7 +3212,9 @@ test('Radio cancels pending DTMF before submission when leaving the selected por
   try {
     await digits.press('Enter');
     await checkingOwner.promise;
-    await page.getByRole('button', { name: 'Send DTMF', exact: true }).press('Space');
+    const send = page.getByRole('button', { name: 'Send DTMF', exact: true });
+    await expect(send).toHaveAttribute('aria-disabled', 'true');
+    await send.evaluate(button => button.form.requestSubmit());
     expect(ownerReads).toBe(initialReads + 1);
     const canceled = page.waitForEvent('requestfailed', request => new URL(request.url()).pathname === portStatusPath);
     await page.evaluate(() => {

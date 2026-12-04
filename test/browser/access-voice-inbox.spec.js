@@ -709,11 +709,12 @@ test('Messages moves saved audio without marking it read and confirms deletion',
       await actions(table).first().press('Enter');
       await expect(menu.getByRole('menuitem', { name: 'Save message', exact: true })).toHaveCount(table === saved ? 0 : 1);
       await menu.getByRole('menuitem', { name: 'Delete message', exact: true }).press('Enter');
-      await dialog.getByRole('button', { name: choice, exact: true }).press('Enter');
+      if (choice === 'Escape') await dialog.getByRole('button', { name: 'Cancel', exact: true }).press('Escape');
+      else await dialog.getByRole('button', { name: choice, exact: true }).press('Enter');
       await expect(dialog).toHaveCount(0);
     }
   }
-  await remove(saved, ['Cancel']);
+  await remove(saved, ['Escape', 'Cancel']);
   expect(requests.deleted).toEqual([]);
   await remove(saved, ['Delete message']);
   await expect(saved).toHaveCount(0);
@@ -787,7 +788,8 @@ test('Messages clears a genuine audio failure when the same player can play agai
   await expect.poll(() => audio.evaluate(element => element.currentTime)).toBeGreaterThan(0);
   await expect(failure).toHaveCount(0);
   await audio.evaluate(element => element.pause());
-  await player.getByRole('button', { name: 'Close', exact: true }).press('Enter');
+  await player.getByRole('button', { name: 'Close', exact: true }).press('Escape');
+  await expect(player).toHaveCount(0);
   await panel.getByRole('button', { name: 'Close mailbox', exact: true }).press('Enter');
 });
 

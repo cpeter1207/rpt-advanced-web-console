@@ -12,6 +12,7 @@ test('a static AllStarLink node can override codecs or inherit them from the sit
     ] } },
   });
   const open = editor.locator('summary').filter({ hasText: /^Directory$/ });
+  const directory = open.locator('..');
   const node = editor.getByRole('group', { name: /Static node.*0741/ });
   const disclosure = node.locator('summary').filter({ hasText: /^Codecs$/ });
   const codecs = disclosure.locator('..');
@@ -43,9 +44,10 @@ test('a static AllStarLink node can override codecs or inherit them from the sit
     { op: 'add', path: '/configuration/static_nodes/0741/codecs', value: ['slin@48000', 'opus'] },
   ] }]);
 
-  if (!(await editor.isVisible())) await chooseAccountAction(page, 'AllStarLink', 'Edit');
-  if (!(await codecs.isVisible())) await open.press('Enter');
-  await disclosure.press('Enter');
+  await expect(editor.getByRole('textbox', { name: 'Callsign', exact: true })).toBeEditable();
+  await expect(save).toBeDisabled();
+  if (!(await directory.evaluate(section => section.open))) await open.press('Enter');
+  if (!(await codecs.evaluate(section => section.open))) await disclosure.press('Enter');
   await codecs.getByRole('button', { name: 'Use site codec order', exact: true }).press('Enter');
   await expect(codecs.getByText('Uses the site codec order.', { exact: true })).toBeVisible();
   await save.press('Enter');

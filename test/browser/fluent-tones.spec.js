@@ -157,11 +157,24 @@ test('a named Message Part edits its display name and inserts a variable at the 
   await messageSection(panel, 'Advanced').press('Enter');
   await expect(panel.getByRole('checkbox', { name: 'Repeat receiver audio during playback', exact: true })).toBeChecked();
   await expect(panel).not.toContainText('Inherited from another resource');
+  const variable = panel.getByRole('combobox', { name: 'Insert variable', exact: true });
+  const insert = panel.getByRole('button', { name: 'Insert', exact: true });
+  const limit = Number(await text.getAttribute('maxlength'));
+  expect(limit).toBeGreaterThan(token.length);
+  const full = 'A'.repeat(limit);
+  await text.fill(full);
+  await variable.selectOption({ label: 'Time with seconds' });
+  await insert.press('Enter');
+  await expect(text).toBeFocused();
+  await expect(text).toHaveValue(full);
+  await expect(text).toHaveJSProperty('validationMessage', 'The variable would make the message too long.');
+  expect(calls).toHaveLength(0);
+
   await text.fill(draft);
+  await expect(text).toHaveJSProperty('validationMessage', '');
   await text.focus();
   await text.evaluate((element, caret) => element.setSelectionRange(caret, caret), offset);
-  await panel.getByRole('combobox', { name: 'Insert variable', exact: true }).selectOption({ label: 'Time with seconds' });
-  await panel.getByRole('button', { name: 'Insert', exact: true }).press('Enter');
+  await insert.press('Enter');
   await expect(text).toHaveValue(updated);
   await expect(text).toBeFocused();
   const caret = offset + token.length;
@@ -292,6 +305,52 @@ test('Message Parts previews a selected WAV locally and saves exact bytes in pla
   await expect.poll(() => calls).toEqual([{ etag: '"named-draft"', body: [
     { op: 'remove', path: '/configuration/file' },
     { op: 'add', path: '/configuration/file_contents', value: wav.toString('base64') },
+  ] }]);
+});
+
+test('removing saved message audio ignores a replacement read that finishes afterward', async ({ page }) => {
+  await page.addInitScript(() => {
+    const read = File.prototype.arrayBuffer;
+    const continueRead = Promise.withResolvers();
+    globalThis.continueFixtureSoundRead = continueRead.resolve;
+    File.prototype.arrayBuffer = async function () {
+      const bytes = await read.call(this);
+      if (this.name !== 'pending.wav') return bytes;
+      globalThis.fixtureSoundReadPending = true;
+      await continueRead.promise;
+      globalThis.fixtureSoundReadFinished = true;
+      return bytes;
+    };
+  });
+  const collection = site + 'telemetry/messages/';
+  const target = collection + '71243aed-cc06-435b-9c90-18a53528de52/';
+  const wav = shortWav();
+  const calls = await editableResource(page, {
+    name: 'message', rel: 'rpt:messages', collection, target, key: 'net-recording',
+    schema: $defs.message, definitions: messageDefinitions,
+    configuration: { file_contents: wav.toString('base64'), morse: { text: 'NET' } },
+  });
+  await page.goto('/?view=configuration');
+  const parts = await openConfigurationTask(page, 'Station', 'Message Parts');
+  await chooseAccountAction(page, 'net-recording', 'Edit', parts.getByRole('table', { name: 'Message Parts' }));
+  const panel = page.getByRole('dialog', { name: 'net-recording', exact: true });
+  await messageSection(panel, 'Sound file').press('Enter');
+  const audio = panel.getByLabel('Audio preview', { exact: true });
+  await expect(audio).toHaveAttribute('src', /^blob:/);
+  await panel.getByLabel('Upload sound file', { exact: true }).setInputFiles({
+    name: 'pending.wav', mimeType: 'audio/wav', buffer: wav,
+  });
+  await expect.poll(() => page.evaluate(() => globalThis.fixtureSoundReadPending)).toBe(true);
+
+  await panel.getByRole('button', { name: 'Remove uploaded audio', exact: true }).press('Enter');
+  await expect(audio).toHaveCount(0);
+  await page.evaluate(() => globalThis.continueFixtureSoundRead());
+  await expect.poll(() => page.evaluate(() => globalThis.fixtureSoundReadFinished)).toBe(true);
+  await expect(audio).toHaveCount(0);
+  expect(calls).toHaveLength(0);
+  await panel.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls).toEqual([{ etag: '"named-draft"', body: [
+    { op: 'remove', path: '/configuration/file_contents' },
   ] }]);
 });
 

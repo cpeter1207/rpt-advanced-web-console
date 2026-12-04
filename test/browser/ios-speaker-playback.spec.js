@@ -147,7 +147,7 @@ async function connectHome(page) {
   const panel = radio(page)
   await expect(panel.getByRole("button", { name: "Push to Talk", exact: true })).toBeEnabled()
   await expect(page).toHaveURL("/")
-  return panel.locator("audio")
+  return page.locator(".workspace-radio audio")
 }
 
 async function allowPlayback(page, audio) {

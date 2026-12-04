@@ -87,8 +87,9 @@ const relations = (api, resource, name) => api.links(resource, 'rpt:' + name);
 
 const internalUri = /^(?:[a-z][a-z\d+.-]*:\/\/|urn:|file:|\.{0,2}\/)/i;
 
-function memberName(resource, fallback) {
-  const { name, label, callsign, node_number } = resource.body.configuration ?? resource.body.effective ?? resource.body;
+function memberName(resource, fallback, effective = resource.body.effective) {
+  const identity = resource.body.configuration ? { ...effective, ...resource.body.configuration } : effective ?? resource.body;
+  const { name, label, callsign, node_number } = identity;
   const candidates = [name, label, callsign, node_number, resource.body.key]
     .filter(value => typeof value !== 'string' || !internalUri.test(value.trim()));
   return publicName(...candidates) ?? fallback;
@@ -302,7 +303,8 @@ function CollectionSettings({ resource, task, member, title, api, entry, t, labe
     setCurrent(previous => {
       if (!refreshed.inheritedUnavailable || !previous) return refreshed;
       const authored = new Set(refreshed.items.map(item => item.body.key));
-      return { ...refreshed, inherited: previous.inherited.filter(item => !authored.has(item.body.key)) };
+      return { ...refreshed, projected: previous.projected,
+        inherited: previous.inherited.filter(item => !authored.has(item.body.key)) };
     });
     if (refreshed.version) onMembersReadback?.(refreshed.items);
   }, [refreshed, onMembersReadback]);
@@ -323,7 +325,7 @@ function CollectionSettings({ resource, task, member, title, api, entry, t, labe
   const named = [...items, ...inherited].map((resource, index) => ({
     resource, key: memberKey(resource), inherited: inherited.includes(resource),
     title: task === 'mailboxes' && publicName(resource.body.key) ||
-      memberName(resource, t('config-task-unnamed', { number: index + 1 })),
+      memberName(resource, t('config-task-unnamed', { number: index + 1 }), resolved.get(resource.body.key)),
     methods: rowMethods?.get(resource.url),
     summary: resolved.get(resource.body.key) ?? resource.body.effective ?? resource.body.configuration ?? resource.body,
   }));

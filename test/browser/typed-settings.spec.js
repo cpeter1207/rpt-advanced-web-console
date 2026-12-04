@@ -365,7 +365,7 @@ test('a successful port save keeps the new runtime owner when an older roster ch
   await page.route('**' + portsPath, async route => {
     if (!checking) return route.fallback();
     rosterReads++;
-    requested.resolve();
+    requested.resolve(route.request());
     await release.promise;
     return route.fulfill({ status: 503, json: { error: 'unavailable' } });
   });
@@ -414,7 +414,11 @@ test('a successful port save keeps the new runtime owner when an older roster ch
   checking = true;
   try {
     event('2', 'port.removed', 'remove', { type: 'port', id: port, generation: '1' }, {});
-    await requested.promise;
+    const staleRequest = await requested.promise;
+    const settled = Promise.race([
+      page.waitForEvent("requestfailed", request => request === staleRequest),
+      page.waitForEvent("requestfinished", request => request === staleRequest),
+    ]);
     await expect(ptt).toHaveText('Unavailable');
     expect(new URL(page.url()).searchParams.get('port')).toBe(port);
     generation = '2';
@@ -423,9 +427,8 @@ test('a successful port save keeps the new runtime owner when an older roster ch
     event('4', 'transmit.physical_changed', 'upsert', { type: 'radio', id: 'physical_transmit', generation: '2' },
       { quality: 'valid', physical_ptt: false });
     await expect(ptt).toHaveText('Off');
-    const failedRead = page.waitForResponse(response => response.status() === 503 && new URL(response.url()).pathname === portsPath);
     release.resolve();
-    await (await failedRead).finished();
+    await settled;
     // Give the completed fetch and React render a turn before checking the live cut.
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   } finally {

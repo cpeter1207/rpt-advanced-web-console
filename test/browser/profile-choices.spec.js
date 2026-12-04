@@ -114,16 +114,16 @@ test('a port saves an explicit CTCSS hang when the matching site duration is def
   await page.goto('/?view=configuration&port=' + port);
   const panel = await openConfigurationTask(page, 'Radio & Audio', 'TX signaling');
   const ptt = panel.getByRole('group', { name: 'Push-to-talk', exact: true });
-  await expect(ptt.getByRole('spinbutton', { name: 'Hang (ms)', exact: true })).toHaveValue('200');
   await expect(ptt.getByRole('spinbutton', { name: 'Settle (ms)', exact: true })).toHaveValue('500');
   await expect(ptt.getByText('Built-in default', { exact: true })).toHaveCount(0);
-  const ctcss = panel.getByRole('group', { name: 'CTCSS tone', exact: true });
-  const hang = ctcss.getByRole('spinbutton', { name: 'Hang (ms)', exact: true });
+  const general = await openConfigurationTask(page, 'General Settings', 'Port settings');
+  await expect(general.getByRole('spinbutton', { name: 'PTT hangtime (ms)', exact: true })).toHaveValue('200');
+  const hang = general.getByRole('spinbutton', { name: 'CTCSS encode hangtime (ms)', exact: true });
   await expect(hang).toHaveValue('100');
   await hang.fill('125');
   await hang.fill('100');
   expect(calls).toHaveLength(0);
-  await panel.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await general.getByRole('button', { name: 'Save', exact: true }).press('Enter');
   await expect.poll(() => calls).toEqual([{
     etag: '"profile-draft"', body: [{ op: 'add', path: '/configuration/ctcss', value: siteCtcss }],
   }]);

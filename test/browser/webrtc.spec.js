@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright"
 import { expect, test } from "./runner.js"
-import { homeHeading, homeActionName, openHomePortActions, openNavigationPage } from "./fixture.js"
+import { homeHeading, homeActionName, openHomePortActions, openNavigationPage, openPortConfiguration } from "./fixture.js"
 import { collection, installRadio, member, port } from "./radio-fixture.js"
 
 const captureAudio = { autoGainControl: false, echoCancellation: false }
@@ -29,7 +29,8 @@ test("Home Connect starts and stops WebRTC while the site route stays selected",
   const home = homeHeading(page)
   const card = page.getByRole("group", { name: "2 m repeater", exact: true })
   const disclosure = card.getByRole("button", { name: "2 m repeater", exact: true })
-  const cardButton = card.getByRole("menuitem", { name: homeActionName("2 m repeater", "Connect to", "Disconnect from") })
+  const actionName = homeActionName("2 m repeater", "Connect to", "Disconnect from")
+  const cardButton = card.getByRole("menuitem", { name: actionName }).or(card.getByRole("button", { name: actionName }))
   const footer = page.getByRole("region", { name: "Radio connection", exact: true })
   const footerDisconnect = radioButton(page, "Disconnect")
   const talk = radioButton(page, "Push to Talk")
@@ -142,10 +143,13 @@ test("keyboard playback volume changes the receiving audio independently of cont
     if (new URL(request.url()).pathname.startsWith("/api/v1/configuration/") &&
         ["PATCH", "PUT", "POST", "DELETE"].includes(request.method())) configurationWrites.push(request.method())
   })
-  await page.goto("/?view=preferences&port=" + port)
+  await page.goto("/?port=" + port)
   test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
   const connection = page.getByRole("region", { name: "Radio connection" })
   await connection.getByRole("button", { name: "Connect", exact: true }).press("Enter")
+  await openNavigationPage(page, "Home")
+  await radioButton(page, "Expand radio").press("Enter")
+  await openNavigationPage(page, "Settings", "Application Settings")
   await playWhenBlocked(page)
 
   const volume = page.getByRole("slider", { name: "Speaker volume", exact: true })
@@ -221,7 +225,7 @@ test("a lost status stream leaves active WebRTC audio and talk leases intact", a
 
   streaming = false
   await streams[0].close({ code: 1011 })
-  await expect(page.getByRole("alert")).toContainText("Status feed interrupted")
+  await expect(page.getByRole("alert").filter({ hasText: "Status feed interrupted" })).toBeVisible()
   const leasesAfterLoss = (await radioState()).leases.length
   const receivedAfterLoss = await page.evaluate(() => window.radioFixture.receiveObservation().rtpTimestamp)
   // Renew beyond the previous packets' 100 ms lifetime with no live status feed.
@@ -245,12 +249,15 @@ test("a lost status stream leaves active WebRTC audio and talk leases intact", a
 for (const mode of ["hold", "toggle"]) test(`ICE failure automatically retires PTT and requires fresh Ready in ${mode} mode`, async ({ page }) => {
   const toggle = mode === "toggle"
   await installRadio(page)
-  await page.goto((toggle ? "/?view=preferences&port=" : "/?port=") + port)
+  await page.goto(toggle ? "/?view=preferences" : "/?port=" + port)
   test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
 
   const button = name => radioButton(page, name)
   const radioState = () => page.evaluate(() => window.radioFixture.state())
-  if (toggle) await page.getByRole("checkbox", { name: "Toggle Push to Talk", exact: true }).check()
+  if (toggle) {
+    await page.getByRole("checkbox", { name: "Toggle Push to Talk", exact: true }).check()
+    await openPortConfiguration(page)
+  }
   const initial = page.waitForRequest(request => new URL(request.url()).pathname === collection && request.method() === "POST")
   await button("Connect").click()
   const initialOffer = (await initial).postDataJSON().offer
@@ -455,7 +462,7 @@ test("microphone permission denial leaves audio playable and allows a keyboard r
   await expect(announcements.filter({ hasText: /^Ready$/ })).toHaveCount(0)
   await expect(warning).toHaveCount(0)
   await expect(button("Push to Talk")).toBeFocused()
-  await expect(page.getByRole("main").getByRole("button", { name: "Pause status updates", exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Show diagnostics pane", exact: true })).toBeVisible()
   await page.keyboard.press("Shift+Tab")
   await expect(button("Minimize radio")).toBeFocused()
   await page.keyboard.press("Shift+Tab")

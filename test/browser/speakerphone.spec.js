@@ -3,10 +3,11 @@ import { homeActionName, openHomePortActions, openNavigationPage } from "./fixtu
 import { installRadio, member } from "./radio-fixture.js"
 
 const preference = "rpt-console-speaker"
-const homeButton = page => page.getByRole("group", { name: "2 m repeater", exact: true })
-  .getByRole("menuitem", { name: homeActionName("2 m repeater", "Connect to", "Disconnect from") })
+const homePort = page => page.getByRole("group", { name: "2 m repeater", exact: true })
+const menuConnect = page => homePort(page).getByRole("menuitem", { name: homeActionName("2 m repeater", "Connect to") })
+const inlineRadio = (page, action) => homePort(page).getByRole("button", { name: homeActionName("2 m repeater", action) })
 const radio = page => page.getByRole("region", { name: "Radio connection", exact: true })
-const sink = page => radio(page).locator("audio")
+const sink = page => page.locator(".workspace-radio audio")
 const output = page => page.getByRole("combobox", { name: "Speaker output", exact: true })
 const routes = page => page.evaluate(() => window.speakerFixture.routes)
 const captureCount = page => page.evaluate(() => window.radioFixture.state().microphoneRequests)
@@ -55,14 +56,14 @@ async function updateDevices(page, defaultOutput) {
 
 async function connectHome(page) {
   await openHomePortActions(page)
-  await expect(homeButton(page)).toHaveAccessibleName(homeActionName("2 m repeater", "Connect to"))
+  await expect(menuConnect(page)).toBeVisible()
   const homeUrl = page.url()
   expect(await captureCount(page)).toBe(0)
   expect(await routes(page)).toEqual([])
-  await homeButton(page).press("Enter")
+  await menuConnect(page).press("Enter")
   await expect(radio(page).getByRole("button", { name: "Push to Talk", exact: true })).toBeEnabled()
   expect(await captureCount(page)).toBe(1)
-  await expect(homeButton(page)).toHaveAccessibleName(homeActionName("2 m repeater", "Disconnect from"))
+  await expect(inlineRadio(page, "Disconnect from")).toBeVisible()
   await expect(page).toHaveURL(homeUrl)
 }
 
@@ -114,12 +115,11 @@ for (const [label, saved] of [["USB headset", "headset"], ["System default", ""]
       expect(await savedChoice(page)).toBe(saved)
 
       await openNavigationPage(page, "Home")
-      await openHomePortActions(page)
       const stopped = page.waitForResponse(response =>
         response.request().method() === "DELETE" && new URL(response.url()).pathname === member)
-      await homeButton(page).press("Enter")
+      await inlineRadio(page, "Disconnect from").press("Enter")
       await stopped
-      await expect(homeButton(page)).toHaveAccessibleName(homeActionName("2 m repeater", "Connect to"))
+      await expect(inlineRadio(page, "Connect to")).toBeEnabled()
       if (connection === 0) await page.reload()
     }
   })

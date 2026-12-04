@@ -263,6 +263,7 @@ test('Mailboxes belongs to Station in both site and port scopes', async ({ page 
       'rpt:peer-audio': link(site + 'peer-audio/'),
     } },
     [site + 'mailboxes/']: { _links: { item: [] } },
+    [portRoute + 'mailboxes/']: { _links: { item: [] } },
     [portRoute]: { id: port, configuration: { name: '2 m repeater' }, _links: {
       'rpt:mailboxes': link(portRoute + 'mailboxes/'),
       'rpt:protocols': link(portProtocols),
@@ -335,6 +336,7 @@ for (const width of [360, 1280]) {
         'rpt:access-users': link(mount + '/users/'), 'rpt:api-keys': link(mount + '/api-keys/') } },
       [site]: { configuration: { name: 'Site' }, _links: { 'rpt:peer-audio': link(site + 'peer-audio/') } },
       [portRoute]: { id: port, configuration: { name: '2 m repeater' }, _links: { 'rpt:protocols': link(portProtocols) } },
+      [portProtocols]: { _links: {} },
     } });
     await page.setViewportSize({ width, height: 800 });
     await page.goto('/');

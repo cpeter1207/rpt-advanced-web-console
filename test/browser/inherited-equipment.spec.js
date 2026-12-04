@@ -75,7 +75,7 @@ test('a fan blocks duplicate PTT port keys and preserves their exact spelling af
 
   await page.goto('/?view=configuration');
   const list = await openConfigurationTask(page, 'Equipment', 'Fans');
-  await list.getByRole('button', { name: /^Edit.*standby$/ }).press('Enter');
+  await list.getByRole('button', { name: /^Edit.*standby/ }).press('Enter');
   const panel = page.getByRole('dialog', { name: 'standby', exact: true });
   const nodes = panel.getByRole('group', { name: 'PTT nodes', exact: true });
   const first = nodes.getByRole('textbox').nth(0);
@@ -391,9 +391,10 @@ test('a failed effective collection read after sibling Save leaves the open sens
   const pending = Promise.withResolvers();
   const release = Promise.withResolvers();
   let effectiveReads = 0;
+  let unavailable = true;
   await page.route('**' + effective(portSensors), async route => {
     effectiveReads++;
-    if (effectiveReads !== 1) return route.fallback();
+    if (!unavailable) return route.fallback();
     pending.resolve();
     await release.promise;
     return route.fulfill({ status: 503, json: { error: 'unavailable' } });
@@ -408,17 +409,19 @@ test('a failed effective collection read after sibling Save leaves the open sens
     release.resolve();
   }
 
-  await expect(list.locator('[role="alert"]')).toContainText('Inherited settings could not be refreshed.');
+  await expect(list.locator('[role="alert"]').filter({ hasText: 'Inherited settings could not be refreshed.' })).toBeAttached();
   await expect(precision).toHaveValue('1');
   await panel.getByRole('button', { name: 'Close', exact: true }).press('Enter');
   const retry = list.getByRole('button', { name: 'Read current settings', exact: true });
+  const readsBeforeRetry = effectiveReads;
+  unavailable = false;
   await retry.press('Enter');
   await expect(list.getByRole('heading', { name: 'Sensors', exact: true })).toBeFocused();
   await expect(roster.locator('option[value="' + new URL(portMember, page.url()).href + '"]')).toHaveCount(1);
   await expect(retry).toHaveCount(0);
   await expect(roster.locator('option:checked')).toHaveText(outsideName);
   expect(new URL(page.url()).searchParams.get('port')).toBe(port);
-  expect(effectiveReads).toBe(2);
+  expect(effectiveReads).toBe(readsBeforeRetry + 1);
   expect(writes).toEqual([{ method: 'POST', pathname: portSensors, match: '"collection-1"',
     contentType: 'application/hal+json', body: { key, configuration: { precision: 2 } } }]);
 });
@@ -461,7 +464,8 @@ test('an optional fan temperature curve preserves the draft when a single point 
   const panel = await openConfigurationTask(page, 'Equipment', 'Fans');
   const addFan = panel.getByRole('button', { name: 'Add fan', exact: true });
   await addFan.click();
-  const draft = panel.getByRole('group', { name: 'New member settings', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Add fan', exact: true });
+  const draft = dialog.getByRole('group', { name: 'New member settings', exact: true });
   const keyField = draft.getByRole('textbox', { name: 'Key', exact: true });
   const runOn = draft.getByRole('spinbutton', { name: 'Run on (ms)', exact: true });
   const curve = draft.getByRole('group', { name: 'Temperature curve', exact: true });
@@ -473,7 +477,7 @@ test('an optional fan temperature curve preserves the draft when a single point 
   await curve.getByRole('spinbutton', { name: 'Temperature', exact: true }).fill('30');
   await curve.getByRole('spinbutton', { name: 'Duty', exact: true }).fill('0.25');
   await create.click();
-  const error = panel.getByRole('alert').getByRole('button');
+  const error = dialog.getByRole('alert').getByRole('button');
   await expect(error).toHaveCount(1);
   await error.click();
   await expect.poll(() => curve.evaluate(group => group.contains(group.ownerDocument.activeElement))).toBe(true);

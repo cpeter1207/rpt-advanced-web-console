@@ -821,7 +821,7 @@ test('returning after an accepted port rename refreshes the scope label without 
     await requested.promise;
     await openNavigationPage(page, 'Home');
     await expect(homeHeading(page)).toBeVisible();
-    await expect(page.getByText(/Desired revision.*was saved/)).toHaveCount(0);
+    await expect(page.getByText(/Desired revision.*was saved/)).toBeHidden();
   } finally {
     holdReadback = false;
     release.resolve();

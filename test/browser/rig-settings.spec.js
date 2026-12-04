@@ -100,7 +100,7 @@ test('Rig Settings, Memories and Scanning group the advertised settings without 
   await page.goto('/?view=configuration&task=power');
   const panel = page.getByRole('main').locator('.workspace-page');
   await expect(page.getByRole('main').getByRole('heading', { level: 1, name: /Rig Settings$/ })).toBeVisible();
-  const groups = panel.locator('details > summary:visible');
+  const groups = panel.locator('.port-settings-content details > summary:visible');
   await expect(groups).toHaveText(['Frequency and mode limits', 'Offset and Timing', 'Transmit power']);
   await expect(disclosure(panel, 'Frequency and mode limits')).toHaveJSProperty('open', true);
   for (const title of ['Offset and Timing', 'Transmit power']) {
@@ -123,7 +123,7 @@ test('Rig Settings, Memories and Scanning group the advertised settings without 
   ]);
 
   await page.goto('/?view=configuration&task=memories');
-  await expect(panel.locator('details > summary:visible')).toHaveText(['Memories', 'Memory Settings']);
+  await expect(groups).toHaveText(['Memories', 'Memory Settings']);
   const memories = disclosure(panel, 'Memories');
   for (const name of ['Settings', 'Configuration', 'Entries']) {
     await expect(memories.getByRole('group', { name, exact: true })).toHaveCount(0);
@@ -175,7 +175,7 @@ test('Rig Settings, Memories and Scanning group the advertised settings without 
   await expect(panel.getByRole('spinbutton', { name: 'Scan fast (ms)' })).toHaveCount(0);
 
   await page.goto('/?view=configuration&task=scanning');
-  await expect(panel.locator('details > summary:visible')).toHaveText(['Scan lists', 'Scan Speed']);
+  await expect(groups).toHaveText(['Scan lists', 'Scan Speed']);
   const lists = disclosure(panel, 'Scan lists');
   for (const name of ['Settings', 'Configuration']) {
     await expect(lists.getByRole('group', { name, exact: true })).toHaveCount(0);

@@ -43,7 +43,9 @@ test('enabling two-point sensor calibration requires all four endpoints before r
   });
 
   await page.goto('/?view=configuration');
-  const panel = await openConfigurationTask(page, 'Equipment', 'Sensors');
+  const list = await openConfigurationTask(page, 'Equipment', 'Sensors');
+  await list.getByRole('button', { name: /^Edit.*cabinet-temperature/ }).press('Enter');
+  const panel = page.getByRole('dialog', { name: 'cabinet-temperature', exact: true });
   const calibration = panel.getByRole('group', { name: 'Calibration', exact: true });
   const input = calibration.getByRole('group', { name: 'Input', exact: true });
   const value = calibration.getByRole('group', { name: 'Value', exact: true });

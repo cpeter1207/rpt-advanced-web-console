@@ -44,7 +44,7 @@ test('Station Equipment keeps port context while opening the shared input collec
   await page.goto('/?view=configuration&port=' + port);
   await expect(page.getByRole('navigation').getByRole('button', { name: 'Equipment', exact: true })).toHaveCount(0);
   const panel = await openNavigationPage(page, 'Station', 'Equipment', 'Inputs', 'Inputs');
-  await expect(panel.getByRole('heading', { name: 'Inputs', exact: true })).toBeVisible();
+  await expect(panel.getByRole('heading', { name: 'Inputs', exact: true, level: 2 })).toBeVisible();
   await expect.poll(() => requests).toEqual([input]);
   expect(new URL(page.url()).searchParams.get('port')).toBe(port);
   await openNavigationPage(page, 'Station', 'Equipment', 'Alarms');

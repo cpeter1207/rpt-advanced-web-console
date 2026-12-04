@@ -19,7 +19,9 @@ export function allStarLinkFixture(page, options) {
   return protocolAccountFixture(page, 'allstarlink', options);
 }
 
-export async function protocolAccountFixture(page, service, { configuration, replacement, passwordConfigured = true, inheritedStaticNodes } = {}) {
+export async function protocolAccountFixture(page, service, {
+  configuration, replacement, passwordConfigured = true, inheritedStaticNodes, staticNodeCodecs,
+} = {}) {
   const displayName = { allstarlink: 'AllStarLink', echolink: 'EchoLink', 'phone-patch': 'PhonePatch' }[service];
   const resourceName = service === 'phone-patch' ? 'Phone patch' : displayName;
   const collection = protocols + service + '/';
@@ -39,6 +41,13 @@ export async function protocolAccountFixture(page, service, { configuration, rep
   const document = (name, properties) => ({ title: name, type: 'object', $defs, required: ['configuration'],
     properties: { configuration: { type: 'object', properties } } });
   const { processing: _processing, echolink: _echolink, ...allStarLinkFields } = $defs.allstarlink.properties;
+  if (staticNodeCodecs) {
+    const staticNodes = $defs.allstarlinkStaticNodes;
+    const node = staticNodes.additionalProperties;
+    allStarLinkFields.static_nodes = { ...staticNodes, additionalProperties: { ...node, properties: {
+      ...node.properties, codecs: staticNodeCodecs,
+    } } };
+  }
   const { proxy: _proxy, ...echoLinkFields } = $defs.echolink.properties;
   const fields = { allstarlink: allStarLinkFields, echolink: echoLinkFields, 'phone-patch': $defs.phonePatch.properties }[service];
   const schemas = {

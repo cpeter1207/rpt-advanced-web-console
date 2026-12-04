@@ -124,6 +124,7 @@ status-meter-readings = Audio meter readings
 status-frequency-mode = Frequency and mode
 status-telemetry-instance = Telemetry { $name }
 status-media-counters = Media counters
+status-codec-slin-rate = Signed linear PCM ({ $rate } Hz)
 status-media-sample = { $name }, sample { $index }
 status-resource-group = { $group } { $resource }
 status-interface = Network interface { $name }

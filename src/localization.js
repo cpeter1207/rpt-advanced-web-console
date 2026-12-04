@@ -50,6 +50,10 @@ export function createLocalization({ locale = "en-US", catalog, localized, entri
   }
 
   function label({ profile, pointer, key, value }) {
+    if (key === "codec" && typeof value === "string") {
+      const rate = /^slin@([1-9][0-9]{0,4})$/.exec(value);
+      if (rate) return t("status-codec-slin-rate", { rate: Number(rate[1]) });
+    }
     const candidates = [...(indexed.get(key) ?? []), ...(key === "*" ? [] : indexed.get("*") ?? [])];
     const found = value !== undefined
       ? candidates.find(([kind, scope, , option]) => kind === "option" && scope !== "*" && option === String(value) && matches(scope, profile, pointer))

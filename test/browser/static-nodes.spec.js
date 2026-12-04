@@ -2,6 +2,58 @@ import { expect, test } from './runner.js';
 import { chooseAccountAction } from './fixture.js';
 import { allStarLinkFixture } from './allstarlink-fixture.js';
 
+test('a static AllStarLink node can override codecs or inherit them from the site', async ({ page }) => {
+  const original = { host: 'first.example.org', port: 4569, source: '192.0.2.8' };
+  const { editor, writes } = await allStarLinkFixture(page, {
+    configuration: { callsign: 'N0CALL', node_number: 123457, static_nodes: { '0741': original } },
+    staticNodeCodecs: { type: 'array', minItems: 1, uniqueItems: true, items: { anyOf: [
+      { type: 'string', enum: ['opus', 'slin', 'slin16'] },
+      { type: 'string', pattern: '^slin@[1-9][0-9]{0,4}$' },
+    ] } },
+  });
+  const open = editor.locator('summary').filter({ hasText: /^Directory$/ });
+  const node = editor.getByRole('group', { name: /Static node.*0741/ });
+  const disclosure = node.locator('summary').filter({ hasText: /^Codecs$/ });
+  const codecs = disclosure.locator('..');
+  const save = editor.getByRole('button', { name: 'Save', exact: true });
+  await open.press('Enter');
+  await expect(codecs).not.toHaveAttribute('open', '');
+  await disclosure.press('Enter');
+  await expect(codecs.getByText('Uses the site codec order.', { exact: true })).toBeVisible();
+  await expect(save).toBeDisabled();
+
+  const picker = codecs.getByRole('combobox', { name: 'Codec to add', exact: true });
+  await picker.selectOption({ label: 'Signed linear PCM (custom rate)' });
+  const rate = codecs.getByRole('spinbutton', { name: 'Sample rate (Hz)', exact: true });
+  const add = codecs.getByRole('button', { name: 'Add codec', exact: true });
+  await expect(rate).toHaveAttribute('min', '1');
+  await expect(rate).toHaveAttribute('max', '48000');
+  for (const invalid of ['0', '48001']) {
+    await rate.fill(invalid);
+    await expect(add).toBeDisabled();
+  }
+  await rate.fill('48000');
+  await rate.press('Enter');
+  await expect(codecs.getByRole('listitem').first()).toContainText(/Signed linear PCM.*48,000[^\d]*Hz/);
+  await expect(codecs.getByRole('button', { name: /Remove.*48,000/ })).toBeDisabled();
+  await picker.selectOption({ label: 'Opus' });
+  await add.press('Enter');
+  await save.press('Enter');
+  await expect.poll(() => writes).toEqual([{ method: 'PATCH', patch: [
+    { op: 'add', path: '/configuration/static_nodes/0741/codecs', value: ['slin@48000', 'opus'] },
+  ] }]);
+
+  if (!(await editor.isVisible())) await chooseAccountAction(page, 'AllStarLink', 'Edit');
+  if (!(await codecs.isVisible())) await open.press('Enter');
+  await disclosure.press('Enter');
+  await codecs.getByRole('button', { name: 'Use site codec order', exact: true }).press('Enter');
+  await expect(codecs.getByText('Uses the site codec order.', { exact: true })).toBeVisible();
+  await save.press('Enter');
+  await expect.poll(() => writes.at(-1)).toEqual({ method: 'PATCH', patch: [
+    { op: 'remove', path: '/configuration/static_nodes/0741/codecs' },
+  ] });
+});
+
 test('Directory edits and clears static nodes while preserving exact node numbers and independent source addresses', async ({ page }) => {
   const original = { host: 'first.example.org', port: 4569, source: '192.0.2.8' };
   const { editor, writes } = await allStarLinkFixture(page, {

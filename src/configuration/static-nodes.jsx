@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { CodecOrder } from './codec-order.jsx';
 
 const nodeNumber = /^[0-9]{1,63}$/;
 const fields = ['number', 'host', 'port', 'source'];
@@ -11,7 +12,8 @@ function sourceAddress(value) {
 }
 
 /** Edit complete directory entries before publishing the replacement table into the account draft. */
-export function StaticNodes({ name, value, update, t, readOnly, fieldMessages }) {
+export function StaticNodes({ name, value, update, context, codecSchema }) {
+  const { t, readOnly, fieldMessages } = context;
   const id = useId();
   const [entries, setEntries] = useState(() => Object.keys(value ?? {}).map((number, id) => ({ number, id })));
   const rows = entries.map(entry => ({ ...value?.[entry.number], ...entry }));
@@ -36,7 +38,8 @@ export function StaticNodes({ name, value, update, t, readOnly, fieldMessages })
     // Complete values now belong to the enclosing account draft. Keep stable row identities for focus.
     setEntries(next.map(({ number, id }) => ({ number, id })));
     if (next.length || Object.keys(value ?? {}).length) {
-      update(Object.fromEntries(next.map(({ number, host, port, source }) => [number, { host, port: Number(port), source }])));
+      update(Object.fromEntries(next.map(({ number, host, port, source, codecs }) => [number,
+        { host, port: Number(port), source, ...(codecs !== undefined && { codecs }) }])));
     }
   }
 
@@ -65,6 +68,8 @@ export function StaticNodes({ name, value, update, t, readOnly, fieldMessages })
             {message && <p id={inputId + '-error'} className="config-field-error">{message}</p>}
           </div>;
         })}
+        {codecSchema.type === 'array' && <CodecOrder schema={codecSchema} value={row.codecs} context={context} optional
+          update={codecs => change(rows.map(other => other.id === row.id ? { ...row, codecs } : other))} />}
         {!readOnly && <button type="button" onClick={() => {
           focusNext.current = rows[index + 1]?.id ?? rows[index - 1]?.id ?? 'add';
           change(rows.filter(other => other.id !== row.id));

@@ -11,6 +11,7 @@ import { MemoryTable } from './memories.jsx';
 import { rigModes } from '../rig-control/capabilities.js';
 import { ScanLists } from './scan-lists.jsx';
 import { AudioChain, processingStages } from './audio-chain.jsx';
+import { CodecOrder } from './codec-order.jsx';
 import { EquipmentSourceFields, PortAccessChoices } from './equipment.jsx';
 import { publicSettingPreview, publicSettingText, rigModelLabel } from './presentation.js';
 
@@ -1253,8 +1254,13 @@ function Field({ node, path, name, value, effective, context, required, update, 
   }
   const commandOptions = actionVariants(root, node);
   if (context.profile === 'allstarlink' && path.length === 2 && path[1] === 'static_nodes') {
-    return <StaticNodes name={name} value={value ?? effective} update={update} t={t}
-      readOnly={context.readOnly} fieldMessages={context.fieldMessages} />;
+    const staticNode = schemaNode(root, schema.additionalProperties);
+    return <StaticNodes name={name} value={value ?? effective} update={update} context={context}
+      codecSchema={schemaNode(root, staticNode.properties?.codecs)} />;
+  }
+  if (path.length === 3 && path[1] === 'iax' && path[2] === 'codecs' &&
+      ['allstarlink', 'allstarlink-codecs'].includes(context.profile)) {
+    return context.profile === 'allstarlink-codecs' ? <CodecOrder {...{ schema, value, effective, update, context }} /> : null;
   }
   const children = schema.type === 'object' || schema.properties;
   if (children && !commandOptions.size) {
@@ -1273,7 +1279,8 @@ function Field({ node, path, name, value, effective, context, required, update, 
     }
     // The editor already names this group. The JSON configuration envelope
     // does not add information, unlike the domain groups below it.
-    if (path.length === 1 && path[0] === 'configuration') return fields;
+    if (path.length === 1 && path[0] === 'configuration' ||
+        context.profile === 'allstarlink-codecs' && path.length === 2 && path[1] === 'iax') return fields;
     if (context.profile === 'telemetry-settings' && path.length === 3 && path[2] === 'timing' &&
         ['speech', 'activity_indicator'].includes(path[1]) ||
         context.messageProfile && path.length === 2 &&

@@ -40,6 +40,8 @@ const rfBindingFields = profile => path => path[0] === 'configuration' &&
   (path.length === 1 || Object.hasOwn(rfBindings[profile], path[1]) &&
     (path.length === 2 || rfBindings[profile][path[1]].includes(path[2])));
 const settingsFieldFilters = {
+  'allstarlink-codecs': path => path[0] === 'configuration' && (path.length === 1 || path[1] === 'iax' &&
+    (path.length === 2 || path[2] === 'codecs')),
   'rx-bindings': rfBindingFields('rx-signaling'),
   'tx-bindings': rfBindingFields('tx-signaling'),
   'tx-signaling': path => !isHangtime(path),
@@ -185,7 +187,8 @@ function SettingsEditor({ api, entry, resource, scope, task, title, t, label, on
       <p role="alert">{t('config-mailbox-create-unavailable')}</p>
       <button type="button" onClick={namedMember.dismiss}>{t('config-dialog-discard')}</button>
     </> : info?.schema && (info.schema.properties || !info.schema.readOnly)
-      ? <Editor api={api} entry={entry} initial={resource} info={info} t={t} label={fieldsLabel}
+      ? <Editor api={api} entry={entry} initial={resource}
+        info={task === 'allstarlink-codecs' ? { ...info, profile: task } : info} t={t} label={fieldsLabel}
         create={create} createLabel={createLabel} onSaved={onSaved} onReadback={onReadback} onDiscard={onDiscard} onBusyChange={onBusyChange} defaults={creationDefaults}
         removalOnly={removalOnly} confirmRemoval={confirmRemoval} hideRemoval={hideRemoval} eventReferences={eventReferences} extraAccountSection={extraAccountSection}
         visiblePath={visiblePath} namedMember={namedMember} messageLanguage={messageLanguage} equipment={equipment} rigModel={rigModel}
@@ -198,7 +201,7 @@ function SettingsEditor({ api, entry, resource, scope, task, title, t, label, on
 
 function SettingsResource({ resource, task, title, t, onReadback, previewActive,
   direct = false, active = true, part, onParts, ...props }) {
-  const [credentials] = task === 'mailboxes' ? [] : relations(props.api, resource, 'credentials');
+  const [credentials] = ['mailboxes', 'allstarlink-codecs'].includes(task) ? [] : relations(props.api, resource, 'credentials');
   const credentialTitle = t('config-task-credentials');
   const choices = [
     { key: 'settings', title },

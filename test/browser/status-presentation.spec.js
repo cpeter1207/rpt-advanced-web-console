@@ -1,6 +1,22 @@
 import { expect, test } from "./runner.js";
 import { installFixture, port } from "./fixture.js";
 
+test("Diagnostics shows the negotiated codec only when the controller reports it", async ({ page }) => {
+  await installFixture(page, { statusSnapshot: (selection, snapshot) => {
+    if (selection.ports.includes(port)) snapshot.status.ports[port].links = {
+      active: { type: "allstarlink", node: 123456, state: "connected", media: { codec: "g722" } },
+      wide: { type: "allstarlink", node: 123458, state: "connected", media: { codec: "slin@44100" } },
+      legacy: { type: "allstarlink", node: 123457, state: "connected", media: { received_packets: 17 } },
+    };
+    return snapshot;
+  } });
+  await page.goto("/?view=diagnostics&port=" + port);
+  const codec = page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: "Codec", exact: true }) });
+  await expect(codec).toHaveCount(2);
+  await expect(codec.getByRole("cell", { name: "G.722", exact: true })).toBeVisible();
+  await expect(codec.getByRole("cell", { name: /Signed linear PCM.*44,100[^\d]*Hz/ })).toBeVisible();
+});
+
 test("diagnostics keyboard controls reflow with enlarged and spaced text", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   await installFixture(page);

@@ -2,7 +2,7 @@ const groups = [
   ['general', ['radio', 'tx-hangtimes', 'telemetry-settings']],
   ['radio', ['interface', 'tx-signaling', 'tx-audio', 'rx-signaling', 'rx-audio',
     'control', 'rig-settings', 'memories', 'scanning']],
-  ['accounts', ['peer-audio']],
+  ['accounts', ['allstarlink-codecs', 'peer-audio']],
   ['automation', ['command', 'macros', 'events', 'messages', 'identifiers',
     'announcements', 'tails', 'courtesies', 'mailboxes', 'permanent-groups']],
   ['equipment', ['devices', 'inputs', 'sensors', 'outputs', 'fans', 'alarms']],
@@ -24,6 +24,7 @@ export const portOnlyTasks = new Set([...protocols, 'echolink-proxy', 'control',
 export const configurationTaskKeys = new Set(['metadata', 'ports', 'accounts', ...groups.flatMap(([, names]) => names)]);
 const taskNames = {
   devices: 'config-equipment-devices', 'tx-hangtimes': 'config-tx-hangtimes',
+  'allstarlink-codecs': 'config-asl-codec-settings',
   radio: 'config-task-radio-settings', 'rig-timing': 'config-task-rig-timing', 'permanent-groups': 'config-task-permanent-connections',
   control: 'config-task-rig-control', limits: 'config-task-frequency-limits', power: 'config-task-transmit-power',
   'rig-settings': 'config-task-rig-settings', 'memory-settings': 'config-task-memory-settings',
@@ -51,6 +52,7 @@ export function taskOptions(api, entry, owner, scope, family, names, t, label, p
   const titleFor = key => taskNames[key] ? t(taskNames[key]) : label({ key: 'rpt:' + key });
   const editorsFor = key => {
     if (key === 'mailboxes' && relations(api, entry, 'access-roles').length) return [];
+    if (key === 'allstarlink-codecs' && scope !== 'site') return [];
     if (scope === 'site' && portOnlyTasks.has(key)) return [];
     const relation = relationName(key);
     const shared = sharedEquipment.has(key) && relations(api, site, 'devices').length > 0;

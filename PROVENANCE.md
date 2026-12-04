@@ -8,15 +8,16 @@ WebRTC interfaces. The source controller's approved React design and
 implementation checklist remain the records for accessibility and operational
 acceptance. [Approved design](https://github.com/cpeter1207/rpt_advanced/blob/66863dd049f78181aa5ea024f04eede60e1f6503/docs/superpowers/specs/2026-11-27-controller-react-management-design.md) · [Implementation checklist](https://github.com/cpeter1207/rpt_advanced/blob/66863dd049f78181aa5ea024f04eede60e1f6503/docs/superpowers/plans/2026-11-27-controller-react-management-implementation.md)
 
-The build compiles and checks the reviewed Fluent mapping against exact copies
-of the controller's source contracts. When either input changes upstream,
-update the paired files from a known controller revision and rerun
-`npm run check` and `npm test`.
+The build compiles and checks the reviewed Fluent mapping against the bundled
+controller schema. The schema includes the AllStarLink codec contract from
+controller revision `50b748357542a3710be7700eff3840c70a890769`. The mapping
+extends the original controller catalog with the console's codec labels.
+When either input changes, rerun `npm run check` and `npm test`.
 
 | Local input | Controller path | SHA-256 |
 | --- | --- | --- |
-| `contracts/repeater-management.schema.json` | `repeater-management.schema.json` | `58e9b2d838a1b669869b438e3b0bd65a8b359a24cedc0ec1ed66a20d15d325ab` |
-| `contracts/controller-react-fluent-mapping.tsv` | `docs/superpowers/specs/controller-react-fluent-mapping.tsv` | `bb7cd55d88ce3b7ad6cc18f2a7269009612ecf41d6cb34bf4e92ff7d2f8ae03e` |
+| `contracts/repeater-management.schema.json` | `repeater-management.schema.json` | `43e801a34a03be1b4a1082e74d90f768333f66a8d90cce9358352d3eaed98707` |
+| `contracts/controller-react-fluent-mapping.tsv` | Based on `docs/superpowers/specs/controller-react-fluent-mapping.tsv` | `8cb669f55abd9dc542f1ff013a25954ff994656aaf9307df8447b71bde8b300c` |
 
 ## Console license and browser dependencies
 

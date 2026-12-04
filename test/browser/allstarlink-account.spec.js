@@ -56,6 +56,7 @@ test('AllStarLink identity comes first and only a changed password is written', 
   await expect(dialog).toHaveAttribute('open', '');
   await expect(registration).toBeFocused();
   await expect(dialog.getByLabel('Local port', { exact: true })).toHaveValue('4569');
+  await expect(dialog.locator('summary').filter({ hasText: /^Codecs$/ })).toHaveCount(0);
   await dialog.getByLabel('Local port', { exact: true }).fill('4570');
   await registration.press('Space');
   await expect(dialog).not.toHaveAttribute('open', '');

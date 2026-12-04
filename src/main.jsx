@@ -428,6 +428,11 @@ function Console() {
     : configurationMenu(api, entry, workspaceOwner, workspaceScope, t, label, resources?.site);
   const siteChoice = (view, searchLabels = []) => ({ key: view, title: t("console-" + view), target: { view },
     searchLabels: searchLabels.map(key => t(key)) });
+  const onePortSections = workspaceScope === "site" && singlePort
+    ? singlePortSettings(api, entry, singlePort, resources.site, settingsParts[singlePort.body.id], t, label) : [];
+  const linkSection = workspaceSections.find(({ family }) => family === "accounts");
+  const siteCodecSettings = linkSection?.choices.find(({ key }) => key === "allstarlink-codecs");
+  const siteLinks = siteCodecSettings ? { ...linkSection, choices: [siteCodecSettings] } : null;
   const siteSections = workspaceScope === "site" ? [
     { family: "application", title: t("config-workspace-application"), choices: [siteChoice("preferences", [
       "radio-change-shortcut", "radio-toggle-ptt", "radio-device-input", "radio-device-output", "radio-volume",
@@ -436,7 +441,9 @@ function Console() {
     ...workspaceSections.filter(({ family }) => ["general", "automation", "equipment"].includes(family))
       .map(section => section.family === "general"
         ? { ...section, choices: section.choices.filter(choice => choice.key === "metadata") } : section),
-    ...(singlePort ? singlePortSettings(api, entry, singlePort, resources.site, settingsParts[singlePort.body.id], t, label) : []),
+    ...(siteLinks && !onePortSections.some(({ family }) => family === "accounts") ? [siteLinks] : []),
+    ...onePortSections.map(section => siteLinks && section.family === "accounts"
+      ? { ...section, choices: [...siteLinks.choices, ...section.choices] } : section),
   ] : workspaceSections;
   const editor = settings && resources && <Configuration key={settings.scope} {...props} {...settings} visible={configuring} site={resources.site}
     singlePort={!multiport && settings.scope !== "site"}

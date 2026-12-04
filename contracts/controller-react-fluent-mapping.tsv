@@ -110,6 +110,7 @@ field	*	clock_epoch		controller-ui-field-clock-epoch	Clock epoch	webrtc	Read onl
 field	*	clock_format		controller-ui-field-clock-format	Clock format	schema	Use the runtime profile
 field	*	code		controller-ui-field-code	Code	schema	Use the runtime profile
 field	*	codec		controller-ui-field-codec	Codec	schema	Use the runtime profile
+field	*	codecs		controller-ui-field-codecs	Codecs	schema	Preserve controller preference order
 field	*	codec_plc_samples		controller-ui-field-codec-plc-samples	Codec PLC samples	status	Read only or protocol metadata
 field	*	command		controller-ui-field-command	Command	schema	Use the runtime profile
 field	*	complete		controller-ui-field-complete	Complete	rest,status	Use the runtime profile
@@ -1040,8 +1041,22 @@ option	*	cause	local	controller-ui-option-cause-local	Local	schema	Use only wher
 option	*	cause	none	controller-ui-option-cause-none	None	schema	Use only where the active profile offers this value
 option	*	cause	owner_failure	controller-ui-option-cause-owner-failure	Owner failure	schema	Use only where the active profile offers this value
 option	*	cause	transport_loss	controller-ui-option-cause-transport-loss	Transport loss	schema	Use only where the active profile offers this value
-option	*	codec	gsm	controller-ui-option-codec-gsm	Gsm	schema	Use only where the active profile offers this value
-option	*	codec	speex	controller-ui-option-codec-speex	Speex	schema	Use only where the active profile offers this value
+option	*	codec	adpcm	controller-ui-option-codec-adpcm	IMA ADPCM	schema	Use the advertised choice or reported codec
+option	*	codec	alaw	controller-ui-option-codec-alaw	G.711 A-law	schema	Use the advertised choice or reported codec
+option	*	codec	g722	controller-ui-option-codec-g722	G.722	schema	Use the advertised choice or reported codec
+option	*	codec	g723	controller-ui-option-codec-g723	G.723.1	schema	Use the advertised choice or reported codec
+option	*	codec	g726	controller-ui-option-codec-g726	G.726	schema	Use the advertised choice or reported codec
+option	*	codec	g726aal2	controller-ui-option-codec-g726aal2	G.726 AAL2	schema	Use the advertised choice or reported codec
+option	*	codec	g729	controller-ui-option-codec-g729	G.729	schema	Use the advertised choice or reported codec
+option	*	codec	gsm	controller-ui-option-codec-gsm	GSM	schema	Use the advertised choice or reported codec
+option	*	codec	ilbc	controller-ui-option-codec-ilbc	iLBC	schema	Use the advertised choice or reported codec
+option	*	codec	lpc10	controller-ui-option-codec-lpc10	LPC10	schema	Use the advertised choice or reported codec
+option	*	codec	opus	controller-ui-option-codec-opus	Opus	schema	Use the advertised choice or reported codec
+option	*	codec	slin	controller-ui-option-codec-slin	Signed linear PCM (8 kHz)	schema	Use the advertised choice or reported codec
+option	*	codec	slin16	controller-ui-option-codec-slin16	Signed linear PCM (16 kHz)	schema	Use the advertised choice or reported codec
+option	*	codec	speex	controller-ui-option-codec-speex	Speex (8 kHz)	schema	Use the advertised choice or reported codec
+option	*	codec	speex16	controller-ui-option-codec-speex16	Speex (16 kHz)	schema	Use the advertised choice or reported codec
+option	*	codec	ulaw	controller-ui-option-codec-ulaw	G.711 μ-law	schema	Use the advertised choice or reported codec
 option	*	condition	above	controller-ui-option-condition-above	Above	schema	Use only where the active profile offers this value
 option	*	condition	active	controller-ui-option-condition-active	Active	schema	Use only where the active profile offers this value
 option	*	condition	below	controller-ui-option-condition-below	Below	schema	Use only where the active profile offers this value

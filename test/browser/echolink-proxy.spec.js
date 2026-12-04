@@ -114,7 +114,8 @@ test('EchoLink proxy settings and write-only credentials follow the advertised p
   await expect(disclosure.locator('..')).not.toHaveAttribute('open', '');
   expect(reads).not.toContain(proxy);
   await disclosure.press('Enter');
-  await panel.getByRole('button', { name: 'Edit Proxy', exact: true }).click();
+  const editProxy = panel.getByRole('button', { name: 'Edit Proxy', exact: true });
+  await editProxy.press('Enter');
 
   const proxyEditor = page.getByRole('dialog', { name: /proxy/i });
   await expect(proxyEditor.getByLabel('Host', { exact: true })).toHaveValue('proxy.example.invalid');
@@ -139,5 +140,15 @@ test('EchoLink proxy settings and write-only credentials follow the advertised p
   expect(writes[1]).toEqual({ method: 'PATCH', pathname: proxy, etag: validator(2), count: 1,
     path: credentialSlot, op: 'replace', replacementMatched: true });
   await expect(password).not.toHaveValue(replacement);
+  await expect(password).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await expect(proxyEditor).toHaveCount(0);
+  await expect(panel).toBeVisible();
+  await expect(editProxy).toBeFocused();
+
+  await editProxy.press('Enter');
+  await expect(portField).toHaveValue('8101');
+  await expect(password).not.toHaveValue(replacement);
+  expect(writes).toHaveLength(2);
   expect(reads).not.toContain(directoryCredentials);
 });

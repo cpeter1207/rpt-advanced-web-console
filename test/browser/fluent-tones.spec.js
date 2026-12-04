@@ -1062,6 +1062,49 @@ test('a stale DTMF modal save retains edited digits until Discard', async ({ pag
   expect(fixture.writes).toHaveLength(1);
 });
 
+test('Escape does not dismiss a DTMF editor while its write is pending', async ({ page }) => {
+  const key = 'net-report';
+  const fixture = await installDtmfCommands(page, {
+    [key]: { action: 'link_status', command: '*791', protected: false },
+  });
+  const row = fixture.row(key);
+  const dialog = page.getByRole('dialog', { name: 'Edit Command', exact: true });
+  await chooseDtmfAction(page, row, 'Edit');
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(accountMenu(fixture.table, key)).toBeFocused();
+  expect(fixture.writes).toHaveLength(0);
+
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route('**' + dtmfTarget, async route => {
+    if (route.request().method() === 'PATCH') {
+      started.resolve();
+      await release.promise;
+    }
+    return route.fallback();
+  });
+  await chooseDtmfAction(page, row, 'Edit');
+  const save = dialog.getByRole('button', { name: 'Save', exact: true });
+  await dialog.getByRole('textbox', { name: 'Command', exact: true }).fill('*792');
+  try {
+    await save.press('Enter');
+    await started.promise;
+    await expect(save).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeVisible();
+  } finally {
+    release.resolve();
+  }
+  await expect(dialog).toHaveCount(0);
+  await expect(row).toContainText('*792');
+  await expect(accountMenu(fixture.table, key)).toBeFocused();
+  expect(fixture.writes).toEqual([{ method: 'PATCH', path: dtmfTarget, etag: '"commands-1"', body: [
+    { op: 'replace', path: '/configuration/mappings/net-report/command', value: '*792' },
+  ] }]);
+});
+
 test('Add Command precedes DTMF rows ordered by keypad symbols and prefix', async ({ page }) => {
   const ordered = [
     ['key-0', '0'], ['zero-zero', '00'], ['zero-nine', '09'], ['zero-a', '0A'],

@@ -2676,6 +2676,33 @@ test('a simplex-only rig offers tuning and only jointly permitted modes', async 
   });
 });
 
+test('a remote rig rejects a stale tuning action and refreshes its owner before retrying', async ({ page }) => {
+  const { operations, updateOwner } = await installPortManagement(page, undefined, { rig: true });
+  await page.goto('/?port=' + portId);
+  const frequency = page.getByRole('spinbutton', { name: 'Frequency (MHz)' });
+  const tune = page.getByRole('button', { name: 'Set frequency and offset' });
+  await frequency.fill('145.575');
+  updateOwner({ revision: 2, generation: 4 });
+  await tune.click();
+  await expect(page.getByRole('alert').filter({ hasText: /active configuration changed/ })).toBeVisible();
+  await expect(frequency).toHaveValue('145.575');
+  expect(operations).toHaveLength(0);
+  await tune.press('Enter');
+  await expect(page.getByText(/Operation state.*Completed/)).toBeVisible();
+  expect(operations).toHaveLength(1);
+  expect(operations[0].body.expected_active_revision).toBe('fixture-2');
+});
+
+test('rig controls honor the model mode list when there are no separate mode limits', async ({ page }) => {
+  await installPortManagement(page, undefined, { rig: true,
+    rigModel: { frequency: true, mode: true, modes: ['FM', 'LSB'], offset: false },
+  });
+  await page.route('**/effective-limits/', route => route.fulfill({ json: { effective: {} } }));
+  await page.goto('/?port=' + portId);
+  await expect(page.getByRole('combobox', { name: 'Operating mode' }).locator('option')).toHaveText(['FM', 'LSB']);
+  await expect(page.getByRole('button', { name: 'Set frequency', exact: true })).toBeVisible();
+});
+
 test('the first port starts from the advertised simplex profile and can use SA818 timing', async ({ page }) => {
   const calls = await installAuthoring(page, { multiport: false, factoryProfiles: true });
   await page.goto('/');

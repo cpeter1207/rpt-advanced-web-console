@@ -5,6 +5,24 @@ import { homeHeading, homeActionName, installFixture, openHomePortActions, openN
 
 test.beforeEach(({ page }) => installFixture(page));
 
+test("station header follows window resize when browser viewport and locale details are unavailable", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "languages", { value: ["qaa"] });
+    Object.defineProperty(Intl.Locale.prototype, "getTextInfo", { configurable: true, value: undefined });
+    Object.defineProperty(Intl.Locale.prototype, "textInfo", { configurable: true, value: undefined });
+    Object.defineProperty(window, "visualViewport", { value: undefined });
+  });
+  await page.setViewportSize({ width: 750, height: 700 });
+  await page.goto("/");
+  await expect(homeHeading(page)).toHaveText("River County Radio");
+  await expect(page.locator("html")).toHaveAttribute("lang", "en-US");
+  await expect(page.locator("html")).toHaveAttribute("dir", "ltr");
+  const header = page.getByRole("banner");
+  await expect(header).toHaveAttribute("data-sticky", "");
+  await page.setViewportSize({ width: 750, height: 110 });
+  await expect(header).not.toHaveAttribute("data-sticky", "");
+});
+
 test("mobile Home has an idle footer and Connect keeps the site route", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 800 });
   await page.goto("/");

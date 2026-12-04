@@ -878,6 +878,47 @@ test('backing out of single-port confirmation closes it and leaves the draft uns
   expect(calls).toEqual([]);
 });
 
+test('backing out while checking port settings cancels a pending single-port save', async ({ page }) => {
+  const calls = await installAuthoring(page, { configuredPort: true, multiport: true });
+  await exposePortStation(page, [['command', 'command/', { configuration: { terminator: 'A' } }]]);
+  await page.goto('/');
+  await openNavigationPage(page, 'Settings', 'General Settings');
+  const multiport = page.getByRole('checkbox', { name: 'Multiport', exact: true });
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Switch to single-port mode' });
+  const requested = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route('**' + portPath + 'command/', async route => {
+    requested.resolve(route.request());
+    await release.promise;
+    return route.fallback();
+  }, { times: 1 });
+
+  await multiport.uncheck();
+  try {
+    await save.press('Enter');
+    const request = await requested.promise;
+    const canceled = page.waitForEvent('requestfailed', candidate => candidate === request);
+    await page.goBack();
+    await canceled;
+  } finally {
+    release.resolve();
+  }
+
+  await expect(page.getByRole('heading', { name: 'Application Settings', exact: true })).toBeVisible();
+  expect(calls).toEqual([]);
+  await page.goForward();
+  await expect(multiport).not.toBeChecked();
+  await expect(save).toBeEnabled();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
+  await save.press('Enter');
+  await dialog.getByRole('button', { name: 'Switch to single-port', exact: true }).press('Enter');
+  await expect.poll(() => calls.map(({ pathname, body }) => [pathname, body])).toEqual([
+    [sitePath, [{ op: 'replace', path: '/configuration/multiport', value: false }]],
+  ]);
+});
+
 test('switching to single-port ignores inherited Station values and radio signaling settings', async ({ page }) => {
   const calls = await installAuthoring(page, { configuredPort: true, multiport: true });
   await exposePortStation(page, [

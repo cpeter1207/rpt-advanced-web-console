@@ -14,10 +14,11 @@ const captures = page => page.evaluate(() => window.radioFixture.state().microph
 
 async function installIOSPlayback(page, {
   failSource = false, failBridgeConnection = false, denyBridgePlayback = false, requireSpeakerGesture = false, feedTone = false,
-  deferBridgePlayback = false,
+  deferBridgePlayback = false, requireContextGesture = false,
 } = {}) {
   await installRadio(page)
-  await page.addInitScript(({ failSource, failBridgeConnection, denyBridgePlayback, requireSpeakerGesture, feedTone, deferBridgePlayback }) => {
+  await page.addInitScript(({ failSource, failBridgeConnection, denyBridgePlayback, requireSpeakerGesture, feedTone,
+    deferBridgePlayback, requireContextGesture }) => {
     const receiver = { deviceId: "receiver", groupId: "earpiece", label: "Receiver", kind: "audiooutput" }
     const speaker = { deviceId: "speaker", groupId: "loudspeaker", label: "Speaker", kind: "audiooutput" }
     Object.defineProperty(navigator.mediaDevices, "enumerateDevices", {
@@ -26,7 +27,7 @@ async function installIOSPlayback(page, {
     })
     let inSpeakerGesture = false
     let denied = 0
-    if (requireSpeakerGesture) {
+    if (requireSpeakerGesture || requireContextGesture) {
       document.addEventListener("click", event => {
         const button = event.target.closest("button")
         inSpeakerGesture = event.isTrusted && /^(Use speaker|Play audio)$/.test(button?.textContent.trim())
@@ -46,6 +47,7 @@ async function installIOSPlayback(page, {
     const prototype = AudioContext.prototype
     const createSource = prototype.createMediaStreamSource
     const createDestination = prototype.createMediaStreamDestination
+    const resume = prototype.resume
     const connect = AudioNode.prototype.connect
     const play = HTMLMediaElement.prototype.play
     const contexts = new WeakMap()
@@ -62,6 +64,7 @@ async function installIOSPlayback(page, {
       if (!bridge.input) attempts.push(bridge)
       bridge.input = stream
       if (failSource) throw new DOMException("Fixture speaker graph unavailable", "NotSupportedError")
+      if (requireContextGesture) void this.suspend()
       let input = stream
       if (feedTone) {
         const generator = new AudioContext()
@@ -77,6 +80,12 @@ async function installIOSPlayback(page, {
       }
       bridge.source = createSource.call(this, input)
       return bridge.source
+    }
+    prototype.resume = function () {
+      if (requireContextGesture && contexts.get(this)?.source && !inSpeakerGesture) {
+        return Promise.reject(new DOMException("A playback gesture is required", "NotAllowedError"))
+      }
+      return resume.call(this)
     }
     prototype.createMediaStreamDestination = function () {
       const destination = createDestination.call(this)
@@ -155,7 +164,8 @@ async function installIOSPlayback(page, {
         }
       },
     }
-  }, { failSource, failBridgeConnection, denyBridgePlayback, requireSpeakerGesture, feedTone, deferBridgePlayback })
+  }, { failSource, failBridgeConnection, denyBridgePlayback, requireSpeakerGesture, feedTone,
+    deferBridgePlayback, requireContextGesture })
 }
 
 async function connectHome(page) {
@@ -292,6 +302,18 @@ test("iOS speaker graph failure keeps the original remote stream playable", asyn
 
   await allowPlayback(page, audio)
   expect(await captures(page)).toBe(1)
+})
+
+test("an explicit speaker gesture resumes a suspended receive graph", async ({ page }) => {
+  await installIOSPlayback(page, { requireContextGesture: true })
+  const audio = await connectHome(page)
+  await expect.poll(() => page.evaluate(() => window.iosPlayback.attempts[0]?.context.state)).toBe("suspended")
+  const activate = radio(page).getByRole("button", { name: /^(Use speaker|Play audio)$/ })
+  await expect(activate).toBeVisible()
+  await activate.press("Enter")
+  await expectRunningBridge(page, audio)
+  expect(await page.evaluate(() => window.iosPlayback.attempts.length)).toBe(1)
+  await expect(activate).toHaveCount(0)
 })
 
 for (const unavailable of ["failBridgeConnection", "denyBridgePlayback"]) {

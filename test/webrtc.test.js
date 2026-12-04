@@ -267,6 +267,39 @@ test("a newly anchored track keeps meter levels pending until the first complete
   assert.deepEqual(timeline.meter(stale, graph, 130), { quality: "stale" })
 })
 
+test("a malformed replacement anchor leaves the current track correlation usable", () => {
+  const { graph, reading } = meterFixture()
+  const timeline = new PlayoutTimeline()
+  let source = { source: anchor.ssrc, timestamp: 100, rtpTimestamp: 4294967290 }
+  timeline.track({ getSynchronizationSources: () => [source] })
+  timeline.bind(anchor)
+  assert.equal(timeline.meter(reading, graph, 100).quality, "pending")
+
+  timeline.bind({ ...anchor, epoch: "10", rtp_timestamp: "invalid" })
+  source = { ...source, timestamp: 120, rtpTimestamp: 954 }
+  const state = timeline.meter(reading, graph, 120)
+  assert.equal(state.quality, "aligned")
+  assert.equal(state.reading, reading)
+})
+
+test("out-of-order meter windows do not move the eligible level backward", () => {
+  const { graph, reading: earlier } = meterFixture()
+  const later = shiftMeterEnd(earlier, 480n)
+  const timeline = new PlayoutTimeline()
+  let source = { source: anchor.ssrc, timestamp: 100, rtpTimestamp: 4294967290 }
+  timeline.track({ getSynchronizationSources: () => [source] })
+  timeline.bind(anchor)
+  assert.equal(timeline.meter(later, graph, 100).quality, "pending")
+  assert.equal(timeline.meter(earlier, graph, 100).quality, "pending")
+
+  source = { ...source, timestamp: 120, rtpTimestamp: 954 }
+  const state = timeline.meter(earlier, graph, 120)
+  assert.equal(state.quality, "aligned")
+  assert.equal(state.reading, earlier)
+  assert.equal(state.eligible.reading, later)
+  assert.ok(state.eligible.delivery > state.delivery)
+})
+
 test("a later browser timestamp cannot advance a repeated or older RTP observation", () => {
   const { graph, reading } = meterFixture()
   const timeline = new PlayoutTimeline()

@@ -55,6 +55,7 @@ test('Station Equipment keeps port context while opening the shared input collec
 test('Device Settings lists discovered and disconnected devices and opens device-specific editors', async ({ page }) => {
   const devices = site + 'devices/';
   const serial = devices + 'adecd507-027c-4d8c-9fc7-a4e5c3ad3de6/';
+  const parallelMember = devices + 'f470ecc7-ebe4-4598-abb2-72efa089bbc1/';
   const createSchema = api + '/schemas/device-collection-create/';
   const schema = resourceSchema('device', $defs.device.properties);
   const serialProfile = profile('device', schema);
@@ -82,13 +83,16 @@ test('Device Settings lists discovered and disconnected devices and opens device
     key: 'serial-legacy', configuration: { type: 'serial', device: '/dev/ttyUSB0', baud: 9600 },
     _links: { self: link(serial), profile: serialProfile.relation },
   } }));
+  await page.route('**' + parallelMember, route => route.fulfill({ headers: { ETag: '"parallel-2"' }, json: {
+    ...writes.at(-1), _links: { self: link(parallelMember), profile: serialProfile.relation },
+  } }));
   await page.route('**' + devices, route => {
     if (route.request().method() === 'POST') {
       writes.push(route.request().postDataJSON());
-      return route.fulfill({ status: 201, json: { desired_revision: 'device-2' } });
+      return route.fulfill({ status: 201, headers: { Location: parallelMember }, json: { desired_revision: 'device-2' } });
     }
-    return route.fulfill({ headers: { ETag: '"device-1"' }, json: { discovered,
-      _links: { self: link(devices), item: [link(serial)] } } });
+    return route.fulfill({ headers: { ETag: '"device-' + (writes.length + 1) + '"' }, json: { discovered,
+      _links: { self: link(devices), item: [link(serial), ...(writes.length ? [link(parallelMember)] : [])] } } });
   });
   await page.goto('/?view=configuration&task=devices');
   const panel = page.getByRole('main').locator('.workspace-page');
@@ -117,12 +121,21 @@ test('Device Settings lists discovered and disconnected devices and opens device
   await expect(dialog.getByRole('spinbutton', { name: 'Baud rate' })).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Discard', exact: true }).click();
 
-  await parallel.getByRole('button', { name: homeActionName('Parallel port 0', 'Configure') }).press('Enter');
+  const parallelButton = parallel.getByRole('button', { name: homeActionName('Parallel port 0', 'Configure') });
+  await parallelButton.press('Enter');
   await expect(dialog.getByRole('spinbutton', { name: 'Baud rate' })).toHaveCount(0);
   await dialog.getByRole('spinbutton', { name: 'Base address', exact: true }).fill('632');
+  const readback = page.waitForResponse(response => new URL(response.url()).pathname === parallelMember && response.ok());
   await dialog.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect.poll(() => writes).toHaveLength(1);
+  await expect(dialog).toHaveCount(0);
+  await readback;
+  expect(writes).toHaveLength(1);
   expect(writes[0].configuration).toEqual({ type: 'parallel', device: '/dev/parport0', base_address: 632 });
+
+  await parallelButton.press('Enter');
+  await expect(dialog.getByRole('spinbutton', { name: 'Base address', exact: true })).toHaveValue('632');
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  expect(writes).toHaveLength(1);
 });
 
 test('Device Settings reports an empty discovery result without offering configuration actions', async ({ page }) => {

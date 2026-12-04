@@ -1738,11 +1738,13 @@ const fixtureDial = '0015550100';
 const echoNode = '000521';
 const echoPermanentNode = '000523';
 const echoParameter = node => '3' + node;
+const allStarNode = '55553';
 const fixtureOutgoingCall = '4234893f-26ae-4f44-b908-7725df34e642';
 
 async function installPortManagement(page, syntheticReplacement, {
   dtmf = false, staleCredential = false, phoneAccount = true, outboundPhone = false, rig = false, connectionStatus = false, legacyBulkActions = false,
   permanentGroups = false, localGroupMembers = ['55555', '55554'], localGroupEditable = true, rigModel, echoSecondary = false,
+  allStarAccount = false,
 } = {}) {
   let revision = 1;
   let ownerGeneration = 3;
@@ -1818,6 +1820,9 @@ async function installPortManagement(page, syntheticReplacement, {
     } : variant);
   const phonePath = portPath + 'protocols/phone-patch/';
   const phoneMembers = phoneAccount ? ['2e706903-b83d-4569-8329-6894d95fa9c1'] : [];
+  const allStarPath = portPath + 'protocols/allstarlink/';
+  const allStarId = '662ec108-e2fd-4618-92b3-a5ac36065e8d';
+  const allStarMember = allStarPath + allStarId + '/';
   const phoneCall = outboundPhone ? {
     call_id: fixtureOutgoingCall, account: phoneMembers[0], generation: 1,
     direction: 'outgoing', phase: 'attached', attached: true, muted: false, active: true,
@@ -1833,7 +1838,7 @@ async function installPortManagement(page, syntheticReplacement, {
       type: 'echolink', node: echoPermanentNode, state: 'connected', permanent: true,
       muted: false, active: false, connection_generation: '1',
     },
-    'asl-other': { type: 'allstarlink', node: '55553', state: 'connected', permanent: true, muted: false, active: true },
+    'asl-other': { type: 'allstarlink', node: allStarNode, state: 'connected', permanent: true, muted: false, active: true },
     [bootId]: { type: 'webrtc', media_binding: bootId, state: 'connected', active: true },
   };
   let calls = phoneAccount && !outboundPhone ? { [phoneCall.call_id]: phoneCall } : {};
@@ -1922,6 +1927,11 @@ async function installPortManagement(page, syntheticReplacement, {
       id: phoneMembers[0], configuration: { provider: { username: '1234' } },
       _links: { self: link(phonePath + phoneMembers[0] + '/') },
     }) }),
+    ...(allStarAccount && {
+      [allStarPath]: () => ({ configuration: { members: [allStarId] }, _links: { item: [link(allStarMember)] } }),
+      [allStarMember]: () => ({ id: allStarId, configuration: { node_number: 55552 },
+        _links: { self: link(allStarMember) } }),
+    }),
     [echoPath]: () => ({ configuration: { members: [accountId, ...(echoSecondary ? [echoSecondaryId] : [])] },
       _links: { item: [link(accountPath), ...(echoSecondary ? [link(echoSecondaryPath)] : [])] } }),
     ...(echoSecondary && { [echoSecondaryPath]: () => ({
@@ -1930,6 +1940,7 @@ async function installPortManagement(page, syntheticReplacement, {
     }) }),
     [portPath + 'protocols/']: () => ({ _links: {
       'rpt:echolink': link(echoPath), ...(phoneAccount && { 'rpt:phone-patch': link(phonePath) }),
+      ...(allStarAccount && { 'rpt:allstarlink': link(allStarPath) }),
     } }),
     [accountPath]: () => {
       credentialReads.push(validator(revision));
@@ -1959,6 +1970,7 @@ async function installPortManagement(page, syntheticReplacement, {
       desired_revision: 'fixture-' + revision, storage: 'ready', historical_activation: 'confirmed' } }),
   };
   const admitted = action => (rig && action.action === 'radio') || (dtmf && action.action === 'execute_dtmf')
+    || (allStarAccount && action.action === 'connect' && action.parameter === allStarNode)
     || [echoParameter(echoNode), echoParameter(echoPermanentNode)].includes(action.parameter)
     || (scopedActions.includes(action.action) && action.link_type === 'echolink')
     || (outboundPhone && phoneAccount && ((action.action === 'phone_dial' && action.parameter === fixtureDial)
@@ -2738,6 +2750,51 @@ test('Disconnect All waits for a valid owner and announces a rejected operation'
   await expect(confirm.getByRole('alert')).toContainText(/Operation state.*rejected/i);
   expect(rejects).toEqual([{ submitted: true, targets: [portId], expected_active_revision: 'fixture-1',
     action: { action: 'disconnect_all', link_type: 'echolink' } }]);
+});
+
+test('Disconnect All disables its confirmation when the last matching connection closes', async ({ page }) => {
+  const { operations, statusReady, updateLink } = await installPortManagement(page, undefined, {
+    connectionStatus: true, phoneAccount: false,
+  });
+  await page.goto('/?view=configuration&task=accounts&port=' + portId);
+  await statusReady;
+  await chooseAccountAction(page, 'EchoLink', 'Disconnect All');
+  const dialog = page.getByRole('dialog', { name: 'Disconnect All', exact: true });
+  const submit = dialog.getByRole('button', { name: 'Disconnect All', exact: true });
+  await expect(submit).toBeEnabled();
+  updateLink(accountId);
+  updateLink('echo-permanent');
+  await expect(submit).toBeDisabled();
+  await expect(dialog.getByRole('alert')).toHaveText('No connected links.');
+  await submit.press('Enter');
+  expect(operations).toHaveLength(0);
+  await page.keyboard.press('Escape');
+  await expect(accountMenu(page.getByRole('main'), 'EchoLink')).toBeFocused();
+});
+
+test('AllStarLink validates node numbers and applies an explicitly chosen monitor mode', async ({ page }) => {
+  const { operations, statusReady } = await installPortManagement(page, undefined, {
+    connectionStatus: true, phoneAccount: false, allStarAccount: true,
+  });
+  await page.goto('/?view=configuration&task=accounts&port=' + portId);
+  await statusReady;
+  await chooseAccountAction(page, 'AllStarLink', 'Connect Link');
+  const dialog = page.getByRole('dialog', { name: 'Connect Link', exact: true });
+  const number = dialog.getByRole('textbox', { name: 'Node number', exact: true });
+  const submit = dialog.getByRole('button', { name: 'Connect Link', exact: true });
+  await number.fill(echoParameter(echoNode));
+  await submit.press('Enter');
+  await expect(dialog.getByRole('alert')).toHaveText('Enter a valid node number for this account.');
+  await expect(number).toHaveAttribute('aria-invalid', 'true');
+  expect(operations).toHaveLength(0);
+
+  await number.fill(allStarNode);
+  await dialog.getByRole('combobox', { name: 'Operating mode', exact: true }).selectOption('monitor');
+  await submit.press('Enter');
+  await expect(dialog.getByText(/Completed/i)).toBeVisible();
+  expect(operations.map(({ body }) => body.action)).toEqual([
+    { action: 'connect', parameter: allStarNode, mode: 'monitor' },
+  ]);
 });
 
 test('PhonePatch connects and disconnects one call through its account row', async ({ page }) => {

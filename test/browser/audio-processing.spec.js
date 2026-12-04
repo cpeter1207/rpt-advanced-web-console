@@ -203,6 +203,40 @@ for (const profile of profiles) {
 }
 
 
+test('moving a processing stage to the end keeps focus on its remaining move control', async ({ page }) => {
+  const profile = profiles.find(([key]) => key === 'rx-audio');
+  const { edits, processing } = await installProcessing(page, profile, baseOrder);
+  await page.goto('/?view=configuration&port=' + port);
+  await openConfigurationTask(page, 'Radio & Audio', 'RX audio');
+  const chain = page.getByRole('table', { name: 'Audio processing chain' });
+  const limiter = chain.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'Multiband limiter', exact: true }) });
+  const down = limiter.getByRole('button', { name: /^Move down/ });
+  const up = limiter.getByRole('button', { name: /^Move up/ });
+  await down.press('Enter');
+  await expect(down).toBeDisabled();
+  await expect(up).toBeFocused();
+  await expect(chain.getByRole('rowheader', { name: /^(AGC|Multiband limiter)$/ })).toHaveText(['AGC', 'Multiband limiter']);
+  expect(edits).toHaveLength(0);
+  await page.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect(page.getByText(/Active revision.*audio-2/)).toBeVisible();
+  expect(processing().stage_order).toEqual(['expander', 'equalizer', 'compressor', 'deesser', 'agc', 'multiband_limiter']);
+});
+
+test('enabling a previously disabled CTCSS filter uses the advertised mode default', async ({ page }) => {
+  const profile = profiles.find(([key]) => key === 'rx-audio');
+  const { edits } = await installProcessing(page, profile, baseOrder, { processing: { ctcss_filter: { mode: 'disabled' } } });
+  await page.goto('/?view=configuration&port=' + port);
+  await openConfigurationTask(page, 'Radio & Audio', 'RX audio');
+  const filter = page.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'CTCSS filter', exact: true }) });
+  const mode = filter.getByRole('combobox', { name: /Operating mode/ });
+  await expect(mode.locator('option:checked')).toHaveText('Disabled');
+  await filter.getByRole('button', { name: 'Enable CTCSS filter', exact: true }).press('Enter');
+  await expect(mode.locator('option:checked')).toHaveText('Highpass');
+  await page.getByRole('button', { name: 'Discard draft', exact: true }).press('Enter');
+  await expect(mode.locator('option:checked')).toHaveText('Disabled');
+  expect(edits).toHaveLength(0);
+});
+
 test('TX bandpass follows movable processing stages before any processing override is saved', async ({ page }) => {
   const profile = profiles.find(([key]) => key === 'tx-audio');
   const { edits, processing } = await installProcessing(page, profile);

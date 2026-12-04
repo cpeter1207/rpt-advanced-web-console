@@ -76,43 +76,49 @@ test("Home Connect starts and stops WebRTC while the site route stays selected",
   await expect(page).toHaveURL(homeUrl)
 })
 
-test("Home cancels a pending radio connection before creating a WebRTC session", async ({ page }) => {
-  await installRadio(page)
-  const requested = Promise.withResolvers()
-  const reply = Promise.withResolvers()
-  const answered = Promise.withResolvers()
-  let opened = 0
-  page.on("request", request => {
-    if (request.method() === "POST" && new URL(request.url()).pathname === collection) opened++
-  })
-  await page.route("**/api/v1/status/ports/" + port + "/", async route => {
-    requested.resolve()
-    await reply.promise
+for (const control of ["port card", "expanded radio pane"]) {
+  test(`Home cancels a pending radio connection from the ${control}`, async ({ page }) => {
+    await installRadio(page)
+    const requested = Promise.withResolvers()
+    const reply = Promise.withResolvers()
+    const answered = Promise.withResolvers()
+    let opened = 0
+    page.on("request", request => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === collection) opened++
+    })
+    await page.route("**/api/v1/status/ports/" + port + "/", async route => {
+      requested.resolve()
+      await reply.promise
+      try {
+        await route.fallback()
+      } finally {
+        answered.resolve()
+      }
+    })
     try {
-      await route.fallback()
+      await page.goto("/")
+      test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
+      const card = page.getByRole("group", { name: "2 m repeater", exact: true })
+      await openHomePortActions(page)
+      await card.getByRole("menuitem", { name: homeActionName("2 m repeater", "Connect to") }).press("Enter")
+      await requested.promise
+      if (control === "expanded radio pane") await radioButton(page, "Expand radio").press("Enter")
+      const disconnect = control === "port card"
+        ? card.getByRole("button", { name: homeActionName("2 m repeater", "Disconnect from") })
+        : radioButton(page, "Disconnect")
+      await expect(disconnect).toBeEnabled()
+      await disconnect.press("Enter")
+      await expect(disconnect).toHaveCount(0)
+      if (control === "expanded radio pane") await expect(homeHeading(page)).toBeFocused()
+      reply.resolve()
+      await answered.promise
+      expect(opened).toBe(0)
+      await expect(radioButton(page, "Push to Talk")).toBeDisabled()
     } finally {
-      answered.resolve()
+      reply.resolve()
     }
   })
-  try {
-    await page.goto("/")
-    test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
-    const card = page.getByRole("group", { name: "2 m repeater", exact: true })
-    await openHomePortActions(page)
-    await card.getByRole("menuitem", { name: homeActionName("2 m repeater", "Connect to") }).press("Enter")
-    await requested.promise
-    const disconnect = card.getByRole("button", { name: homeActionName("2 m repeater", "Disconnect from") })
-    await expect(disconnect).toBeEnabled()
-    await disconnect.press("Enter")
-    await expect(disconnect).toHaveCount(0)
-    reply.resolve()
-    await answered.promise
-    expect(opened).toBe(0)
-    await expect(radioButton(page, "Push to Talk")).toBeDisabled()
-  } finally {
-    reply.resolve()
-  }
-})
+}
 
 test("radio uses timed PTT without a status socket where browser WebRTC is available", async ({ page }) => {
   const sockets = []

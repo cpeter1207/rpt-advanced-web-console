@@ -157,6 +157,20 @@ test('clearing a scan priority override restores the site value after saving the
   ] }]);
 });
 
+test('restoring an edited scan list to its original values saves without a write', async ({ page }) => {
+  const calls = await scanLists(page);
+  const dialog = await listAction(page, 'regional', 'Edit');
+  const priority = dialog.getByRole('spinbutton', { name: 'Priority', exact: true });
+  await expect(priority).toHaveValue('2');
+  await priority.fill('1');
+  await priority.fill('2');
+  await save(dialog).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(row(page, 'regional').getByRole('cell').nth(2)).toHaveText('2');
+  await expect(actions(page, 'regional')).toBeFocused();
+  expect(calls).toHaveLength(0);
+});
+
 test('removing a local named scan list preserves its sibling and saves only the selected list', async ({ page }) => {
   const calls = await scanLists(page);
   const dialog = await listAction(page, 'regional', 'Remove');

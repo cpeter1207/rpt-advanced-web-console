@@ -7,7 +7,7 @@ const { radio, scanList, memory, memoryOffset, memoryCtcss } = $defs;
 const link = href => ({ href });
 const object = properties => ({ type: 'object', properties });
 
-async function rigFixture(page, fixedModel = false) {
+async function rigFixture(page, fixedModel = false, { readOnlyMemories = false } = {}) {
   const api = '/api/v1/';
   const site = api + 'configuration/site/';
   const openapi = api + 'openapi.json';
@@ -39,6 +39,7 @@ async function rigFixture(page, fixedModel = false) {
     frequency, mode: 'FM', offset: { enabled: false, direction: 'plus', frequency: 0 },
     tx_ctcss: { enabled: false, frequency: 100 }, rx_ctcss: { enabled: false, frequency: 100 },
   }));
+  if (readOnlyMemories) entries[1].offset = { enabled: true, direction: 'minus', frequency: 5 };
   const sections = {
     ...(fixedModel && { control: [radio.properties.control, { enabled: true, backend: 'hamlib',
       hamlib: { model: 'RIG_MODEL_SA818U', device: '/dev/ttyUSB0' },
@@ -58,10 +59,10 @@ async function rigFixture(page, fixedModel = false) {
     const effectivePath = target.replace('/configuration/', '/effective/');
     const meta = { configuration_revision: 'rig-initial' };
     links['rpt:' + key] = link(target);
-    paths[target] = { get: {}, patch: {
+    paths[target] = { get: {}, ...(!(readOnlyMemories && key === 'memories') && { patch: {
       parameters: [{ in: 'header', name: 'If-Match', required: true }],
       requestBody: { content: { 'application/json-patch+json': { schema: { type: 'array' } } } },
-    } };
+    } }) };
     resources[target] = { configuration: config, meta,
       _links: { self: link(target), profile: link(profile), 'rpt:effective': link(effectivePath) } };
     resources[profile] = { profile: key, _links: { describedby: link(schemaPath) } };
@@ -225,4 +226,51 @@ test('a fixed FM rig keeps programmable frequency and tones and hides unsupporte
   await expect(panel.getByText('This rig does not support scanning.', { exact: true })).toBeVisible();
   await expect(panel.getByRole('button', { name: 'Add scan list', exact: true })).toHaveCount(0);
   await expect(disclosure(panel, 'Scan Speed')).toHaveCount(0);
+});
+
+test('read-only memories display signed offsets and offer viewing without write controls', async ({ page }) => {
+  const calls = await rigFixture(page, false, { readOnlyMemories: true });
+  await page.goto('/?view=configuration&task=memories');
+  const table = page.getByRole('table', { name: 'Memories', exact: true });
+  const second = table.getByRole('row').filter({ has: page.getByRole('rowheader', { name: '2', exact: true }) });
+  await expect(second.getByRole('cell', { name: '-5', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Add memory', exact: true })).toHaveCount(0);
+  const view = second.getByRole('button', { name: 'View', exact: true });
+  await view.press('Enter');
+  const dialog = page.getByRole('dialog', { name: /^View memory .*2/ });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText('446', { exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Close', exact: true }).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(view).toBeFocused();
+  expect(calls).toHaveLength(0);
+});
+
+test('a rejected memory save keeps its edited frequency until the operator retries', async ({ page }) => {
+  const calls = await rigFixture(page);
+  let rejected = 0;
+  await page.route('**/configuration/site/memories/', route => {
+    if (route.request().method() !== 'PATCH' || rejected > 0) return route.fallback();
+    rejected++;
+    return route.fulfill({ status: 422, json: { error: 'invalid_configuration' } });
+  });
+  await page.goto('/?view=configuration&task=memories');
+  const add = page.getByRole('button', { name: 'Add memory', exact: true });
+  await add.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Add memory', exact: true });
+  const frequency = dialog.getByRole('spinbutton', { name: 'Memory frequency (MHz)', exact: true });
+  const save = dialog.getByRole('button', { name: 'Save', exact: true });
+  await frequency.fill('444.5');
+  await save.press('Enter');
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await expect(frequency).toHaveValue('444.5');
+  expect(rejected).toBe(1);
+  expect(calls).toHaveLength(0);
+  await save.press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('table', { name: 'Memories', exact: true })
+    .getByRole('cell', { name: '444.5', exact: true })).toBeVisible();
+  expect(calls).toHaveLength(1);
+  expect(calls[0].patch[0]).toMatchObject({ path: '/configuration/entries/2', value: { frequency: 444.5 } });
 });

@@ -278,6 +278,62 @@ test('Rig Control keeps connection options in Basic and timing in Advanced', asy
   expect(reads).toBe(1);
 });
 
+test('a local-only Xcat rig rejects a network address and accepts a serial path when discovery is empty', async ({ page }) => {
+  const savedDevice = '/dev/ttyUSB3';
+  const chosenPath = '/dev/serial/by-id/RadioControl';
+  const calls = await profileFixture(page, {
+    name: 'control', section: 'control', onPort: true, properties: $defs.radio.properties.control.properties,
+    configuration: { enabled: true, backend: 'hamlib', hamlib: {
+      model: 'RIG_MODEL_XCAT', device: savedDevice, options: { xcat_band: '2m' },
+    } },
+    rigChoices: { backends: { hamlib: {
+      models: ['RIG_MODEL_XCAT'], serial_models: ['RIG_MODEL_XCAT'], devices: [],
+      serial_settings: { RIG_MODEL_XCAT: { baud_rates: [19200], framing: false, xcat: true,
+        defaults: { serial_speed: '19200' } } },
+    } } },
+  });
+  await page.goto('/?view=configuration&port=' + port);
+  const panel = await openConfigurationTask(page, 'Radio & Audio', 'Rig Control');
+  await expect(panel.getByText('No rig control devices reported.', { exact: true })).toBeVisible();
+  const model = panel.getByRole('combobox', { name: 'Model', exact: true });
+  await expect(model.locator('option:checked')).toHaveText('Motorola Syntor X (Xcat)');
+  const device = panel.getByRole('combobox', { name: 'Device', exact: true });
+  const address = panel.getByRole('textbox', { name: 'Device address or path', exact: true });
+  await device.selectOption({ label: 'Custom device' });
+  await expect(address).toHaveValue(savedDevice);
+  await address.fill('rig.local:4532');
+  const save = panel.getByRole('button', { name: 'Save', exact: true });
+  await save.press('Enter');
+  await expect(model).toHaveAccessibleDescription('Select a local serial device for this model.');
+  expect(calls).toHaveLength(0);
+
+  await address.fill(chosenPath);
+  await expect(model.locator('option:checked')).toHaveText('Motorola Syntor X (Xcat)');
+  await save.press('Enter');
+  await expect.poll(() => calls).toEqual([{ etag: '"profile-draft"', body: [
+    { op: 'replace', path: '/configuration/hamlib/device', value: chosenPath },
+  ] }]);
+});
+
+test('Rig Control without an advertised inventory leaves an inactive model untouched', async ({ page }) => {
+  const calls = await profileFixture(page, {
+    name: 'control', section: 'control', onPort: true, properties: $defs.radio.properties.control.properties,
+    configuration: { enabled: false }, rigChoices: { backends: { hamlib: {} } },
+  });
+  await page.goto('/?view=configuration&port=' + port);
+  const panel = await openConfigurationTask(page, 'Radio & Audio', 'Rig Control');
+  await expect(panel.getByText('No rig control devices reported.', { exact: true })).toBeVisible();
+  await expect(panel.getByText('No rig models reported.', { exact: true })).toBeVisible();
+  await expect(panel.getByRole('combobox', { name: 'Model', exact: true })).toBeDisabled();
+  const device = panel.getByRole('combobox', { name: 'Device', exact: true });
+  await device.selectOption({ label: 'Custom device' });
+  const address = panel.getByRole('textbox', { name: 'Device address or path', exact: true });
+  await expect(address).toBeEmpty();
+  await device.selectOption('');
+  await expect(address).toHaveCount(0);
+  expect(calls).toHaveLength(0);
+});
+
 test('Xcat replaces incompatible overrides and offers its radio defaults', async ({ page }) => {
   const serial = '/dev/ttyUSB0';
   const calls = await profileFixture(page, {
@@ -404,6 +460,41 @@ test('moving a network rig to a serial device requires a compatible model before
     { op: 'replace', path: '/configuration/hamlib/device', value: serial },
     { op: 'replace', path: '/configuration/hamlib/model', value: 'RIG_MODEL_IC7300' },
   ] }]);
+});
+
+test('moving a serial rig to rigctld drops serial overrides from the saved settings', async ({ page }) => {
+  const serial = '/dev/ttyUSB2';
+  const server = 'radio.local:4532';
+  const calls = await profileFixture(page, {
+    name: 'control', section: 'control', onPort: true, properties: $defs.radio.properties.control.properties,
+    configuration: { enabled: true, backend: 'hamlib', hamlib: {
+      model: 'RIG_MODEL_IC7300', device: serial, options: { serial_speed: '19200', serial_parity: 'Even' },
+    } },
+    rigChoices: { backends: { hamlib: {
+      models: ['RIG_MODEL_IC7300', 'RIG_MODEL_NETRIGCTL'], serial_models: ['RIG_MODEL_IC7300'], devices: [serial],
+      serial_settings: { RIG_MODEL_IC7300: { baud_rates: [9600, 19200], framing: true,
+        defaults: { serial_speed: '9600' } } },
+    } } },
+  });
+  await page.goto('/?view=configuration&port=' + port);
+  const panel = await openConfigurationTask(page, 'Radio & Audio', 'Rig Control');
+  const baud = panel.getByRole('combobox', { name: 'Baud rate', exact: true });
+  await expect(baud).toHaveValue('19200');
+  await panel.getByRole('combobox', { name: 'Device', exact: true }).selectOption({ label: 'Custom device' });
+  await panel.getByRole('textbox', { name: 'Device address or path', exact: true }).fill(server);
+  await panel.getByRole('combobox', { name: 'Model', exact: true }).selectOption({ label: 'Hamlib NET rigctl' });
+  await expect(baud).toHaveCount(0);
+  expect(calls).toHaveLength(0);
+
+  await panel.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls).toHaveLength(1);
+  expect(calls[0].body).toHaveLength(4);
+  expect(calls[0].body).toEqual(expect.arrayContaining([
+    { op: 'replace', path: '/configuration/hamlib/device', value: server },
+    { op: 'replace', path: '/configuration/hamlib/model', value: 'RIG_MODEL_NETRIGCTL' },
+    { op: 'remove', path: '/configuration/hamlib/options/serial_speed' },
+    { op: 'remove', path: '/configuration/hamlib/options/serial_parity' },
+  ]));
 });
 
 test('Rig Control sorts compatible models by display name and saves both in one draft', async ({ page }) => {

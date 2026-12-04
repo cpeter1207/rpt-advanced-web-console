@@ -244,6 +244,47 @@ test('a macro keeps its existing message when that collection cannot be read', a
   expect(writes).toEqual([['PATCH', member]]);
 });
 
+test('switching a macro message type cancels the previous collection load', async ({ page }) => {
+  const { calls } = await macroFixture(page, [{ action: 'pause', timing: { duration_ms: 150 } }], {
+    messages: {
+      identifiers: { id: '5ecc01c6-3a77-4500-8e2d-adf985327893', key: 'main-id', name: 'Evening station ID' },
+      tails: { id: 'dec26e87-4a96-406c-9e2f-6d8bb5cc0f1c', key: 'club-tail', name: 'Club sign-off' },
+    },
+  });
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route('**' + site + 'telemetry/identifiers/', async route => {
+    started.resolve(route.request());
+    await release.promise;
+    await route.abort();
+  });
+  const actions = page.getByRole('group', { name: 'Actions', exact: true });
+  await actions.getByRole('button', { name: 'Add Action', exact: true }).press('Enter');
+  const row = actions.getByRole('listitem').last();
+  await row.getByRole('combobox', { name: 'Action', exact: true }).selectOption('set_telemetry_enabled');
+  const type = row.getByRole('combobox', { name: 'Message type', exact: true });
+  const message = row.getByRole('combobox', { name: 'Message', exact: true });
+  try {
+    await type.selectOption({ label: 'Station ID' });
+    const previous = await started.promise;
+    const canceled = page.waitForEvent('requestfailed', request => request === previous);
+    await type.selectOption({ label: 'Tail message' });
+    await canceled;
+    await message.selectOption({ label: 'Club sign-off' });
+  } finally {
+    release.resolve();
+  }
+  await expect(actions.getByRole('alert')).toHaveCount(0);
+  await expect(message.getByRole('option', { name: 'Evening station ID', exact: true })).toHaveCount(0);
+  expect(calls).toHaveLength(0);
+  await page.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls).toEqual([{ etag: '"macro-draft"', patch: [
+    { op: 'add', path: '/configuration/actions/1', value: {
+      action: 'set_telemetry_enabled', kind: 'tail', name: 'club-tail', enabled: false,
+    } },
+  ] }]);
+});
+
 test('a versioned macro edits typed operands and reorders actions from the keyboard', async ({ page }) => {
   const { calls, writes } = await macroFixture(page, [
     { action: 'pause', timing: { duration_ms: 150 } },

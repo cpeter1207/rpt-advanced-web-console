@@ -232,6 +232,45 @@ test('a localized Message Part shows its warning patterns and saves only the edi
   ] }]);
 });
 
+test('Message Parts add a translation without overwriting the station language', async ({ page }) => {
+  const collection = site + 'telemetry/messages/';
+  const key = 'evening-id';
+  const calls = await editableResource(page, {
+    name: 'message', rel: 'rpt:messages', collection,
+    target: collection + '54b0680b-9c41-4375-9652-3d46c5d7ae52/', key,
+    schema: $defs.message, definitions: messageDefinitions, language: 'en-US',
+    configuration: { locales: { 'en-US': { text: 'Evening repeater identification.' } } },
+  });
+  await page.goto('/?view=configuration');
+  const parts = await openConfigurationTask(page, 'Station', 'Message Parts');
+  await chooseAccountAction(page, key, 'Edit', parts.getByRole('table', { name: 'Message Parts', exact: true }));
+  const dialog = page.getByRole('dialog', { name: key, exact: true });
+  await messageSection(dialog, 'Translations').press('Enter');
+  const locale = dialog.getByRole('textbox', { name: 'Locale', exact: true });
+  const add = dialog.getByRole('button', { name: 'Add Locale', exact: true });
+  await locale.fill('en-US');
+  await expect(add).toBeDisabled();
+  await locale.fill('a'.repeat(64));
+  await expect(add).toBeDisabled();
+  await locale.fill('de-DE');
+  await add.press('Enter');
+  const language = dialog.getByRole('combobox', { name: 'Message language', exact: true });
+  const text = dialog.getByRole('textbox', { name: 'Message text', exact: true });
+  await expect(language).toHaveValue('de-DE');
+  await expect(text).toHaveAttribute('lang', 'de-DE');
+  await text.fill('Abendliche Relaiskennung.');
+  await language.selectOption('en-US');
+  await expect(text).toHaveValue('Evening repeater identification.');
+  await language.selectOption('de-DE');
+  await expect(text).toHaveValue('Abendliche Relaiskennung.');
+  expect(calls).toHaveLength(0);
+
+  await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls).toEqual([{ etag: '"named-draft"', body: [
+    { op: 'add', path: '/configuration/locales/de-DE', value: { text: 'Abendliche Relaiskennung.' } },
+  ] }]);
+});
+
 test('a named Morse message rejects 24000 Hz and saves the highest valid frequency', async ({ page }) => {
   const collection = site + 'telemetry/messages/';
   const target = collection + '71243aed-cc06-435b-9c90-18a53528de52/';

@@ -806,8 +806,8 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
               onChange={event => update(displayNamePath, event.target.value)} />
           </label>
         </div>}
-        {protocolAccount ? <ProtocolAccountSections key={`${resource.etag}:${draftVersion}`}
-          profile={profile} directory={directory} extra={extraAccountSection} t={t}
+        {protocolAccount ? <ProtocolAccountSections
+          profile={profile} directory={directory} extra={extraAccountSection} fieldsVersion={fieldsVersion} t={t}
           render={(configurationFields, configurationParent) => <ProfileFields {...profileFields}
             configurationFields={configurationFields} configurationParent={configurationParent} />}
           password={inlinePassword && <AccountPassword key={secretVersion} field={inlinePassword}

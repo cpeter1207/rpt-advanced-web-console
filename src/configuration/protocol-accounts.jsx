@@ -139,12 +139,12 @@ function DirectoryFile({ value, limit, update, readOnly, t }) {
 }
 
 /** Native disclosures retain a single draft and validate all fields on Save. */
-export function ProtocolAccountSections({ profile, render, directory, password, extra, t }) {
+export function ProtocolAccountSections({ profile, render, directory, password, extra, fieldsVersion, t }) {
   return <div className="config-account-sections">
     {sections[profile].map(([key, fields, parent]) => key === 'proxy' ? <Fragment key={key}>{extra}</Fragment> :
       <details key={key} open={key === 'account'}>
         <summary>{t('config-account-section-' + key)}</summary>
-        <div>
+        <div key={fieldsVersion}>
           {key === 'directory' && directory && <DirectoryFile {...directory} t={t} />}
           {render(fields, parent)}
           {key === 'account' && password}

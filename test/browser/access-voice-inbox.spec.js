@@ -535,6 +535,46 @@ test('The unread badge survives a server error and clears when mailbox access is
   expect(requests.opened).toEqual([]);
 });
 
+test('hiding the console cancels a pending unread count and viewing it again refreshes the badge', async ({ page }) => {
+  const { requests, messages } = await installVoiceFixture(page, { withBadge: true });
+  const collection = mount + '/voice-messaging/sessions/';
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const finished = Promise.withResolvers();
+  const setVisibility = state => page.evaluate(value => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, state);
+  await page.goto('/');
+  const menu = page.getByRole('navigation', { name: 'Menu' });
+  const unread = menu.getByRole('button', { name: /Messages.*2.*unread messages/u });
+  await expect(unread).toBeVisible();
+  await page.route('**' + collection, async route => {
+    started.resolve();
+    await release.promise;
+    try {
+      await route.fulfill({ json: { unread_count: 99 } });
+    } finally {
+      finished.resolve();
+    }
+  }, { times: 1 });
+  try {
+    await setVisibility('visible');
+    await started.promise;
+    await setVisibility('hidden');
+    release.resolve();
+    await finished.promise;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+    await expect(unread).toBeVisible();
+    messages.forEach(message => { message.unread = false; });
+    await setVisibility('visible');
+    await expect(menu.getByRole('button', { name: 'Messages', exact: true })).toBeVisible();
+    expect(requests.opened).toEqual([]);
+  } finally {
+    release.resolve();
+  }
+});
+
 test('Messages marks a message read only after completed playback and closes the private session', async ({ page }) => {
   const { requests, messages } = await installVoiceFixture(page);
   const panel = await openMailbox(page);

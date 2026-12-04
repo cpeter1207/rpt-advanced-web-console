@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { activeObjectSchema } from '../src/configuration/authoring.js';
+import { taskOptions } from '../src/configuration/navigation.js';
+import { readEffectiveRigControl, readRigOptions } from '../src/rig-control/capabilities.js';
 
 const root = JSON.parse(readFileSync(new URL('../contracts/repeater-management.schema.json', import.meta.url), 'utf8'));
 
@@ -31,4 +33,60 @@ test('the canonical memory offset preserves resolution and tightens only the ena
   const unsupported = { ...schema, allOf: [{ if: { properties: { enabled: { not: { const: false } } } },
     then: { properties: { frequency: false } } }] };
   assert.equal(activeObjectSchema(root, unsupported, { enabled: true }, {}), unsupported);
+});
+
+test('schema conditions without a supported projection remain the controller’s responsibility', () => {
+  const schema = { properties: { mode: { type: 'string' }, memory: { type: 'integer' } }, allOf: [
+    { if: { required: ['mode'] }, then: { properties: { memory: false } } },
+    { if: { properties: { mode: { const: 'FM' } }, additionalProperties: false },
+      then: { properties: { memory: false } } },
+    { if: { properties: { mode: { const: 'FM' } }, required: ['mode'] },
+      then: { properties: { memory: { minimum: 1 } } } },
+    { if: { properties: { mode: { const: 'AM' } } },
+      then: { properties: { memory: { maximum: 9 } } } },
+  ] };
+  assert.equal(activeObjectSchema(schema, schema, {}, {}), schema);
+  assert.deepEqual(activeObjectSchema(schema, schema, { mode: 'FM' }, {}).properties.memory,
+    { type: 'integer', minimum: 1 });
+  assert.deepEqual(activeObjectSchema(schema, schema, { mode: 'AM' }, {}).properties.memory,
+    { type: 'integer', maximum: 9 });
+});
+
+test('rig settings use the authored controller when the effective relation is unavailable', async () => {
+  const owner = { url: '/owner/' };
+  const control = { body: { configuration: { backend: 'hamlib', hamlib: { model: 229 } } } };
+  const signal = new AbortController().signal;
+  const api = {
+    async follow(resource, relation, options) {
+      assert.equal(options.signal, signal);
+      if (relation === 'rpt:control') {
+        assert.equal(resource, owner);
+        return control;
+      }
+      assert.equal(relation, 'rpt:effective');
+      assert.equal(resource, control);
+    },
+  };
+  assert.deepEqual(await readEffectiveRigControl(api, owner, signal), control.body.configuration);
+});
+
+test('missing rig options fall back to the current profile, while an aborted read remains canceled', async () => {
+  const unavailable = { async follow() { throw new Error('no rig provider available'); } };
+  const controller = new AbortController();
+  assert.equal(await readRigOptions(unavailable, {}, controller.signal), undefined);
+  const canceled = new Error('rig settings closed');
+  controller.abort(canceled);
+  await assert.rejects(readRigOptions(unavailable, {}, controller.signal), error => error === canceled);
+});
+
+test('site equipment choices use the site owner and exclude port-only equipment', () => {
+  const site = { body: { _links: {
+    'rpt:devices': { href: '/site/devices/' }, 'rpt:inputs': { href: '/site/inputs/' },
+    'rpt:interface': { href: '/site/interface/' },
+  } } };
+  const api = { links: (resource, relation) => resource?.body._links[relation] ? [resource.body._links[relation].href] : [] };
+  const choices = taskOptions(api, {}, site, 'site', 'equipment', ['devices', 'interface', 'inputs'],
+    message => message, ({ key }) => key);
+  assert.deepEqual(choices.map(({ key, owner, scope }) => [key, owner, scope]),
+    [['devices', site, 'site'], ['inputs', site, 'site']]);
 });

@@ -3,10 +3,36 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   actionVariants, activeObjectSchema, credentialFields, credentialPatch, draftPatch, fieldDefault,
-  fieldsAt, rebaseDraft, scalarVariants, schemaNode, setField,
+  fieldsAt, rebaseDraft, scalarVariants, schemaNode, setField, validCredentialValue,
 } from '../src/configuration/authoring.js';
 
 const contract = JSON.parse(readFileSync(new URL('../contracts/repeater-management.schema.json', import.meta.url), 'utf8'));
+
+test('wire editors refuse ambiguous number variants and keep selectively constrained actions', () => {
+  const numeric = { anyOf: [{ type: 'number' }, { type: 'integer' }] };
+  assert.equal(scalarVariants(numeric, numeric).size, 0);
+
+  const commands = {
+    properties: { action: { enum: ['connect', 'disconnect'] } },
+    not: { anyOf: [{ required: ['parameter'] }, {
+      properties: { action: { const: 'connect' }, link_type: { const: 'phone-patch' } },
+      required: ['action', 'link_type'],
+    }] },
+  };
+  assert.deepEqual([...actionVariants(commands, commands).keys()], ['connect', 'disconnect']);
+});
+
+test('the credential editor ignores unsupported write-only shapes and rejects empty or missing replacement values', () => {
+  const schema = { properties: {
+    password: { type: 'string', writeOnly: true },
+    controller_token: { type: 'string', writeOnly: true },
+  } };
+  const fields = credentialFields(schema);
+  assert.deepEqual(fields.map(({ key }) => key), ['password']);
+  assert.equal(validCredentialValue(fields[0], undefined), false);
+  assert.equal(validCredentialValue(fields[0], ''), false);
+  assert.equal(validCredentialValue({ valueType: 'pin', pattern: '[' }, '1234'), false);
+});
 
 test('drafts add inherited arrays wholesale and edit local arrays at zero-based indices', () => {
   assert.deepEqual(draftPatch({ configuration: {} }, { configuration: { scans: [1, 3] } }), [

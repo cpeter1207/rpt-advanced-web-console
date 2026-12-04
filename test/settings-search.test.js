@@ -32,3 +32,23 @@ test('search resolves profile references and indexes only labelled writable sett
   assert.deepEqual(results.map(({ title }) => title), ['PTT', 'Timing', 'TX Settle (ms)']);
   assert.deepEqual(results.at(-1).trail, ['PTT', 'Timing']);
 });
+
+test('search skips the root HAL envelope and terminates recursive array-item schemas', () => {
+  const schema = { properties: {
+    meta: { type: 'object', properties: { revision: { type: 'string' } } },
+    actions: { type: 'array', items: { $ref: '#/$defs/action' } },
+  }, allOf: [{ properties: { timeout: { type: 'integer' } } }], $defs: {
+    action: { properties: {
+      mode: { type: 'string' },
+      nested: { type: 'array', items: { $ref: '#/$defs/action' } },
+    } },
+  } };
+  const results = schemaSettings(schema, 'test', ({ key }) => key);
+  assert.deepEqual(results, [
+    { title: 'actions', trail: [], aliases: ['actions'] },
+    { title: 'mode', trail: ['actions'], aliases: ['mode'] },
+    { title: 'nested', trail: ['actions'], aliases: ['nested'] },
+    { title: 'timeout', trail: [], aliases: ['timeout'] },
+  ]);
+  assert.deepEqual(searchSettings(results, '  !  '), []);
+});

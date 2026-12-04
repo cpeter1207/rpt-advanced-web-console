@@ -252,6 +252,37 @@ test('moving a memory down does not reclaim focus after the operator moves away'
   ] }]);
 });
 
+test('a rejected memory reorder keeps the saved order until an explicit retry', async ({ page }) => {
+  const calls = await rigFixture(page);
+  let rejected = 0;
+  await page.route('**/configuration/site/memories/', route => {
+    if (route.request().method() !== 'PATCH' || rejected) return route.fallback();
+    rejected++;
+    return route.fulfill({ status: 422, json: { error: 'invalid_configuration' } });
+  });
+  await page.goto('/?view=configuration&task=memories');
+  const memories = disclosure(page.getByRole('main'), 'Memories');
+  const table = memories.getByRole('table', { name: 'Memories', exact: true });
+  const frequencies = table.locator('tbody tr td:first-of-type');
+  const action = table.getByRole('row').nth(1).getByRole('button', { name: /^Actions for/ });
+  const reorder = async () => {
+    await action.press('Enter');
+    await table.getByRole('menuitem', { name: 'Move down', exact: true }).press('Enter');
+  };
+  await reorder();
+  const rejection = 'The controller could not accept this request.';
+  const alerts = memories.getByRole('alert').filter({ hasText: rejection });
+  await expect(alerts).toHaveCount(1);
+  await expect(alerts.getByText(rejection, { exact: false })).toBeFocused();
+  await expect(frequencies).toHaveText(['146.52', '446']);
+  expect(calls).toHaveLength(0);
+
+  await reorder();
+  await expect(alerts).toHaveCount(0);
+  await expect(frequencies).toHaveText(['446', '146.52']);
+  expect(rejected).toBe(1);
+  expect(calls).toHaveLength(1);
+});
 
 test('saving Rig Control refreshes the next settings screen without live status', async ({ page }) => {
   const calls = await rigFixture(page, true);
@@ -399,7 +430,17 @@ test('a rejected memory save keeps its edited frequency until the operator retri
   const dialog = page.getByRole('dialog', { name: 'Add memory', exact: true });
   const frequency = dialog.getByRole('spinbutton', { name: 'Memory frequency (MHz)', exact: true });
   const save = dialog.getByRole('button', { name: 'Save', exact: true });
+  await frequency.fill('');
+  await save.press('Enter');
+  const feedback = dialog.getByRole('alert');
+  await expect(feedback).toContainText('Correct the marked settings and try again.');
+  await feedback.getByRole('button', { name: 'Memory frequency (MHz)', exact: true }).press('Enter');
+  await expect(frequency).toBeFocused();
+  expect(rejected).toBe(0);
+  expect(calls).toHaveLength(0);
+
   await frequency.fill('444.5');
+  await expect(feedback).toHaveCount(0);
   await save.press('Enter');
   await expect(dialog.getByRole('alert')).toBeVisible();
   await expect(frequency).toHaveValue('444.5');

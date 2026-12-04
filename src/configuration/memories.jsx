@@ -124,7 +124,6 @@ export function MemoryTable({ value, schema, path, required, context, renderFiel
     }
   };
   return <>
-    {failure && !editor && collectionCommit.feedback(failure)}
     {!readOnly && <button ref={add} type="button" aria-haspopup="dialog"
       disabled={blocked || value.length >= maximum} onClick={() => open(value.length)}>{t('config-memory-add')}</button>}
     <table ref={table} className="status-table config-collection-table">

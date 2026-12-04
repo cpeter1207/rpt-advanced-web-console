@@ -705,6 +705,13 @@ async function installVoiceCapture(page, denyFirst = false, input = {}) {
 test('Messages requests microphone access only on Record and sends completed private audio', async ({ page }) => {
   const { requests } = await installVoiceFixture(page);
   await installVoiceCapture(page, true);
+  const attempts = [];
+  await page.route('**/voice-messaging/sessions/*/deposits/', route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    attempts.push(route.request().postDataJSON());
+    if (attempts.length === 1) return route.fulfill({ status: 422, json: { code: 'invalid_value' } });
+    return route.fallback();
+  });
 
   const panel = await openMailbox(page);
   await panel.getByRole('button', { name: 'Leave a message', exact: true }).press('Enter');
@@ -723,9 +730,14 @@ test('Messages requests microphone access only on Record and sends completed pri
   await expect(send).toBeEnabled();
   expect(requests.deposits).toEqual([]);
   await send.press('Enter');
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await expect(send).toBeEnabled();
+  expect(requests.deposits).toEqual([]);
+  await send.press('Enter');
   await expect(panel.getByRole('status')).toHaveText('Message sent');
   expect(requests.deposits).toHaveLength(1);
   const [deposit] = requests.deposits;
+  expect(attempts).toEqual([deposit, deposit]);
   expect(Object.keys(deposit).sort()).toEqual(['number', 'pcm_s16le_8000']);
   expect(deposit.number).toBe('0052');
   const samples = Buffer.from(deposit.pcm_s16le_8000, 'base64');
@@ -805,18 +817,24 @@ for (const [scope, sampleRate] of [['site', 48000], ['port', 8000]]) {
       await expect(dialog.locator('audio[aria-label="Audio preview"]')).toBeVisible();
     } else await expect(soundFile).toHaveCount(0);
     expect(await page.evaluate(() => window.voiceFixtureCapture.requests)).toEqual([]);
-    const record = async () => {
+    const record = async (switchToFile = false) => {
       const startChunks = await page.evaluate(() => window.voiceFixtureCapture.signalChunks);
       await dialog.getByRole('button', { name: 'Record', exact: true }).press('Enter');
       await expect(choice.locator('option')).toHaveText(['New announcement', 'Net notice']);
       await expect(save).toBeDisabled();
       await expect.poll(() => page.evaluate(() => window.voiceFixtureCapture.signalChunks)).toBeGreaterThan(startChunks + 3);
-      await dialog.getByRole('button', { name: 'Stop recording', exact: true }).press('Enter');
+      if (switchToFile) {
+        await soundFile.press('Enter');
+        await expect(dialog.locator('audio[aria-label="Audio preview"]')).toBeVisible();
+        expect(await page.evaluate(() => window.voiceFixtureCapture.track.readyState)).toBe('ended');
+        await dialog.getByRole('button', { name: 'Record', exact: true }).press('Enter');
+        await expect(dialog.getByRole('button', { name: 'Record again', exact: true })).toBeVisible();
+      } else await dialog.getByRole('button', { name: 'Stop recording', exact: true }).press('Enter');
       await expect(save).toBeEnabled();
       expect(await page.evaluate(() => window.voiceFixtureCapture.track.readyState)).toBe('ended');
     };
 
-    await record();
+    await record(upload);
     if (upload) {
       const requests = await page.evaluate(() => window.voiceFixtureCapture.requests.length);
       await soundFile.press('Enter');

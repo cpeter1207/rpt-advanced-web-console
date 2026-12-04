@@ -1382,6 +1382,13 @@ test("Radio applies an unlisted speaker from the operating system picker and ret
 
   await choose.press("Enter")
   await expect(choose).toBeDisabled()
+  await expect(output).toBeDisabled()
+  // aria-disabled does not suppress change events from native selects.
+  await output.evaluate(control => {
+    control.value = "automatic"
+    control.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  expect(await page.evaluate(() => localStorage.getItem("rpt-console-speaker"))).toBe("picked-output")
   await page.evaluate(() => window.speakerPicker.cancel())
   await expect(page.getByRole("alert")).toHaveText(
     "The speaker could not be selected. Choose another speaker or use the system default.",

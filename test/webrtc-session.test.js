@@ -1012,6 +1012,29 @@ test("an ICE restart fetches fresh browser credentials before making an offer", 
   }
 })
 
+test("closing after ICE discovery completes still prevents opening a peer", async () => {
+  const discovery = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  const { owner, peer, writes } = fixture(() => {
+    started.resolve()
+    return discovery.promise
+  })
+  const connection = owner.connect("receive_only")
+  try {
+    await started.promise
+    // Let discovery settle before closing, while connect is still resuming.
+    const closing = discovery.promise.then(() => {}).then(() => owner.close())
+    discovery.resolve([])
+    await Promise.all([connection, closing])
+    assert.equal(owner.view().closed, true)
+    assert.equal(peer.localDescription, undefined)
+    assert.deepEqual(writes, [])
+  } finally {
+    discovery.resolve([])
+    owner.close()
+  }
+})
+
 test("disconnect while fetching ICE credentials fences the late result", async (t) => {
   for (const restarting of [false, true]) {
     await t.test(restarting ? "restart" : "first connection", async () => {

@@ -59,7 +59,6 @@ function textPattern(schema, t) {
   return {
     onInput: event => validate(event.currentTarget),
     ref: input => {
-      if (!input) return;
       validate(input);
       return () => input.setCustomValidity('');
     },
@@ -740,7 +739,7 @@ function CommandChoice({ options, value, update, path, name, context, required }
       if (constraint.const !== undefined) body[key] = constraint.const;
       else if (descriptor['x-action-schema'] && ['command', 'protected', 'binding_enabled', 'binding_name'].includes(key) && value?.[key] !== undefined) {
         body[key] = value[key];
-      } else if (profile === 'operation' && constraint.default !== undefined) body[key] = structuredClone(constraint.default);
+      }
     }
     return body;
   };

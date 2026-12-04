@@ -97,6 +97,9 @@ test('the AllStarLink directory file is staged and downloads with its original b
   await expect(dialog.getByRole('alert')).toContainText('512');
   await choose.setInputFiles({ name: 'bad-encoding.conf', mimeType: 'text/plain', buffer: Buffer.from([255]) });
   await expect(dialog.getByRole('alert')).toContainText('UTF-8');
+  await choose.setInputFiles({ name: 'binary.conf', mimeType: 'text/plain', buffer: Buffer.from([91, 0, 93]) });
+  await expect(dialog.getByRole('alert')).toContainText('UTF-8');
+  await expect(download).toBeDisabled();
   const contents = '[extnodes]\r\n; Montréal\r\n0741=radio@nodes.example.org:4569/0741,192.0.2.8\r\n';
   await choose.setInputFiles({ name: 'extnodes.conf', mimeType: 'text/plain', buffer: Buffer.from(contents) });
   await expect(download).toBeEnabled();
@@ -109,6 +112,38 @@ test('the AllStarLink directory file is staged and downloads with its original b
   await open.click();
   expect(writes).toHaveLength(0);
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => writes.length).toBe(1);
+  expect(writes[0]).toEqual({ method: 'PATCH', patch: [
+    { op: 'add', path: '/configuration/directory_file_contents', value: contents },
+  ] });
+});
+
+test('a slow AllStarLink directory upload can never replace the file chosen afterward', async ({ page }) => {
+  await page.addInitScript(() => {
+    const read = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = function () {
+      if (this.name !== 'slow.conf') return read.call(this);
+      const { promise, resolve } = Promise.withResolvers();
+      window.releaseSlowDirectoryFixture = () => {
+        resolve(read.call(this));
+        return promise;
+      };
+      return promise;
+    };
+  });
+  const { editor, writes } = await allStarLinkFixture(page, {
+    configuration: { callsign: 'N0CALL', node_number: 123457 },
+  });
+  await editor.locator('summary').filter({ hasText: /^Directory$/ }).press('Enter');
+  const choose = editor.getByLabel('Upload directory file', { exact: true });
+  await choose.setInputFiles({ name: 'slow.conf', mimeType: 'text/plain', buffer: Buffer.from('stale file') });
+  await page.waitForFunction(() => typeof window.releaseSlowDirectoryFixture === 'function');
+  const contents = '[extnodes]\n; current file\n';
+  await choose.setInputFiles({ name: 'current.conf', mimeType: 'text/plain', buffer: Buffer.from(contents) });
+  await expect(editor.getByText(/Selected.*current.conf/)).toBeVisible();
+  await page.evaluate(async () => { await window.releaseSlowDirectoryFixture(); });
+  await expect(editor.getByText(/Selected.*current.conf/)).toBeVisible();
+  await editor.getByRole('button', { name: 'Save', exact: true }).press('Enter');
   await expect.poll(() => writes.length).toBe(1);
   expect(writes[0]).toEqual({ method: 'PATCH', patch: [
     { op: 'add', path: '/configuration/directory_file_contents', value: contents },

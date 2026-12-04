@@ -439,6 +439,32 @@ test("a configured port keeps its scope while its status descriptor recovers", a
   }
 });
 
+test("port status retries after prolonged service unavailability and stops after a permanent rejection", async ({ page }) => {
+  const status = "/api/v1/status/ports/" + port + "/";
+  const collection = "/api/v1/configuration/ports/";
+  let attempts = 0;
+  let rosterReads = 0;
+  await page.route("**" + collection, route => {
+    rosterReads++;
+    return route.fallback();
+  });
+  await page.route("**" + status, route => route.fulfill({
+    status: ++attempts <= 3 ? 503 : 403,
+    json: { error: attempts <= 3 ? "unavailable" : "forbidden" },
+  }));
+
+  await page.clock.install();
+  const forbidden = page.waitForResponse(response => new URL(response.url()).pathname === status && response.status() === 403);
+  await page.goto("/?view=diagnostics&port=" + port);
+  await forbidden;
+  await expect(page).toHaveURL(new RegExp("view=diagnostics&port=" + port + "$"));
+  await expect(page.getByRole("region", { name: "Radio connection", exact: true })
+    .getByRole("button", { name: "Connect", exact: true })).toHaveCount(0);
+  await expect.poll(() => rosterReads).toBe(1);
+  await page.clock.fastForward(5_000);
+  expect(attempts).toBe(4);
+});
+
 test("right-to-left reflow keeps a long skip control fully visible with enlarged, spaced text", async ({ page }) => {
   const siteName = "محطة " + "ر".repeat(65);
   await page.route("**/api/v1/configuration/site/", (route) => route.fulfill({

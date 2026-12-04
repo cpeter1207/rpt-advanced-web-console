@@ -125,6 +125,22 @@ test('Device Settings lists discovered and disconnected devices and opens device
   expect(writes[0].configuration).toEqual({ type: 'parallel', device: '/dev/parport0', base_address: 632 });
 });
 
+test('Device Settings reports an empty discovery result without offering configuration actions', async ({ page }) => {
+  const devices = site + 'devices/';
+  await installFixture(page, { resources: {
+    [api + '/']: { _links: { 'rpt:site': link(site), describedby: link(health) } },
+    [site]: { configuration: { name: 'River County Radio' }, _links: { 'rpt:devices': link(devices) } },
+    [devices]: { discovered: [], configuration: { members: [] }, _links: { self: link(devices), item: [] } },
+    [health]: { servers: [{ url: api }], paths: { '/configuration/site/devices/': { get: {} } } },
+  } });
+  await page.goto('/?view=configuration&task=devices');
+  const panel = page.getByRole('main').locator('.workspace-page');
+  await expect(panel.getByRole('heading', { name: 'Device Settings', exact: true, level: 2 })).toBeVisible();
+  await expect(panel.getByText('No devices found.', { exact: true })).toBeVisible();
+  await expect(panel.getByRole('button', { name: /Configure/ })).toHaveCount(0);
+  await expect(panel.getByRole('dialog')).toHaveCount(0);
+});
+
 test('General Settings groups transmit timing and edits activity indication with one save action', async ({ page }) => {
   const signaling = selected + 'tx-signaling/';
   const telemetry = selected + 'telemetry/settings/';

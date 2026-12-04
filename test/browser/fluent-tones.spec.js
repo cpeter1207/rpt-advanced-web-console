@@ -353,6 +353,7 @@ test('removing saved message audio ignores a replacement read that finishes afte
     const continueRead = Promise.withResolvers();
     globalThis.continueFixtureSoundRead = continueRead.resolve;
     File.prototype.arrayBuffer = async function () {
+      if (this.name === 'unreadable.wav') throw new DOMException('Fixture file is unreadable', 'NotReadableError');
       const bytes = await read.call(this);
       if (this.name !== 'pending.wav') return bytes;
       globalThis.fixtureSoundReadPending = true;
@@ -376,7 +377,14 @@ test('removing saved message audio ignores a replacement read that finishes afte
   await messageSection(panel, 'Sound file').press('Enter');
   const audio = panel.getByLabel('Audio preview', { exact: true });
   await expect(audio).toHaveAttribute('src', /^blob:/);
-  await panel.getByLabel('Upload sound file', { exact: true }).setInputFiles({
+  const saved = await audio.getAttribute('src');
+  const upload = panel.getByLabel('Upload sound file', { exact: true });
+  await upload.setInputFiles({ name: 'unreadable.wav', mimeType: 'audio/wav', buffer: wav });
+  await expect(panel.getByRole('alert')).toHaveText('Choose a readable sound file.');
+  await expect(audio).toHaveAttribute('src', saved);
+  expect(calls).toHaveLength(0);
+
+  await upload.setInputFiles({
     name: 'pending.wav', mimeType: 'audio/wav', buffer: wav,
   });
   await expect.poll(() => page.evaluate(() => globalThis.fixtureSoundReadPending)).toBe(true);

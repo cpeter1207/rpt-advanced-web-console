@@ -292,7 +292,7 @@ test('an advanced schedule survives an unrelated event edit verbatim', async ({ 
   ] }]);
 });
 
-test('the calendar builder preserves recurring intervals and one-date warnings when edited', async ({ page }) => {
+test('the calendar builder preserves recurring intervals and saves the time zone of a one-date warning', async ({ page }) => {
   const calls = await scheduledEvent(page, {
     start: { at: 'every 2 months on the 11th at 09:05 in UTC', macro: 'open', warnings: [
       { at: 'on 2027-01-04 at 08:15', macro: 'notice' },
@@ -315,6 +315,7 @@ test('the calendar builder preserves recurring intervals and one-date warnings w
   const date = once.getByLabel('Date', { exact: true });
   await expect(date).toHaveValue('2027-01-04');
   await date.fill('2027-01-05');
+  await once.getByRole('combobox', { name: 'Time zone', exact: true }).selectOption('UTC');
   await expect(frequency(weekly)).toHaveValue('weekly');
   await expect(weekly.getByRole('checkbox', { name: 'Tuesday', exact: true })).toBeChecked();
   await expect(weekly.getByRole('checkbox', { name: 'Thursday', exact: true })).toBeChecked();
@@ -330,7 +331,7 @@ test('the calendar builder preserves recurring intervals and one-date warnings w
   await expect.poll(() => calls[0]?.body).toEqual([
     { op: 'replace', path: '/end/at', value: 'every 3 days at 22:05' },
     { op: 'replace', path: '/start/at', value: 'every 2 months on the 31st at 09:05 in UTC' },
-    { op: 'replace', path: '/start/warnings/0/at', value: 'on 2027-01-05 at 08:15' },
+    { op: 'replace', path: '/start/warnings/0/at', value: 'on 2027-01-05 at 08:15 in UTC' },
     { op: 'replace', path: '/start/warnings/1/at', value: 'every 3 weeks on tuesday, thursday at 08:00 in UTC' },
   ]);
 });

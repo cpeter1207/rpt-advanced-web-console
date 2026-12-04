@@ -1,11 +1,12 @@
 import { expect, test } from './runner.js';
 import { enterPortSettings, installFixture, openNavigationPage, port } from './fixture.js';
 
-async function checkSettingsSearch(page, singlePort) {
+async function installSearchFixture(page, singlePort) {
   const prefix = '/api/v1';
   const owner = prefix + '/configuration/ports/' + port + '/';
   const tx = owner + 'radio/tx/audio/';
   const protocols = owner + 'protocols/';
+  const accounts = protocols + 'echolink/';
   const rx = owner + 'radio/rx/audio/';
   const openapi = prefix + '/openapi.json';
   const output = prefix + '/schemas/tx-audio-settings/';
@@ -13,8 +14,8 @@ async function checkSettingsSearch(page, singlePort) {
   const profile = prefix + '/profiles/tx-audio/';
   const effective = prefix + '/effective/ports/' + port + '/radio/tx/audio/';
   const link = href => ({ href });
-  const schema = key => ({ type: 'object', properties: {
-    configuration: { type: 'object', properties: { [key]: { type: 'number', minimum: -20, maximum: 20 } } },
+  const schema = (key, field = { type: 'number', minimum: -20, maximum: 20 }) => ({ type: 'object', properties: {
+    configuration: { type: 'object', properties: { [key]: field } },
   } });
   const write = reference => ({ requestBody: { content: {
     'application/hal+json': { schema: { $ref: reference } },
@@ -31,10 +32,14 @@ async function checkSettingsSearch(page, singlePort) {
       self: link(owner), 'rpt:status': link(prefix + '/status/ports/' + port + '/'),
       'rpt:tx-audio': link(tx), 'rpt:rx-audio': link(rx), 'rpt:protocols': link(protocols),
     } },
-    [protocols]: { _links: {} },
+    [protocols]: { _links: { self: link(protocols), 'rpt:echolink': link(accounts) } },
+    [accounts]: { configuration: { members: [] }, _links: { self: link(accounts), item: [] } },
     [openapi]: { servers: [{ url: prefix }], paths: {
       [tx.slice(prefix.length)]: { get: {}, put: write(output) },
       [rx.slice(prefix.length)]: { get: {}, put: write(input) },
+      [accounts.slice(prefix.length)]: { get: {}, post: {
+        requestBody: { content: { 'application/hal+json': { schema: schema('callsign', { type: 'string' }) } } },
+      } },
     } },
     [tx]: { _links: { self: link(tx), profile: link(profile), 'rpt:effective': link(effective) },
       configuration: { output_gain_db: 0 } },
@@ -43,6 +48,11 @@ async function checkSettingsSearch(page, singlePort) {
     [output]: schema('output_gain_db'),
     [input]: schema('input_gain_db'),
   } });
+  return { protocols, input, output };
+}
+
+async function checkSettingsSearch(page, singlePort) {
+  const { protocols, input, output } = await installSearchFixture(page, singlePort);
   let schemaReads = 0;
   page.on('request', request => {
     if ([output, input].includes(new URL(request.url()).pathname)) schemaReads += 1;
@@ -101,6 +111,33 @@ test('port settings search updates as you type and identifies each page',
 
 test('single-port Site Settings searches and opens the real radio and link editors',
   ({ page }) => checkSettingsSearch(page, true));
+
+test('settings search keeps working when account discovery and one radio schema are unavailable', async ({ page }) => {
+  const { protocols, input } = await installSearchFixture(page, false);
+  const search = page.getByRole('searchbox', { name: 'Search settings', exact: true });
+  const results = page.getByRole('region', { name: 'Search results', exact: true });
+  const echoCallsign = results.getByRole('button', { name: /Callsign.*Accounts.*EchoLink/ });
+  const openSearch = async query => {
+    await page.goto('/');
+    await enterPortSettings(page);
+    await search.fill(query);
+  };
+
+  await openSearch('callsign');
+  await expect(echoCallsign).toBeVisible();
+
+  for (const url of [protocols, input]) {
+    await page.route('**' + url, route => route.fulfill({ status: 503, json: { error: 'unavailable' } }));
+  }
+  await openSearch('gain');
+  await expect(results.getByRole('alert')).toHaveText('Some settings could not be checked.');
+  await expect(results.getByRole('button', { name: /output gain/i })).toBeVisible();
+  await expect(results.getByRole('button', { name: /input gain/i })).toHaveCount(0);
+  await search.fill('callsign');
+  await expect(echoCallsign).toHaveCount(0);
+  await search.fill('accounts');
+  await expect(results.getByRole('button', { name: /^Accounts/ })).toBeVisible();
+});
 
 test('Application Settings remain searchable when the controller advertises no settings resources', async ({ page }) => {
   await installFixture(page, { resources: { '/api/v1/': { _links: {} } } });

@@ -3,10 +3,18 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   actionVariants, activeObjectSchema, credentialFields, credentialPatch, draftPatch, fieldDefault,
-  fieldsAt, rebaseDraft, scalarVariants, schemaNode, setField, validCredentialValue,
+  fieldsAt, objectProperties, rebaseDraft, scalarVariants, schemaNode, setField, validCredentialValue,
 } from '../src/configuration/authoring.js';
 
 const contract = JSON.parse(readFileSync(new URL('../contracts/repeater-management.schema.json', import.meta.url), 'utf8'));
+
+test('patterned mailbox definitions allow numeric keys and preserve their leading zeros', () => {
+  const schema = contract.$defs.siteSet.properties.mailboxes;
+  const fields = objectProperties(schema, ['02742', 'bad-key', '2742']);
+  assert.deepEqual([...fields.keys()], ['02742', '2742']);
+  assert.deepEqual(schemaNode(contract, fields.get('02742')), contract.$defs.mailbox);
+  assert.deepEqual(schemaNode(contract, fields.get('2742')), contract.$defs.mailbox);
+});
 
 test('wire editors refuse ambiguous number variants and keep selectively constrained actions', () => {
   const numeric = { anyOf: [{ type: 'number' }, { type: 'integer' }] };

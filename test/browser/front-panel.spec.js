@@ -56,6 +56,10 @@ test("Home puts each idle port name and its Actions popup on one line", async ({
   await actions.press("Enter");
   for (const item of popupItems) await expect(item).toBeVisible();
   await expect(popupItems[0]).toBeFocused();
+  for (const horizontal of ["ArrowLeft", "ArrowRight"]) {
+    await page.keyboard.press(horizontal);
+    await expect(popupItems[0]).toBeFocused();
+  }
   await page.keyboard.press("ArrowDown");
   await expect(popupItems[1]).toBeFocused();
   await page.keyboard.press("End");
@@ -79,6 +83,17 @@ test("Home puts each idle port name and its Actions popup on one line", async ({
   await expect(popupItems[0]).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(actions).toHaveAttribute("aria-expanded", "false");
+  await actions.press("ArrowDown");
+  await page.keyboard.press("ArrowUp");
+  await expect(actions).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(actions).toHaveAttribute("aria-expanded", "false");
+  await expect(name).toBeFocused();
+  await actions.click();
+  await expect(actions).toHaveAttribute("aria-expanded", "true");
+  await actions.click();
+  await expect(actions).toHaveAttribute("aria-expanded", "false");
+  await expect(actions).toBeFocused();
   await actions.click();
   await expect(actions).toHaveAttribute("aria-expanded", "true");
   await page.getByRole("heading", { name: "River County Radio", exact: true }).click();
@@ -145,9 +160,24 @@ test("the connected Home port stays expanded and follows the site's live and pau
   await expect(name).toHaveAttribute("aria-expanded", "false");
   await card.getByLabel(/^Actions for .*2 m repeater/).press("Enter");
   await card.getByRole("menuitem", { name: /^Connect to .*2 m repeater/ }).press("Enter");
+  const disconnect = card.getByRole("button", { name: /^Disconnect from .*2 m repeater/ });
   await expect(name).toBeDisabled();
   await expect(name).toHaveAttribute("aria-expanded", "true");
-  await expect(main.getByRole("button", { name: "70 cm repeater", exact: true })).toHaveAttribute("aria-expanded", "false");
+  await expect(disconnect).toBeFocused();
+  const otherCard = main.getByRole("group", { name: "70 cm repeater", exact: true });
+  const otherName = otherCard.getByRole("button", { name: "70 cm repeater", exact: true });
+  await expect(otherName).toHaveAttribute("aria-expanded", "false");
+  const otherActions = otherCard.getByRole("button", { name: /^Actions for .*70 cm repeater/ });
+  const otherConnect = otherCard.getByRole("menuitem", { name: /^Connect to .*70 cm repeater/ });
+  await otherActions.press("ArrowDown");
+  await expect(otherConnect).toBeFocused();
+  await expect(otherConnect).toBeDisabled();
+  await page.keyboard.press("Enter");
+  await expect(otherConnect).toBeFocused();
+  await expect(otherName).toHaveAttribute("aria-expanded", "false");
+  await expect(disconnect).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(otherActions).toBeFocused();
   await expect(panel).toBeVisible();
   await expect.poll(() => Boolean(socket)).toBe(true);
   const level = value => panel.getByRole("cell", { name: new RegExp(value + ".*dBFS") });
@@ -161,7 +191,6 @@ test("the connected Home port stays expanded and follows the site's live and pau
   await expect(level(-37)).toBeVisible();
   await main.getByRole("button", { name: "Resume status updates" }).click();
   await expect(level(-23)).toBeVisible();
-  const disconnect = card.getByRole("button", { name: /^Disconnect from .*2 m repeater/ });
   await disconnect.click();
   await expect(name).toBeEnabled();
   await expect(name).toHaveAttribute("aria-expanded", "true");
@@ -170,6 +199,15 @@ test("the connected Home port stays expanded and follows the site's live and pau
   await expect(name).toBeFocused();
   await expect(name).toHaveAttribute("aria-expanded", "false");
   await expect(panel).toHaveCount(0);
+
+  const actions = card.getByRole("button", { name: /^Actions for .*2 m repeater/ });
+  await actions.press("ArrowDown");
+  await page.keyboard.press("ArrowUp");
+  await expect(actions).toBeFocused();
+  // Assistive technology can invoke a menu item without moving DOM focus.
+  await card.getByRole("menuitem", { name: /^Connect to .*2 m repeater/ }).evaluate(button => button.click());
+  await expect(disconnect).toBeVisible();
+  await expect(disconnect).not.toBeFocused();
 });
 
 test("site Overview shows all named front panels and compact host readings", async ({ page }) => {

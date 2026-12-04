@@ -817,6 +817,77 @@ test("a selected port survives a snapshot 404 while it is still configured", asy
   await expect(page).toHaveURL(portUrl());
 });
 
+test("a missing port status descriptor waits for a valid roster before retiring the port", async ({ page }) => {
+  await installFixture(page);
+  await page.goto("/");
+  await expect(portCard(page)).toBeVisible();
+  const descriptor = "/api/v1/status/ports/" + port + "/";
+  let descriptorReads = 0;
+  let rosterReads = 0;
+  let valid = false;
+  await page.route("**" + descriptor, route => {
+    descriptorReads++;
+    return route.fulfill({ status: 404, json: { error: "not_found" } });
+  });
+  await page.route("**" + portCollection, route => {
+    rosterReads++;
+    return route.fulfill({ json: { configuration: { members: valid ? [] : ["not-a-port-id"] },
+      _links: { item: [] } } });
+  });
+  const now = new Date();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(new Date(now.getTime() + 1_000));
+  await openPortConfiguration(page);
+  const removed = page.getByRole("alert").filter({ hasText: "That port is unavailable. Showing the site." });
+  await expect.poll(() => rosterReads).toBe(1);
+  await expect(page).toHaveURL(portUrl());
+  await expect(removed).toHaveCount(0);
+
+  valid = true;
+  await page.clock.runFor(1_500);
+  await expect(removed).toBeVisible();
+  await expect(page).not.toHaveURL(/port=/);
+  expect(descriptorReads).toBe(2);
+  expect(rosterReads).toBe(2);
+  await openNavigationPage(page, "Home");
+  await expect(portCard(page)).toHaveCount(0);
+});
+
+for (const pending of ["status descriptor", "configuration roster"]) {
+  test(`returning Home cancels a pending port ${pending} read`, async ({ page }) => {
+    await installFixture(page);
+    await page.goto("/");
+    await expect(portCard(page)).toBeVisible();
+    const descriptor = "/api/v1/status/ports/" + port + "/";
+    const requested = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const hold = async route => {
+      requested.resolve(route.request());
+      await release.promise;
+      await route.abort();
+    };
+    if (pending === "status descriptor") await page.route("**" + descriptor, hold);
+    else {
+      await page.route("**" + descriptor, route => route.fulfill({ status: 404, json: { error: "not_found" } }));
+      await page.route("**" + portCollection, hold);
+    }
+
+    try {
+      await openPortConfiguration(page);
+      const request = await requested.promise;
+      const canceled = page.waitForEvent("requestfailed", candidate => candidate === request);
+      await expect(page).toHaveURL(portUrl());
+      await openNavigationPage(page, "Home");
+      await canceled;
+    } finally {
+      release.resolve();
+    }
+    await expect(page).not.toHaveURL(/port=/);
+    await expect(portCard(page)).toBeVisible();
+    await expect(page.getByText("That port is unavailable. Showing the site.")).toHaveCount(0);
+  });
+}
+
 test("an unchanged port roster permits one automatic snapshot retry", async ({ page }) => {
   await installFixture(page, { statusSnapshot: (selection, cut) => {
     if (selection.topics.includes("resources")) cut.status.site.resources = cpuResources(27);
@@ -951,6 +1022,42 @@ test("narrow Home presents current resources as a named table and omits controll
     return readStructure(element);
   });
   expect(spoken.join("\n")).toMatch(/Site resources.*row\s*header, CPU usage.*27.*%/is);
+});
+
+test("Home presents measured network units and marks unavailable interface readings", async ({ page }) => {
+  let available = true;
+  await installFixture(page, {
+    statusSnapshot: (selection, cut) => {
+      if (selection.site) cut.status.site.resources = {
+        cpu: { host: { percent: available ? 0 : 101, quality: "valid" } },
+        memory: { host: { available_bytes: available ? "1024" : "4096", total_bytes: "2048", quality: "valid" } },
+        network: { interfaces: { lan0: {
+          name: "lan0", rx_bps: "1250000000", tx_bps: "2400000",
+          quality: available ? "valid" : "unavailable",
+        } } },
+      };
+      return cut;
+    },
+  });
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.goto("/");
+  const table = page.getByRole("table", { name: "Site resources", exact: true });
+  const reading = (name) => table.getByRole("row").filter({
+    has: page.getByRole("rowheader", { name, exact: true }),
+  }).getByRole("cell");
+  await expect(reading("CPU usage")).toHaveText(/0.*%/);
+  await expect(reading("Memory usage")).toHaveText(/50.*%/);
+  await expect(reading(/lan0.* receive bandwidth/)).toHaveText(/1\.25.*Gbps/);
+  await expect(reading(/lan0.* transmit bandwidth/)).toHaveText(/2\.4.*Mbps/);
+
+  available = false;
+  await page.getByRole("button", { name: "Refresh status" }).press("Space");
+  await expect(table.getByRole("cell")).toHaveText(Array(4).fill("Unavailable"));
+  await expect(reading(/lan0.* receive bandwidth/)).toHaveText("Unavailable");
+  await expect(reading(/lan0.* transmit bandwidth/)).toHaveText("Unavailable");
+  await page.setViewportSize({ width: 1400, height: 800 });
+  await expect(table.getByRole("columnheader", { name: /lan0.* receive bandwidth/ })).toBeVisible();
+  await expect(table.getByRole("cell")).toHaveText(Array(4).fill("Unavailable"));
 });
 
 test("Overview uses a generic name for an unnamed port and hides UUID revisions", async ({ page }) => {

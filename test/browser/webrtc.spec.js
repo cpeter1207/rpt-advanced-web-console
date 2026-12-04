@@ -1510,3 +1510,32 @@ test("Home announces a denied port audio connection and leaves Push to Talk disa
   await expect(card.getByRole("button", { name: "2 m repeater", exact: true })).toHaveAttribute("aria-expanded", "false")
   expect(await page.evaluate(() => window.radioFixture.state().microphoneRequests)).toBe(0)
 })
+
+for (const [status, message] of [
+  [200, "WebRTC is unavailable for this port."],
+  [404, "The audio connection could not be established or maintained."],
+]) {
+  test(`Home lets an operator retry audio after ${status === 200 ? "missing WebRTC capability" : "a missing status resource"}`, async ({ page }) => {
+    await installRadio(page)
+    let available = false
+    await page.route("**/api/v1/status/ports/" + port + "/", route => available
+      ? route.fallback() : route.fulfill({ status, json: { _links: {} } }))
+    await page.goto("/")
+    test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
+    const connect = async () => {
+      const card = await openHomePortActions(page)
+      await card.getByRole("menuitem", { name: homeActionName("2 m repeater", "Connect to") }).press("Enter")
+    }
+    await connect()
+    const warning = page.locator('[aria-live="assertive"]').filter({ hasText: message })
+    await expect(warning).toBeVisible()
+    await expect(radioButton(page, "Push to Talk")).toBeDisabled()
+    expect(await page.evaluate(() => window.radioFixture.state().microphoneRequests)).toBe(0)
+
+    available = true
+    await connect()
+    await expect(radioButton(page, "Push to Talk")).toBeEnabled()
+    await expect(warning).toHaveCount(0)
+    expect(await page.evaluate(() => window.radioFixture.state().microphoneRequests)).toBe(1)
+  })
+}

@@ -764,7 +764,7 @@ function commandProfile(document) {
   return { title: 'command', ...document, $defs: definitions };
 }
 
-async function installDtmfCommands(page, mappings, { concurrentWrite = false, published = false, macro } = {}) {
+async function installDtmfCommands(page, mappings, { concurrentWrite = false, published = false, macro, effectiveUnavailable = false } = {}) {
   const effective = dtmfTarget.replace('/configuration/', '/effective/');
   const profile = api + 'profiles/command/';
   const schema = api + 'schemas/command/';
@@ -816,7 +816,12 @@ async function installDtmfCommands(page, mappings, { concurrentWrite = false, pu
     for (const { op, path, value } of request.postDataJSON()) {
       const [root, collection, ...tokens] = path.slice(1).split('/')
         .map(token => token.replaceAll('~1', '/').replaceAll('~0', '~'));
-      if (root !== 'configuration' || collection !== 'mappings' || !tokens[0]) return route.fulfill({ status: 422 });
+      if (root !== 'configuration' || collection !== 'mappings') return route.fulfill({ status: 422 });
+      if (!tokens.length && op === 'add') {
+        configuration.mappings = value;
+        continue;
+      }
+      if (!tokens[0]) return route.fulfill({ status: 422 });
       const parent = tokens.slice(0, -1).reduce((value, token) => value?.[token], configuration.mappings);
       if (!parent) return route.fulfill({ status: 422 });
       if (op === 'remove') delete parent[tokens.at(-1)];
@@ -826,13 +831,16 @@ async function installDtmfCommands(page, mappings, { concurrentWrite = false, pu
     return route.fulfill({ status: 202, json: { desired_revision: version(),
       _links: { self: link(dtmfTarget), 'rpt:changes': link(changes) } } });
   });
-  await page.route('**' + effective, route => route.fulfill({ headers: { ETag: etag() }, json: {
-    effective: { ...configuration, mappings: {
-      ...configuration.mappings,
-      ...Object.fromEntries(Object.entries(builtins).map(([key, binding]) => [key, { ...binding, ...configuration.mappings[key] }])),
-    } },
-    meta: { configuration_revision: version() },
-  } }));
+  await page.route('**' + effective, route => {
+    if (effectiveUnavailable && revision === 1) return route.fulfill({ status: 503, json: { error: 'unavailable' } });
+    return route.fulfill({ headers: { ETag: etag() }, json: {
+      effective: { ...configuration, mappings: {
+        ...configuration.mappings,
+        ...Object.fromEntries(Object.entries(builtins).map(([key, binding]) => [key, { ...binding, ...configuration.mappings?.[key] }])),
+      } },
+      meta: { configuration_revision: version() },
+    } });
+  });
   await page.route('**' + changes, route => route.fulfill({ json: { status: {
     desired_revision: version(), active_revision: version(), historical_activation: 'confirmed', storage: 'ready',
   } } }));
@@ -1193,6 +1201,25 @@ test('adding a DTMF command validates its trimmed name before submitting changes
   await dialog.getByRole('button', { name: 'Discard', exact: true }).press('Enter');
   await expect(dialog).toHaveCount(0);
   await expect(fixture.row('net')).toContainText('*791');
+});
+
+test('adding the first local DTMF command preserves controller defaults during readback', async ({ page }) => {
+  const fixture = await installDtmfCommands(page, undefined, { published: true, effectiveUnavailable: true });
+  const add = fixture.panel.getByRole('button', { name: 'Add Command', exact: true });
+  await expect(fixture.table.getByRole('rowheader')).toHaveCount(0);
+  await add.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Add Command', exact: true });
+  await dialog.getByRole('textbox', { name: 'Command name', exact: true }).fill('  Net report  ');
+  await dialog.getByRole('combobox', { name: 'Action', exact: true }).selectOption('link_status');
+  await dialog.getByRole('textbox', { name: 'Command', exact: true }).fill('*792');
+  await fixture.save([{
+    op: 'add', path: '/configuration/mappings',
+    value: { 'Net report': { action: 'link_status', command: '*792', protected: false } },
+  }], dialog.getByRole('button', { name: 'Save', exact: true }));
+  await expect(dialog).toHaveCount(0);
+  await expect(add).toBeFocused();
+  await expect(fixture.row('Net report')).toContainText('*792');
+  await expect(fixture.row('status')).toContainText('*70');
 });
 
 test('editing a pulsed output command uses the selected pin domain and preserves its DTMF binding', async ({ page }) => {

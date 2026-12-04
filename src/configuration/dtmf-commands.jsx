@@ -17,7 +17,7 @@ function compareCommands(left, right) {
   return left.length - right.length;
 }
 
-function CommandEditor({ editor, schema, bindingProperties, value, path, context, renderFields, apply, close, returnFocusFallback }) {
+function CommandEditor({ editor, schema, bindingProperties, mappings, path, context, renderFields, apply, close, returnFocusFallback }) {
   const { root, t, collectionCommit } = context;
   const initialName = publicSettingText(editor.binding?.binding_name ?? editor.key ?? '', t('config-controller-reference'));
   const [name, setName] = useState(initialName);
@@ -50,7 +50,7 @@ function CommandEditor({ editor, schema, bindingProperties, value, path, context
         setError(enteredName ? 'config-dtmf-name-invalid' : 'config-dtmf-name-required');
         return;
       }
-      if (adding && Object.hasOwn(value ?? {}, key)) {
+      if (adding && Object.hasOwn(mappings, key)) {
         setError('config-dtmf-name-used');
         return;
       }
@@ -110,7 +110,8 @@ export function DtmfCommands({ schema, value, path, context, renderFields }) {
     }) : [{ path: tokens, value: binding }];
     return context.collectionCommit.save(tokens, changes);
   };
-  const rows = Object.entries(value ?? {}).sort(([, left], [, right]) => compareCommands(left?.command, right?.command));
+  const mappings = value ?? {};
+  const rows = Object.entries(mappings).sort(([, left], [, right]) => compareCommands(left?.command, right?.command));
   return <>
     {!readOnly && <button type="button" ref={add} aria-haspopup="dialog" onClick={() => setEditor({})}>
       {t('config-dtmf-add')}
@@ -151,7 +152,7 @@ export function DtmfCommands({ schema, value, path, context, renderFields }) {
         </tr>;
       })}</tbody>
     </table>
-    {editor && <CommandEditor {...{ editor, schema, bindingProperties, value, path, context, renderFields, apply }}
+    {editor && <CommandEditor {...{ editor, schema, bindingProperties, mappings, path, context, renderFields, apply }}
       close={() => setEditor(null)} returnFocusFallback={add} />}
   </>;
 }

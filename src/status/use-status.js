@@ -163,7 +163,7 @@ export function useStatus({
         if (controller.signal.aborted) return;
         recoveredSelection.current = null;
         update({ phase: 'snapshot', cut, telemetryFault: null }, refreshHeld ? performance.now() : undefined);
-        const target = streamHref === false ? null : streamHref ?? cut._links?.['rpt:status-stream']?.href;
+        const target = streamHref ?? cut._links?.['rpt:status-stream']?.href;
         if (target) subscribe(target, source);
       } catch (error) {
         if (controller.signal.aborted) return;

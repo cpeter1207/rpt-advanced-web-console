@@ -15,6 +15,19 @@ test('renders only public names and HAL targets from the access collection', () 
   ]);
 });
 
+test('shows managed accounts from HAL and ignores invalid embedded roster entries', () => {
+  const url = 'https://radio.example/api/v1/access/users/';
+  const api = { links: ({ body }, relation) => [body._links?.[relation]?.href].filter(Boolean) };
+  const collection = { url, body: { _embedded: { items: { username: 'outside-a-list' } } } };
+  assert.deepEqual(accessMembers(api, collection, 'username'), []);
+  collection.body._embedded.items = [
+    null, { username: 42 }, { username: 'operator', managed: true, _links: { self: { href: url + 'operator/' } } },
+  ];
+  assert.deepEqual(accessMembers(api, collection, 'username'), [
+    { name: 'operator', target: url + 'operator/', managed: true },
+  ]);
+});
+
 test('a profile edit carries public role assignments without rewriting either secret', () => {
   const draft = { roles: ['role-id'], role_groups: [], mailbox: { number: '8421', callsign: 'N0CALL' } };
   assert.deepEqual(accessChanges(draft, { password: '', pin: '••••••••' }), draft);

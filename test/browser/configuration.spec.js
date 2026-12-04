@@ -3038,6 +3038,40 @@ test('Radio omits DTMF when the operation profile does not advertise it', async 
   expect(operations).toHaveLength(0);
 });
 
+test('Radio cancels pending DTMF before submission when leaving the selected port', async ({ page }) => {
+  const { operations } = await installPortManagement(page, undefined, { dtmf: true });
+  const checkingOwner = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let holdOwner = false;
+  await page.route('**' + portStatusPath, async route => {
+    if (holdOwner) {
+      holdOwner = false;
+      checkingOwner.resolve();
+      await release.promise;
+    }
+    await route.fallback();
+  });
+  await page.goto('/?port=' + portId);
+  const digits = page.getByRole('textbox', { name: 'DTMF sequence', exact: true });
+  await digits.fill('*70#');
+  holdOwner = true;
+  try {
+    await digits.press('Enter');
+    await checkingOwner.promise;
+    const canceled = page.waitForEvent('requestfailed', request => new URL(request.url()).pathname === portStatusPath);
+    await page.evaluate(() => {
+      history.pushState({}, '', '/');
+      dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await expect(digits).toHaveCount(0);
+    await canceled;
+    expect(operations).toHaveLength(0);
+  } finally {
+    release.resolve();
+  }
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
 test('Radio suppresses repeated DTMF submissions while an operation is pending', async ({ page }) => {
   const { operations } = await installPortManagement(page, undefined, { dtmf: true });
   const pendingRead = Promise.withResolvers();

@@ -63,16 +63,17 @@ function stageSource(stage) {
   return inventory;
 }
 
-function runCommand(stage, executable, args, env) {
+function runCommand(stage, executable, args, env, allowFailure = false) {
   const { error, status } = spawnSync(executable, args, { cwd: stage, env: { ...process.env, ...env }, stdio: 'inherit' });
   if (error) throw error;
-  assert.equal(status, 0, `${executable} ${args.join(' ')} failed during coverage collection`);
+  if (!allowFailure) assert.equal(status, 0, `${executable} ${args.join(' ')} failed during coverage collection`);
+  return status;
 }
 
-function readReports(directory, runner) {
+function readReports(directory, runner, requireCounters = true) {
   const reports = readdirSync(directory).filter(name => name.endsWith('.json'))
     .map(name => JSON.parse(readFileSync(join(directory, name), 'utf8')));
-  assert(reports.some(report => Object.keys(report).length > 0), `No ${runner} coverage reports`);
+  if (requireCounters) assert(reports.some(report => Object.keys(report).length > 0), `No ${runner} coverage reports`);
   return reports;
 }
 
@@ -92,13 +93,16 @@ function run(unitOnly) {
     const nodeOptions = [process.env.NODE_OPTIONS, `--import=${counterModule.href}`].filter(Boolean).join(' ');
     runCommand(stage, 'npm', ['test'], { NODE_OPTIONS: nodeOptions, RPT_CONSOLE_UNIT_COVERAGE: unitDir });
     const reports = readReports(unitDir, 'unit');
+    let browserFailed = false;
     if (!unitOnly) {
       runCommand(stage, 'npm', ['run', 'build', '--', '--minify=false']);
       runCommand(stage, join(stage, 'node_modules', '.bin', 'esbuild'), [
         'test/browser/reader.js', '--bundle', '--platform=browser', '--format=esm', '--outfile=dist/test/browser/reader.js',
       ]);
-      runCommand(stage, 'npm', ['run', 'test:e2e', '--', '--workers=1', '--reporter=line'], { RPT_CONSOLE_BROWSER_COVERAGE: browserDir });
-      reports.push(...readReports(browserDir, 'browser'));
+      const browserStatus = runCommand(stage, 'npm', ['run', 'test:e2e', '--', '--workers=1', '--reporter=line'],
+        { RPT_CONSOLE_BROWSER_COVERAGE: browserDir }, true);
+      browserFailed = browserStatus !== 0;
+      reports.push(...readReports(browserDir, 'browser', !browserFailed));
     }
     const combined = mergeCoverage(inventory, reports);
     const files = Object.fromEntries(combined.files().sort().map(filename => [
@@ -106,12 +110,15 @@ function run(unitOnly) {
     ]));
     const { lines, branches } = combined.getCoverageSummary().toJSON();
     assert(lines.total > 0 && branches.total > 0, 'Production coverage must contain both lines and branches');
-    const measured = { mode: unitOnly ? 'unit-only' : 'combined', lines, branches, files };
+    const measured = { mode: unitOnly ? 'unit-only' : browserFailed ? 'partial' : 'combined', lines, branches, files };
     writeFileSync(join(out, 'combined.json'), JSON.stringify(combined.toJSON()) + '\n');
     writeFileSync(join(out, 'summary.json'), JSON.stringify(measured, null, 2) + '\n');
     console.log(`${measured.mode} coverage from ${Object.keys(files).length} production source files`);
     console.log(`Lines ${lines.covered}/${lines.total}. Branches ${branches.covered}/${branches.total}.`);
-    if (unitOnly || lines.covered !== lines.total || branches.covered !== branches.total) {
+    if (browserFailed) {
+      console.error('The browser suite failed. The coverage report is partial.');
+      process.exitCode = 1;
+    } else if (unitOnly || lines.covered !== lines.total || branches.covered !== branches.total) {
       console.error('Required coverage is 100% of production lines and branches across both runners.');
       process.exitCode = 1;
     }

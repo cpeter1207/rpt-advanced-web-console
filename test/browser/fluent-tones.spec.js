@@ -308,6 +308,58 @@ test('a named Morse message rejects 24000 Hz and saves the highest valid frequen
   ] }]);
 });
 
+test('a Message Part can use the General speech level while keeping its other speech settings', async ({ page }) => {
+  const collection = site + 'telemetry/messages/';
+  const key = 'net-opening';
+  const calls = await editableResource(page, {
+    name: 'message', rel: 'rpt:messages', collection,
+    target: collection + '71243aed-cc06-435b-9c90-18a53528de52/', key,
+    schema: $defs.message, definitions: messageDefinitions,
+    configuration: { content: 'The net is starting.', speech: { level_db: -6, timing: { speed: 'slow' } } },
+  });
+  await page.goto('/?view=configuration');
+  const parts = await openConfigurationTask(page, 'Station', 'Message Parts');
+  await chooseAccountAction(page, key, 'Edit', parts.getByRole('table', { name: 'Message Parts', exact: true }));
+  const panel = page.getByRole('dialog', { name: key, exact: true });
+  await messageSection(panel, 'Speech').press('Enter');
+  const speech = messageSection(panel, 'Speech').locator('..');
+  await expect(speech.getByRole('spinbutton', { name: 'Level (dB)', exact: true })).toHaveValue('-6');
+  await speech.getByRole('button', { name: /Use .*General Settings.* for .*Level/ }).press('Enter');
+  await expect(speech.getByRole('combobox', { name: 'Speech speed', exact: true }).locator('option:checked')).toHaveText('Slow');
+  expect(calls).toHaveLength(0);
+  await panel.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls).toEqual([{ etag: '"named-draft"', body: [
+    { op: 'remove', path: '/configuration/speech/level_db' },
+  ] }]);
+});
+
+test('Message Parts replaces a saved sound file that cannot be decoded', async ({ page }) => {
+  const collection = site + 'telemetry/messages/';
+  const key = 'net-recording';
+  const calls = await editableResource(page, {
+    name: 'message', rel: 'rpt:messages', collection,
+    target: collection + '71243aed-cc06-435b-9c90-18a53528de52/', key,
+    schema: $defs.message, definitions: messageDefinitions, configuration: { file_contents: 'invalid!' },
+  });
+  const wav = shortWav();
+  await page.goto('/?view=configuration');
+  const parts = await openConfigurationTask(page, 'Station', 'Message Parts');
+  await chooseAccountAction(page, key, 'Edit', parts.getByRole('table', { name: 'Message Parts', exact: true }));
+  const panel = page.getByRole('dialog', { name: key, exact: true });
+  await messageSection(panel, 'Sound file').press('Enter');
+  const error = panel.getByRole('alert').filter({ hasText: 'Choose a readable sound file.' });
+  await expect(error).toBeVisible();
+  await expect(panel.getByLabel('Audio preview', { exact: true })).toHaveCount(0);
+  await panel.getByLabel('Upload sound file', { exact: true })
+    .setInputFiles({ name: 'net.wav', mimeType: 'audio/wav', buffer: wav });
+  await expect(panel.getByLabel('Audio preview', { exact: true })).toHaveAttribute('src', /^blob:/);
+  await expect(error).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls).toEqual([{ etag: '"named-draft"', body: [
+    { op: 'replace', path: '/configuration/file_contents', value: wav.toString('base64') },
+  ] }]);
+});
+
 test('Message Parts previews a selected WAV locally and saves exact bytes in place of the legacy file', async ({ page }) => {
   const collection = site + 'telemetry/messages/';
   const target = collection + '71243aed-cc06-435b-9c90-18a53528de52/';

@@ -327,7 +327,6 @@ function Console() {
   const allPortsHref = scope === "site" && view === "overview"
     ? api.links(current, "rpt:status-all-ports")[0] : undefined;
   let statusView = view;
-  if (port && ["preferences", "accounts", "roles", "user-groups"].includes(view)) statusView = "overview";
   if (port && view === "configuration" && resolvedTask === "accounts") statusView = "link-accounts";
   if (diagnosticsOpen && port && (!connectedPort || connectedPort.id === scope)) statusView = "diagnostics";
   const activity = useStatus({

@@ -327,6 +327,18 @@ test("signed-out Settings activation focuses the current heading without adding 
   expect(await page.evaluate(() => history.length)).toBe(historyLength);
 });
 
+test("signed-out Settings activation can move from Accounts to Application Settings", async ({ page }) => {
+  await page.route("**/api/v1/", route => route.fulfill({ status: 401, json: {} }));
+  await page.goto("/?view=accounts");
+  const station = page.getByRole("banner");
+  await expect(station.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
+  const settings = station.getByRole("button", { name: "Settings", exact: true });
+  await expect(settings).toHaveAttribute("aria-current", "page");
+  await settings.press("Enter");
+  await expect(page).toHaveURL(/\?view=preferences$/);
+  await expect(page.getByRole("main").getByRole("heading", { name: "Application Settings", exact: true })).toBeFocused();
+});
+
 test("authorization expiry removes the visible controller identity", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByText("River County Radio")).toBeVisible();

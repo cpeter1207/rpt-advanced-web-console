@@ -316,6 +316,26 @@ test("an explicit speaker gesture resumes a suspended receive graph", async ({ p
   await expect(activate).toHaveCount(0)
 })
 
+test("playback recovery preserves focus after the operator moves to another control", async ({ page }) => {
+  await installIOSPlayback(page, { failSource: true })
+  const audio = await connectHome(page)
+  const play = radio(page).getByRole("button", { name: "Play audio", exact: true })
+  const talk = radio(page).getByRole("button", { name: "Push to Talk", exact: true })
+  await expect(play).toBeVisible()
+  await audio.evaluate(player => {
+    const originalPlay = player.play.bind(player)
+    const permission = Promise.withResolvers()
+    player.play = () => permission.promise.then(originalPlay)
+    window.allowRadioPlayback = permission.resolve
+  })
+  await play.press("Enter")
+  await talk.focus()
+  await page.evaluate(() => window.allowRadioPlayback())
+  await expect(audio).toHaveJSProperty("paused", false)
+  await expect(play).toHaveCount(0)
+  await expect(talk).toBeFocused()
+})
+
 for (const unavailable of ["failBridgeConnection", "denyBridgePlayback"]) {
   test(`speaker fallback retires its audio graph after ${unavailable}`, async ({ page }) => {
     await installIOSPlayback(page, { [unavailable]: true })

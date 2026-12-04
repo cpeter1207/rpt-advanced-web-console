@@ -2270,12 +2270,24 @@ test('account-wide link actions target the account protocol and update from the 
   await expect(counts).toHaveText(/1\u2069? temporary.*1\u2069? permanent/i);
   await statusReady;
 
+  const ownerResponse = Promise.withResolvers();
+  await page.route('**' + statusPath, async route => {
+    await ownerResponse.promise;
+    await route.fallback();
+  });
   await trigger.press('Enter');
   await menuItem(page, 'Disconnect All').press('Enter');
   const confirm = page.getByRole('dialog', { name: /Disconnect All/i });
-  await expect(confirm).toBeVisible();
-  expect(operations).toHaveLength(0);
-  await confirm.getByRole('button', { name: 'Disconnect All', exact: true }).press('Enter');
+  const submit = confirm.getByRole('button', { name: 'Disconnect All', exact: true });
+  try {
+    await expect(submit).toBeDisabled();
+    await submit.press('Enter');
+    expect(operations).toHaveLength(0);
+  } finally {
+    ownerResponse.resolve();
+  }
+  await expect(submit).toBeEnabled();
+  await submit.press('Enter');
   await expect.poll(() => operations.length).toBe(1);
   await expect(confirm.getByText(/Completed/i)).toBeVisible();
   await page.keyboard.press('Escape');

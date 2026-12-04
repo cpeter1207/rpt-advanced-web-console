@@ -1085,3 +1085,114 @@ test('editing a role preserves system grants the signed-in administrator cannot 
     { op: 'add', path: '/grants', value: [{ permission: 'radio_listen', port }, ...grants] },
   ]]);
 });
+
+const unnamedPortHref = mount + '/configuration/ports/' + port + '/';
+const unnamedPort = hal(unnamedPortHref, { id: port, key: port, configuration: { name: port } });
+
+test('removing a mailbox keeps role assignments and waits for its conditional save', async ({ page }) => {
+  const users = '/access/users/';
+  const roles = '/access/roles/';
+  const groups = '/access/role-groups/';
+  const member = mount + users + 'operator/';
+  const roleId = '20598305-a86b-4e20-840c-0cb22a5c9c1b';
+  const record = { username: 'operator', enabled: true, roles: [roleId], role_groups: [] };
+  let user = hal(member, { ...record, etag: '"user-v1"', mailbox: {
+    number: '0419', callsign: 'N0CALL', pin_configured: true, announcement_ports: [port],
+  } });
+  await installAccessFixture(page, {
+    'rpt:access-users': link(mount + users), 'rpt:access-roles': link(mount + roles),
+    'rpt:access-role-groups': link(mount + groups),
+  }, { [users + '{username}/']: { get: {}, patch } }, {
+    [mount + roles]: list(mount + roles, [hal(mount + roles + roleId + '/', { id: roleId, name: 'Operator' })]),
+    [mount + groups]: list(mount + groups, []),
+    [unnamedPortHref]: unnamedPort,
+  }, { account_administration: true, account_lifecycle: false });
+  await page.route('**' + mount + users, route => route.fulfill({ json: list(mount + users, [user]) }));
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const updates = [];
+  await page.route('**' + member, async route => {
+    expect(route.request().method()).toBe('PATCH');
+    updates.push({ etag: route.request().headers()['if-match'], body: route.request().postDataJSON() });
+    started.resolve();
+    await release.promise;
+    user = hal(member, { ...record, etag: '"user-v2"' });
+    return route.fulfill({ json: user });
+  });
+
+  await page.goto('/');
+  const panel = await openNavigationPage(page, 'Settings', 'Users and API Keys');
+  const opener = panel.getByRole('button', { name: /Edit.*operator/ });
+  const editor = await profileAction(page, panel, 'operator', true);
+  await page.keyboard.press('Escape');
+  await expect(editor).toHaveCount(0);
+  await expect(opener).toBeFocused();
+  await profileAction(page, panel, 'operator', true);
+  await expect(editor.getByRole('group', { name: 'Unread announcements', exact: true })
+    .getByRole('checkbox', { name: 'Unnamed port', exact: true })).toBeChecked();
+  await editor.getByLabel('Mailbox number', { exact: true }).clear();
+  const save = editor.getByRole('button', { name: 'Save', exact: true });
+  try {
+    await save.press('Enter');
+    await started.promise;
+    await expect(save).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(editor).toBeVisible();
+  } finally {
+    release.resolve();
+  }
+  await expect(editor).toHaveCount(0);
+  await expect(panel.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'operator', exact: true }) })
+    .getByRole('cell', { name: 'None', exact: true })).toBeVisible();
+  expect(updates).toEqual([{ etag: '"user-v1"', body: [
+    { op: 'add', path: '/roles', value: [roleId] },
+    { op: 'add', path: '/role_groups', value: [] },
+    { op: 'add', path: '/enabled', value: true },
+    { op: 'add', path: '/mailbox', value: null },
+  ] }]);
+});
+
+test('a failed role roster can be reopened and a new role grants only the selected port permission', async ({ page }) => {
+  const roles = '/access/roles/';
+  const collection = mount + roles;
+  const roleId = '20598305-a86b-4e20-840c-0cb22a5c9c1b';
+  const grants = [{ permission: 'radio_listen', port }];
+  const created = hal(collection + roleId + '/', { id: roleId, name: 'Local listener', grants, etag: '"role-v1"' });
+  let available = false;
+  const writes = [];
+  await installAccessFixture(page, { 'rpt:access-roles': link(collection) }, {
+    [roles]: { get: {}, post: create },
+  }, { [unnamedPortHref]: unnamedPort }, { account_administration: true, system_administration: false });
+  await page.route('**' + collection, route => {
+    if (route.request().method() === 'POST') {
+      writes.push(route.request().postDataJSON());
+      return route.fulfill({ status: 201, json: created });
+    }
+    if (!available) return route.fulfill({ status: 503, json: { error: 'unavailable' } });
+    return route.fulfill({ json: list(collection, writes.length ? [created] : []) });
+  });
+
+  await page.goto('/');
+  const panel = await openNavigationPage(page, 'Settings', 'Roles');
+  const notice = panel.getByRole('alert').getByText('The controller request failed.', { exact: true });
+  await expect(notice).toBeFocused();
+  await expect(panel.getByRole('button', { name: 'Add role', exact: true })).toHaveCount(0);
+  expect(writes).toEqual([]);
+  await openNavigationPage(page, 'Home');
+  available = true;
+  await openNavigationPage(page, 'Settings', 'Roles');
+  await panel.getByRole('button', { name: 'Add role', exact: true }).press('Enter');
+  const editor = page.getByRole('dialog', { name: 'Add role', exact: true });
+  await editor.getByLabel('Name', { exact: true }).fill('Local listener');
+  for (const name of ['Full sudo access', 'Delegate system administration']) {
+    const option = editor.getByRole('checkbox', { name, exact: true });
+    await expect(option).toBeDisabled();
+    await expect(option).not.toBeChecked();
+  }
+  await editor.getByRole('group', { name: 'Unnamed port', exact: true })
+    .getByRole('checkbox', { name: 'Listen', exact: true }).check();
+  await editor.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect(editor).toHaveCount(0);
+  await expect(panel.getByRole('rowheader', { name: 'Local listener', exact: true })).toBeVisible();
+  expect(writes).toEqual([{ name: 'Local listener', grants }]);
+});

@@ -12,9 +12,9 @@ const disconnect = page => homePort(page).getByRole("button", { name: homeAction
 const radio = page => page.getByRole("region", { name: "Radio connection", exact: true })
 const captures = page => page.evaluate(() => window.radioFixture.state().microphoneRequests)
 
-async function installIOSPlayback(page, { failSource = false, requireSpeakerGesture = false } = {}) {
+async function installIOSPlayback(page, { failSource = false, requireSpeakerGesture = false, feedTone = false } = {}) {
   await installRadio(page)
-  await page.addInitScript(({ failSource, requireSpeakerGesture }) => {
+  await page.addInitScript(({ failSource, requireSpeakerGesture, feedTone }) => {
     const receiver = { deviceId: "receiver", groupId: "earpiece", label: "Receiver", kind: "audiooutput" }
     const speaker = { deviceId: "speaker", groupId: "loudspeaker", label: "Speaker", kind: "audiooutput" }
     Object.defineProperty(navigator.mediaDevices, "enumerateDevices", {
@@ -46,7 +46,6 @@ async function installIOSPlayback(page, { failSource = false, requireSpeakerGest
     const connect = AudioNode.prototype.connect
     const contexts = new WeakMap()
     const attempts = []
-    let feedTone = false
     function record(context) {
       if (!contexts.has(context)) contexts.set(context, { context, connections: [] })
       return contexts.get(context)
@@ -96,7 +95,6 @@ async function installIOSPlayback(page, { failSource = false, requireSpeakerGest
       attempts,
       denied: () => denied,
       playingBridge,
-      useTestTone: () => { feedTone = true },
       async stopTone() {
         const owned = attempts.flatMap(bridge => [bridge.generator, bridge.observer])
           .filter(context => context && context.state !== "closed")
@@ -134,7 +132,7 @@ async function installIOSPlayback(page, { failSource = false, requireSpeakerGest
         }
       },
     }
-  }, { failSource, requireSpeakerGesture })
+  }, { failSource, requireSpeakerGesture, feedTone })
 }
 
 async function connectHome(page) {
@@ -166,12 +164,13 @@ async function expectRunningBridge(page, audio) {
   await expect.poll(graph).toEqual({ state: "running", input: "live", output: "live", connected: true })
 }
 
-test("iOS Speaker bridges the remote track and Receiver restores the original", async ({ page }) => {
+test("iOS changes speaker routes without replacing the active audio graph", async ({ page }) => {
   let sessionCreates = 0
   page.on("request", request => {
     if (request.method() === "POST" && new URL(request.url()).pathname === collection) sessionCreates++
   })
-  await installIOSPlayback(page)
+  // Supply known PCM because the headless microphone can yield silent RTP packets.
+  await installIOSPlayback(page, { feedTone: true })
   const audio = await connectHome(page)
   await expect(audio).toHaveJSProperty("sinkId", "speaker")
   await allowPlayback(page, audio)
@@ -185,32 +184,24 @@ test("iOS Speaker bridges the remote track and Receiver restores the original", 
     await openNavigationPage(page, "Settings", "Application Settings")
     const output = page.getByRole("combobox", { name: "Speaker output", exact: true })
     await expect(output.locator("option:checked")).toHaveText("Automatic")
-    await output.selectOption({ label: "Receiver" })
-    await expect(audio).toHaveJSProperty("sinkId", "receiver")
-    await expect.poll(() => audio.evaluate((element, original) => element.srcObject === original, original)).toBe(true)
-    expect(await audio.evaluate((current, originalElement) => current === originalElement, element)).toBe(true)
-    expect(await original.evaluate(stream => stream.getAudioTracks()[0].readyState)).toBe("live")
-    await expect.poll(() => derived.evaluate(track => track.readyState)).toBe("ended")
-
-    // The headless loopback microphone can yield silent RTC packets. Feed known PCM at the native graph input.
-    await page.evaluate(() => window.iosPlayback.useTestTone())
-    await output.selectOption({ label: "Speaker" })
-    await expect(audio).toHaveJSProperty("sinkId", "speaker")
-    await expectRunningBridge(page, audio)
-    await expect.poll(() => audio.evaluate(element => window.iosPlayback.peak(element))).toBeGreaterThan(0.05)
-    const secondDerived = await audio.evaluateHandle(element => element.srcObject.getAudioTracks()[0])
-    try {
-      await openNavigationPage(page, "Home")
-      const stopped = page.waitForResponse(response =>
-        response.request().method() === "DELETE" && new URL(response.url()).pathname === member)
-      await disconnect(page).press("Enter")
-      await stopped
-      await expect.poll(() => secondDerived.evaluate(track => track.readyState)).toBe("ended")
-    } finally {
-      await secondDerived.dispose()
+    for (const [label, sink] of [["Receiver", "receiver"], ["Speaker", "speaker"]]) {
+      await output.selectOption({ label })
+      await expect(audio).toHaveJSProperty("sinkId", sink)
+      expect(await audio.evaluate((current, originalElement) => current === originalElement, element)).toBe(true)
+      expect(await audio.evaluate((player, track) => player.srcObject.getAudioTracks()[0] === track, derived)).toBe(true)
+      expect(await derived.evaluate(track => track.readyState)).toBe("live")
+      expect(await original.evaluate(stream => stream.getAudioTracks()[0].readyState)).toBe("live")
+      await expect.poll(() => audio.evaluate(player => window.iosPlayback.peak(player))).toBeGreaterThan(0.05)
     }
+
+    await openNavigationPage(page, "Home")
+    const stopped = page.waitForResponse(response =>
+      response.request().method() === "DELETE" && new URL(response.url()).pathname === member)
+    await disconnect(page).press("Enter")
+    await stopped
+    await expect.poll(() => derived.evaluate(track => track.readyState)).toBe("ended")
     expect(await page.evaluate(() => window.radioFixture.state().captureOptions)).toEqual([
-      { audio: { autoGainControl: false, echoCancellation: false, noiseSuppression: false, voiceIsolation: false } },
+      { audio: { autoGainControl: false, echoCancellation: true, noiseSuppression: false, voiceIsolation: false } },
     ])
     expect(await captures(page)).toBe(1)
     expect(sessionCreates).toBe(1)
@@ -239,12 +230,14 @@ test("iOS retries a denied automatic Speaker route directly from a trusted playb
   const audio = await connectHome(page)
   await expect.poll(() => page.evaluate(() => window.iosPlayback.denied())).toBeGreaterThan(0)
   await expect(audio).toHaveJSProperty("sinkId", "")
-  expect(await page.evaluate(() => window.iosPlayback.attempts.length)).toBe(0)
+  await expect.poll(() => page.evaluate(() => window.iosPlayback.attempts.length)).toBe(1)
 
   const activate = radio(page).getByRole("button", { name: /^(Use speaker|Play audio)$/ })
   await activate.press("Enter")
   await expect(audio).toHaveJSProperty("sinkId", "speaker")
   await expectRunningBridge(page, audio)
+  expect(await audio.evaluate(player => window.iosPlayback.playingBridge(player) === window.iosPlayback.attempts[0])).toBe(true)
+  expect(await page.evaluate(() => window.iosPlayback.attempts.length)).toBe(1)
 
   await openNavigationPage(page, "Settings", "Application Settings")
   const output = page.getByRole("combobox", { name: "Speaker output", exact: true })

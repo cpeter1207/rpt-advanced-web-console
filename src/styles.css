@@ -362,15 +362,6 @@ summary {
 .config-stage-settings { display: flex; flex: 1 1 16rem; flex-wrap: wrap; gap: .4rem .65rem; min-inline-size: 0; }
 .config-stage-settings > div { min-inline-size: 0; max-inline-size: 100%; }
 .config-stage-settings input[type="number"] { inline-size: 9rem; }
-.config-resource-parts { display: flex; flex-wrap: wrap; gap: .45rem; margin-block-end: .65rem; }
-.config-resource-parts button[aria-pressed="true"] {
-  background: var(--primary-container);
-  color: var(--on-primary-container);
-  border-color: currentColor;
-  text-decoration: underline;
-  text-underline-offset: .18em;
-}
-
 .radio-talk-control {
   touch-action: none;
   user-select: none;

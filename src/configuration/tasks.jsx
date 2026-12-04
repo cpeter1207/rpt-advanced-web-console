@@ -199,36 +199,26 @@ function SettingsEditor({ api, entry, resource, scope, task, title, t, label, on
   </section>;
 }
 
-function SettingsResource({ resource, task, title, t, onReadback, previewActive,
-  direct = false, active = true, part, onParts, ...props }) {
-  const [credentials] = ['mailboxes', 'allstarlink-codecs'].includes(task) ? [] : relations(props.api, resource, 'credentials');
+function SettingsResource({ resource, task, title, t, onReadback, previewActive, active, part, onParts, ...props }) {
+  const [credentials] = task === 'allstarlink-codecs' ? [] : relations(props.api, resource, 'credentials');
   const credentialTitle = t('config-task-credentials');
   const choices = [
     { key: 'settings', title },
     ...(credentials ? [{ key: 'credentials', title: credentialTitle, href: credentials }] : []),
   ];
-  const [localPart, setLocalPart] = useState('settings');
-  const requested = direct ? part : localPart;
-  const selected = choices.some(choice => choice.key === requested) ? requested : 'settings';
+  const selected = choices.some(choice => choice.key === part) ? part : 'settings';
   const visited = useVisited(active ? selected : undefined);
   useEffect(() => {
-    if (direct) onParts?.(props.scope, task, credentials ? [{ key: 'credentials', title: credentialTitle }] : []);
-  }, [direct, onParts, props.scope, task, credentials, credentialTitle]);
+    onParts?.(props.scope, task, credentials ? [{ key: 'credentials', title: credentialTitle }] : []);
+  }, [onParts, props.scope, task, credentials, credentialTitle]);
 
-  return <>
-    {!direct && choices.length > 1 && <div className="config-resource-parts" role="group"
-      aria-label={t('config-task-settings-part', { name: title })}>
-      {choices.map(choice => <button type="button" key={choice.key}
-        aria-pressed={choice.key === selected} onClick={() => setLocalPart(choice.key)}>{choice.title}</button>)}
-    </div>}
-    {choices.filter(choice => visited(choice.key)).map(choice =>
-      <div key={choice.key} hidden={selected !== choice.key}>
-        {choice.key === 'settings'
-          ? <SettingsEditor task={task} resource={resource} title={title} t={t} onReadback={onReadback}
-              previewActive={previewActive && selected === choice.key} {...props} />
-          : <RelatedSettings choice={choice} task={task} t={t} {...props} />}
-      </div>)}
-  </>;
+  return choices.filter(choice => visited(choice.key)).map(choice =>
+    <div key={choice.key} hidden={selected !== choice.key}>
+      {choice.key === 'settings'
+        ? <SettingsEditor task={task} resource={resource} title={title} t={t} onReadback={onReadback}
+            previewActive={previewActive && selected === choice.key} {...props} />
+        : <RelatedSettings choice={choice} task={task} t={t} {...props} />}
+    </div>);
 }
 
 function RelatedSettings({ choice, task, api, t, ...props }) {
@@ -240,7 +230,7 @@ function RelatedSettings({ choice, task, api, t, ...props }) {
 function CollectionMemberSettings({ resource, ...props }) {
   // A roster refresh can discover a newer version without replacing an open draft.
   const [openedResource] = useState(resource);
-  return <SettingsResource resource={openedResource} {...props} />;
+  return <SettingsEditor resource={openedResource} {...props} />;
 }
 
 function InheritedMemberSettings({ collection, resource, ...props }) {
@@ -642,7 +632,7 @@ function TaskEditor({ task, api, t, onMembersReadback, active, part, onParts, ow
     messageLanguage, equipment, rigModel, ...props };
   if (task.key === 'devices') return <DeviceSettings {...common} active={active} />;
   return task.member ? <CollectionSettings {...common} visible={active} member={task.member} onMembersReadback={onMembersReadback} />
-    : <SettingsResource direct active={active} part={part} onParts={onParts} previewActive={active} {...common} />;
+    : <SettingsResource active={active} part={part} onParts={onParts} previewActive={active} {...common} />;
 }
 
 /** Reuse port authoring in the home screen's create and remove dialogs. */

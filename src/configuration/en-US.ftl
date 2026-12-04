@@ -182,7 +182,6 @@ config-task-tail-messages = Tail Messages
 config-task-courtesy-tones = Courtesy Tones
 config-task-phone-patch = Phone patch
 config-task-choose-member = Select a member
-config-task-settings-part = Settings section for { $name }
 config-task-credentials = Credentials
 config-task-echo-proxy = EchoLink proxy
 config-task-unnamed = Unnamed member { $number }

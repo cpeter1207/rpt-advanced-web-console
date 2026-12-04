@@ -687,6 +687,21 @@ test("site Overview recovers a missed retirement through the advertised port col
     .toEqual([otherPort]);
 });
 
+test("refreshing Home retains its scope when the port roster is temporarily unavailable", async ({ page }) => {
+  const { streams, failReads, failedReads } = await aggregateStatus(page);
+  failReads(true);
+  const refresh = page.getByRole("button", { name: "Refresh status", exact: true });
+  await refresh.press("Enter");
+  await expect.poll(failedReads).toBeGreaterThan(0);
+  await expect(page.getByText("Status snapshot refreshed.", { exact: true })).toBeVisible();
+  await expect(cpuReading(page)).toHaveText(/18.*%/);
+  await expect(portCard(page)).toBeVisible();
+  await expect(portCard(page, "70 cm repeater")).toBeVisible();
+  await expect.poll(() => streams.length).toBe(2);
+  await expect(refresh).toBeFocused();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
 test("a missing selected-port snapshot clears held status and leaves the surviving port selectable", async ({ page }) => {
   const { streams, retire } = await aggregateStatus(page);
   const main = page.getByRole("main");

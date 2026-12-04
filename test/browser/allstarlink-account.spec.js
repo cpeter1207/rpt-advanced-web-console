@@ -4,10 +4,15 @@ import { expect, test } from './runner.js';
 import { allStarLinkFixture } from './allstarlink-fixture.js';
 
 test('AllStarLink identity comes first and only a changed password is written', async ({ page }) => {
+  const started = performance.now();
+  const phase = name => console.log('AllStarLink identity fixture: ' + name + ' at ' +
+    Math.round(performance.now() - started) + ' ms');
   const replacement = globalThis.crypto.randomUUID();
+  phase('open existing account');
   const { editor, writes } = await allStarLinkFixture(page, {
     configuration: { callsign: 'N0CALL', node_number: 123457, iax: { local_port: 4569 } }, replacement,
   });
+  phase('check initial editor');
   const password = editor.getByLabel('Password', { exact: true });
   await expect(password).toHaveAttribute('type', 'password');
   await expect(password).not.toHaveValue('');
@@ -17,11 +22,13 @@ test('AllStarLink identity comes first and only a changed password is written', 
   await expect(editor.locator('details[open]')).toHaveCount(1);
   const editable = primary.locator('input:visible:not([type="hidden"])');
   await expect(editable).toHaveCount(3);
+  phase('read field order');
   expect(await editable.evaluateAll(inputs => inputs.map(input => input.labels[0]?.textContent))).toEqual([
     'Node number', 'Callsign', 'Password',
   ]);
   const save = editor.getByRole('button', { name: 'Save', exact: true });
   await expect(save).toBeDisabled();
+  phase('save callsign');
   await editor.getByLabel('Callsign', { exact: true }).fill('N0FIX');
   await save.click();
   await expect.poll(() => writes.length).toBe(1);
@@ -29,6 +36,7 @@ test('AllStarLink identity comes first and only a changed password is written', 
     { op: 'replace', path: '/configuration/callsign', value: 'N0FIX' },
   ] });
   await expect(save).toBeDisabled();
+  phase('save replacement password');
   await password.fill(replacement);
   await save.click();
   await expect.poll(() => writes.length).toBe(2);
@@ -37,6 +45,7 @@ test('AllStarLink identity comes first and only a changed password is written', 
   ] });
   await expect(password).not.toHaveValue(replacement);
 
+  phase('exercise the IAX section by keyboard');
   const registration = editor.locator('summary').filter({ hasText: /^IAX Registration$/ });
   const dialog = registration.locator('..');
   await expect(dialog).not.toHaveAttribute('open', '');
@@ -47,11 +56,13 @@ test('AllStarLink identity comes first and only a changed password is written', 
   await registration.press('Space');
   await expect(dialog).not.toHaveAttribute('open', '');
   await expect(registration).toBeFocused();
+  phase('save IAX local port');
   await save.click();
   await expect.poll(() => writes.length).toBe(3);
   expect(writes[2]).toEqual({ method: 'PATCH', patch: [
     { op: 'replace', path: '/configuration/iax/local_port', value: 4570 },
   ] });
+  phase('account assertions complete');
 });
 
 test('adding AllStarLink accepts a password with the new identity', async ({ page }) => {

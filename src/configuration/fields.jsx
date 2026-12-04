@@ -217,8 +217,7 @@ function Scalar({ schema: declared, keyName, name, path, value, update, context,
     const polarity = value?.at(-1) === 'I' ? 'I' : 'N';
     input = <>
       <input {...common} type="text" inputMode="numeric" pattern="[0-7]{3}" value={code}
-        required={!unentered && (!omitBlank || code !== '')}
-        onChange={event => editText(event.target.value === '' && omitBlank ? '' : event.target.value + polarity)} />
+        required={!unentered} onChange={event => update(event.target.value + polarity)} />
       <div>
         <label htmlFor={id + '-presets'}>{t('config-tone-presets', { name })}</label>{' '}
         <select id={id + '-presets'} value={dcsCodePresets.includes(code) ? code : ''}
@@ -230,7 +229,7 @@ function Scalar({ schema: declared, keyName, name, path, value, update, context,
           {dcsCodePresets.map(preset => <option key={preset} value={preset}>{preset}</option>)}
         </select>
       </div>
-      <select aria-label={t('config-dcs-polarity')} value={polarity} disabled={(omitBlank || unentered) && !code}
+      <select aria-label={t('config-dcs-polarity')} value={polarity} disabled={unentered}
         onChange={event => update(code + event.target.value)}>
         <option value="N">{t('config-normal-polarity')}</option>
         <option value="I">{t('config-inverted-polarity')}</option>
@@ -310,7 +309,7 @@ function ArrayRows({ schema, value, present, required, update, context, path, na
     target?.focus();
   }, [identities]);
   const { t, root } = context;
-  const item = schema.items ?? {};
+  const item = schema.items;
   const textRows = schemaNode(root, item).type === 'string';
   const firstRows = useMemo(() => {
     if (schema.uniqueItems !== true || (!scanMembers && !textRows)) return undefined;
@@ -594,7 +593,7 @@ function ObjectFields({ schema, value, effective, context, path, update, skipAct
         <summary>{t('config-rig-basic-options')}</summary>
         {fields.filter(([key]) => key === 'enabled').map(render)}
         {context.showSetting?.([...path, 'backend']) !== false &&
-          <RigControlSettings {...{ context, path, value, effective, update, optionsAllowed }} />}
+          <RigControlSettings {...{ context, path, value, update, optionsAllowed }} />}
         {fields.filter(([key]) => key === 'access').map(render)}
       </details>
       {advanced.length > 0 && <details>
@@ -1095,9 +1094,9 @@ function RigConnectionOption({ field, context, value, defaultValue, required, up
   </div>;
 }
 
-function RigControlSettings({ context, path, value, effective, update, optionsAllowed }) {
+function RigControlSettings({ context, path, value, update, optionsAllowed }) {
   const { t, label, rigControlOptions } = context;
-  const setting = path => context.direct ? fieldsAt(value, path) : fieldsAt(value, path) ?? fieldsAt(effective, path);
+  const setting = path => fieldsAt(value, path);
   const backend = setting(['backend']);
   const parallel = backend === 'parallel';
   const family = parallel ? 'parallel' : 'hamlib';

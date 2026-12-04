@@ -441,6 +441,44 @@ test("closing an in-flight offer retires the late admitted session", async () =>
   assert.equal(writes.at(-1).target, "/session/?ice_generation=1")
 })
 
+test("abandoned local offers do not request a controller session", async (t) => {
+  for (const step of ["createOffer", "setLocalDescription"]) {
+    await t.test(step, async (t) => {
+      const { owner, peer, writes } = fixture()
+      t.after(() => owner.close())
+      const entered = Promise.withResolvers()
+      const waiting = Promise.withResolvers()
+      t.mock.method(peer, step, () => {
+        entered.resolve()
+        return waiting.promise
+      })
+      const connect = owner.connect("receive_only")
+      await entered.promise
+      owner.close()
+      waiting.resolve({ type: "offer", sdp: "a=ice-ufrag:one\r\n" })
+      await connect
+      assert.equal(owner.view().closed, true)
+      assert.deepEqual(writes, [])
+    })
+  }
+})
+
+test("only audio tracks and bounded text control messages can activate the session", async (t) => {
+  const { owner, peer } = fixture()
+  t.after(() => owner.close())
+  await owner.connect("receive_only")
+  await until(() => peer.remoteDescription)
+  const control = peer.channels.control
+  const ready = { type: "ready", binding: "binding", ice_generation: "1" }
+  control.dispatchEvent(new MessageEvent("message", { data: new Uint8Array([1]) }))
+  control.receive({ ...ready, binding: "x".repeat(100_000) })
+  assert.equal(owner.view().phase, "connecting")
+  peer.dispatchEvent(Object.assign(new Event("track"), { track: { kind: "video" }, streams: [{ id: "video" }] }))
+  assert.equal(owner.view().stream, undefined)
+  control.receive(ready)
+  assert.equal(owner.view().phase, "connected")
+})
+
 test("page hiding releases an active microphone and ICE restart requires a fresh Ready and action", async () => {
   const { owner, writes, peer, page, track, microphones, audioContexts } = fixture()
   try {
@@ -605,6 +643,21 @@ test("a browser may refuse the audio-session preference without denying capture"
   await until(() => owner.view().canTalk)
   owner.close()
   assert.deepEqual(choices, ["play-and-record"])
+})
+
+test("disconnect preserves a newer audio-session choice made outside the radio", async (t) => {
+  const { owner, peer } = fixture()
+  t.after(() => owner.close())
+  const audioSession = { type: "playback" }
+  owner.browser.window.navigator = { audioSession }
+  await owner.connect("transceive")
+  await until(() => peer.remoteDescription)
+  peer.channels.control.receive({ type: "ready", binding: "binding", ice_generation: "1" })
+  await until(() => owner.view().canTalk)
+  assert.equal(audioSession.type, "play-and-record")
+  audioSession.type = "ambient"
+  owner.close()
+  assert.equal(audioSession.type, "ambient")
 })
 
 test("selecting a microphone before connecting waits for transceive admission", async (t) => {
@@ -775,6 +828,33 @@ test("an unavailable browser microphone leaves the connected audio session intac
   } finally {
     owner.close()
     peer.channels.control?.finishClosing()
+  }
+})
+
+test("a rejected transmit audio graph closes capture while leaving listening connected", async (t) => {
+  for (const step of ["connect", "events"]) {
+    await t.test(step, async (t) => {
+      const { owner, peer, track } = fixture()
+      t.after(() => owner.close())
+      const capture = new CaptureContext()
+      const refuse = () => { throw new DOMException("Audio graph unavailable", "NotSupportedError") }
+      if (step === "connect") capture.createMediaStreamSource = () => ({ connect: refuse })
+      else capture.addEventListener = refuse
+      owner.browser.createAudioContext = () => capture
+      const audioSession = { type: "playback" }
+      owner.browser.window.navigator = { audioSession }
+      await owner.connect("transceive")
+      await until(() => peer.remoteDescription)
+      peer.channels.control.receive({ type: "ready", binding: "binding", ice_generation: "1" })
+      await until(() => owner.view().microphone === "unavailable")
+      assert.equal(owner.view().phase, "connected")
+      assert.equal(capture.state, "closed")
+      assert.equal(capture.output.ended, true)
+      assert.equal(track.readyState, "ended")
+      assert.equal(audioSession.type, "playback")
+      assert.equal(owner.startTalk(), false)
+      assert.equal(peer.sending, undefined)
+    })
   }
 })
 
@@ -1122,6 +1202,8 @@ test("normal release fades for one frame and rapid re-press cancels the queued u
   assert.equal(track.enabled, true)
   assert.equal(context.output.enabled, true)
   assert.deepEqual(context.ramps.at(-1), { gain: 0, time: 0.04 })
+  owner.stopTalk()
+  assert.equal(context.ramps.length, 2, "repeated release cannot extend the 20 ms fade")
   assert.deepEqual(releases(), [])
   t.mock.timers.tick(5)
   context.currentTime = 0.025
@@ -1140,6 +1222,19 @@ test("normal release fades for one frame and rapid re-press cancels the queued u
   assert.equal(track.enabled, false)
   assert.equal(context.output.enabled, false)
   assert.deepEqual(releases(), [{ type: "release_talk", grant: "1", epoch: "1" }])
+})
+
+test("window blur during the PTT release fade immediately stops outgoing audio", async (t) => {
+  const state = fixture()
+  const { owner, track, peer } = state
+  t.after(() => owner.close())
+  const { control } = await leaseTalk(state)
+  owner.stopTalk()
+  assert.equal(track.enabled, true)
+  owner.browser.window.dispatchEvent(new Event("blur"))
+  assert.equal(track.enabled, false)
+  assert.equal(peer.sending, null)
+  assert.deepEqual(control.sent.at(-1), { type: "release_talk", grant: "1", epoch: "1" })
 })
 
 test("suspending active media stops leases and releases PTT whenever the control channel remains open", async (t) => {

@@ -8,6 +8,7 @@ function radioPage(t) {
   const host = Object.assign(new EventTarget(), { localStorage: {
     getItem: name => settings.get(name) ?? null,
     setItem: (name, value) => settings.set(name, value),
+    removeItem: name => settings.delete(name),
   } })
   globalThis.document = page
   globalThis.window = host
@@ -24,8 +25,8 @@ function radioPage(t) {
   })
   return {
     host, calls,
-    open() {
-      stopWatching = watchShortcut(loadShortcut(), createTalkHold(() => session))
+    open(talk = session) {
+      stopWatching = watchShortcut(loadShortcut(), createTalkHold(() => talk))
     },
     key(type, key, modifiers) {
       return host.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), { key, ...modifiers }))
@@ -92,4 +93,34 @@ test("unavailable preference storage leaves the default shortcut usable", t => {
   page.key("keydown", " ", { ctrlKey: true })
   page.key("keyup", " ", { ctrlKey: true })
   assert.deepEqual(page.calls, ["start", "stop"])
+})
+
+test("shortcut preferences distinguish plus, invalid keys, and clearing a saved shortcut", t => {
+  radioPage(t)
+  assert.equal(shortcutFromKey({ key: "+", shiftKey: true }), "Shift+Plus")
+  assert.equal(shortcutFromKey({ key: "k", getModifierState: name => name === "AltGraph" }), null)
+  assert.equal(shortcutFromKey({ key: "!invalid" }), null)
+  assert.equal(shortcutFromKey({ key: "Enter" }), null)
+  storeShortcut("Alt+K")
+  storeShortcut(null)
+  assert.equal(loadShortcut(), "Control+Space")
+})
+
+test("unmodified PTT keys leave keyboard controls operable and ignore requests the radio refuses", t => {
+  const page = radioPage(t)
+  const calls = []
+  storeShortcut("Space")
+  page.open({ startTalk() {
+    calls.push("attempted")
+    return false
+  } })
+  const dispatch = (target, key, code) => {
+    const event = Object.assign(new Event("keydown", { cancelable: true }), { key, code })
+    Object.defineProperty(event, "target", { value: target })
+    return page.host.dispatchEvent(event)
+  }
+  assert.equal(dispatch({ closest: selector => selector.startsWith("button") }, " ", "Space"), true)
+  assert.deepEqual(calls, [])
+  assert.equal(dispatch(null, " ", "Space"), true)
+  assert.deepEqual(calls, ["attempted"])
 })

@@ -174,6 +174,31 @@ const anchor = {
   binding: "binding", ssrc: 17, epoch: "9", source_generation: "2",
   rtp_timestamp: "4294967000", source_sample: "9007199254740993",
 }
+
+test("ICE ignores unidentified offers and accepts candidates without a username fragment", () => {
+  const round = new CandidateRound("1")
+  assert.equal(round.matchesOffer(undefined), false)
+  round.localOffer("a=ice-ufrag:active\r\n")
+  assert.equal(round.matchesOffer("a=ice-ufrag:active\r\n"), true)
+  assert.equal(round.matchesOffer("a=ice-ufrag:retired\r\n"), false)
+  round.gather({ candidate: null })
+  assert.equal(round.nextLocal(), undefined)
+  round.gather({ candidate: { usernameFragment: "active", candidate: "" } })
+  round.gather({ candidate: { candidate: "candidate:" + "x".repeat(4096) } })
+  round.gather({ candidate: { candidate: "candidate:browser" } })
+  assert.deepEqual(round.nextLocal(), { ice_generation: "1", sequence: 0, candidate: "candidate:browser" })
+})
+
+test("a retired media anchor cannot displace audio correlation", () => {
+  const timeline = new PlayoutTimeline()
+  const { graph, reading } = meterFixture()
+  timeline.track({ getSynchronizationSources: () => [] })
+  timeline.bind(anchor)
+  timeline.bind({ ...anchor, epoch: "8", ssrc: 18 })
+  assert.equal(timeline.meter(reading, graph, 100).quality, "pending")
+  // A valid previous-cycle packet belongs just before the wrap, not a cycle ahead.
+  assert.equal(unwrap(4_294_967_290, 20n), -6n)
+})
 function meterFixture(reference = anchor) {
   const correlation = { anchor: reference, binding: reference.binding, direction: "egress", track: "audio", quality: "valid" }
   const epoch = "10"

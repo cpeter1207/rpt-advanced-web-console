@@ -599,6 +599,70 @@ test('General Settings places port removal after its shared settings actions', a
   ]);
 });
 
+test('a voice upload that remains incomplete is reported and never selected', async ({ page }) => {
+  const configurationCalls = await installAuthoring(page, {
+    generalTelemetry: true, speechVoices: installedSpeechVoices, uploadSpeechModels: true,
+  });
+  const member = speechVoicesPath + 'voice-draft/';
+  const writes = [];
+  let draft;
+  await page.route('**' + speechVoicesPath + '**', route => {
+    const request = route.request();
+    const { pathname } = new URL(request.url());
+    const method = request.method();
+    if (method === 'GET' && pathname === speechVoicesPath) {
+      return route.fulfill({ json: { upload_supported: true,
+        _embedded: { item: [...installedSpeechVoices, ...(draft ? [draft] : [])] },
+        _links: { self: link(speechVoicesPath) } } });
+    }
+    const body = request.postDataJSON();
+    writes.push({ method, pathname, etag: request.headers()['if-match'], body });
+    if (method === 'POST' && pathname === speechVoicesPath) {
+      draft = { id: 'voice-draft', provider: 'sherpa', name: 'voice-draft', model: '/voices/voice-draft.onnx',
+        sample_rate_hz: 22050, managed: true, ready: false, _links: { self: link(member) } };
+      return route.fulfill({ status: 201, headers: { ETag: '"voice-upload-start"' }, json: draft });
+    }
+    if (method === 'PATCH' && pathname === member) {
+      return route.fulfill({ headers: { ETag: '"voice-upload-incomplete"' }, json: draft });
+    }
+    return route.fulfill({ status: 405, json: {} });
+  });
+
+  await page.goto('/?view=configuration');
+  const main = page.getByRole('main');
+  const manager = main.getByRole('button', { name: 'Manage speech models', exact: true });
+  await manager.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Manage speech models', exact: true });
+  const bytes = Buffer.from([0x32, 0x33, 0x34]);
+  const modelConfig = { audio: { sample_rate: 22050 } };
+  await dialog.getByLabel('Model (.onnx)', { exact: true }).setInputFiles({
+    name: 'voice-draft.onnx', mimeType: 'application/octet-stream', buffer: bytes,
+  });
+  await dialog.getByLabel('Model settings (.onnx.json)', { exact: true }).setInputFiles({
+    name: 'voice-draft.onnx.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(modelConfig)),
+  });
+  await dialog.getByRole('button', { name: 'Upload', exact: true }).press('Enter');
+  await expect(dialog.getByRole('alert')).toHaveText('The controller could not complete the model change.');
+  const row = dialog.getByRole('row').filter({
+    has: page.getByRole('rowheader', { name: /voice-draft.*\(incomplete\)/ }),
+  });
+  await row.getByRole('button', { name: /^Remove .*voice-draft/ }).press('Enter');
+  await row.getByRole('button', { name: 'Cancel', exact: true }).press('Enter');
+  await expect(row.getByRole('button', { name: /^Remove .*voice-draft/ })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).press('Enter');
+  await expect(manager).toBeFocused();
+  await expect(main.getByRole('option', { name: 'voice-draft', exact: true })).toHaveCount(0);
+  expect(configurationCalls).toHaveLength(0);
+  expect(writes).toEqual([
+    { method: 'POST', pathname: speechVoicesPath, etag: undefined,
+      body: { configuration: { name: 'voice-draft', bytes: bytes.length, model_config: modelConfig } } },
+    { method: 'PATCH', pathname: member, etag: '"voice-upload-start"', body: [
+      { op: 'test', path: '/offset', value: 0 },
+      { op: 'add', path: '/chunk', value: bytes.toString('base64') },
+    ] },
+  ]);
+});
+
 test('General Settings does not remove the only single-mode port', async ({ page }) => {
   const calls = await installAuthoring(page, { configuredPort: true, generalRadio: true, multiport: false });
   await page.goto('/?view=configuration&port=' + portId);

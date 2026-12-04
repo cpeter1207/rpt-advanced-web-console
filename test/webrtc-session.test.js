@@ -1133,7 +1133,8 @@ test("a late authorization renewal cannot restore an older ICE close link", asyn
   }
 })
 
-test("aborting old candidates cannot close a session that is fetching restart credentials", async () => {
+test("aborting old candidates cannot close a session that is fetching restart credentials", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] })
   const credentials = Promise.withResolvers()
   let oldCandidateSignal
   let fetches = 0
@@ -1151,12 +1152,17 @@ test("aborting old candidates cannot close a session that is fetching restart cr
   let restart
   try {
     await owner.connect("receive_only")
+    await new Promise(setImmediate)
+    t.mock.timers.tick(150)
     await until(() => oldCandidateSignal)
     restart = owner.restart()
     assert.equal(oldCandidateSignal.aborted, true)
+    const pendingWrites = writes.length
+    t.mock.timers.tick(300)
     await new Promise(setImmediate)
     assert.equal(owner.view().phase, "restarting")
     assert.equal(owner.view().closed, false)
+    assert.equal(writes.length, pendingWrites)
     assert.equal(writes.some(({ method }) => method === "DELETE"), false)
 
     credentials.resolve([])

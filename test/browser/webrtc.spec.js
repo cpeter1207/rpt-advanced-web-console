@@ -1517,6 +1517,29 @@ test("Home announces a denied port audio connection and leaves Push to Talk disa
   expect(await page.evaluate(() => window.radioFixture.state().microphoneRequests)).toBe(0)
 })
 
+test("Home reports denied session creation before opening the microphone and allows retry", async ({ page }) => {
+  await installRadio(page)
+  let admitted = false
+  await page.route("**" + collection, route => route.request().method() === "POST" && !admitted
+    ? route.fulfill({ status: 403, json: {} }) : route.fallback())
+  await page.goto("/")
+  test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
+  const connect = async () => {
+    const card = await openHomePortActions(page)
+    await card.getByRole("menuitem", { name: homeActionName("2 m repeater", "Connect to") }).press("Enter")
+  }
+  await connect()
+  const denial = page.locator('[aria-live="assertive"]').filter({ hasText: "The controller denied this audio connection." })
+  await expect(denial).toBeVisible()
+  await expect(radioButton(page, "Push to Talk")).toBeDisabled()
+  expect(await page.evaluate(() => window.radioFixture.state().microphoneRequests)).toBe(0)
+
+  admitted = true
+  await connect()
+  await expect(radioButton(page, "Push to Talk")).toBeEnabled()
+  await expect(denial).toHaveCount(0)
+})
+
 for (const [status, message] of [
   [200, "WebRTC is unavailable for this port."],
   [404, "The audio connection could not be established or maintained."],

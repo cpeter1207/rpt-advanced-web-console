@@ -505,6 +505,36 @@ test('Messages displays the signed-in unread count without asking for a PIN', as
   expect(requests.opened).toEqual([]);
 });
 
+test('The unread badge survives a server error and clears when mailbox access is removed', async ({ page }) => {
+  const { requests } = await installVoiceFixture(page, { withBadge: true });
+  const collection = mount + '/voice-messaging/sessions/';
+  let status = 200;
+  await page.route('**' + collection, route => {
+    if (route.request().method() !== 'GET' || status === 200) return route.fallback();
+    return route.fulfill({ status, json: { error: 'request_failed' } });
+  });
+  const refresh = async code => {
+    status = code;
+    const received = page.waitForResponse(response => new URL(response.url()).pathname === collection
+      && response.request().method() === 'GET' && response.status() === code);
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await received;
+  };
+
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.goto('/');
+  const menu = page.getByRole('navigation', { name: 'Menu' });
+  const unread = menu.getByRole('button', { name: /Messages.*2.*unread messages/u });
+  await expect(unread).toBeVisible();
+  await refresh(500);
+  await expect(unread).toBeVisible();
+  await refresh(403);
+  await expect(menu.getByRole('button', { name: 'Messages', exact: true })).toBeVisible();
+  await refresh(200);
+  await expect(unread).toBeVisible();
+  expect(requests.opened).toEqual([]);
+});
+
 test('Messages marks a message read only after completed playback and closes the private session', async ({ page }) => {
   const { requests, messages } = await installVoiceFixture(page);
   const panel = await openMailbox(page);

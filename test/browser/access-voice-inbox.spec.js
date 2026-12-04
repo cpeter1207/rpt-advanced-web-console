@@ -594,6 +594,12 @@ test('Messages marks a message read only after completed playback and closes the
   const player = page.getByRole('dialog', { name: 'Play', exact: true });
   const audio = player.locator('audio');
   await expect.poll(() => audio.evaluate(element => element.currentTime)).toBeGreaterThan(0);
+  await audio.evaluate(element => {
+    Object.defineProperty(element, 'error', { configurable: true, value: { code: MediaError.MEDIA_ERR_ABORTED } });
+    element.dispatchEvent(new Event('error'));
+    delete element.error;
+  });
+  await expect(player.getByRole('alert')).toHaveCount(0);
   await audio.evaluate(element => element.pause());
   expect(requests.edits).toEqual([]);
   await player.getByRole('button', { name: 'Skip', exact: true }).press('Enter');
@@ -602,7 +608,8 @@ test('Messages marks a message read only after completed playback and closes the
     href: messages[1]._links.self.href, etag: '"message-revision"',
     body: [{ op: 'replace', path: '/unread', value: false }],
   }]);
-  await player.getByRole('button', { name: 'Close', exact: true }).press('Enter');
+  await player.getByRole('button', { name: 'Skip', exact: true }).press('Enter');
+  await expect(player).toHaveCount(0);
   await expect(pending).toHaveCount(1);
   await expect(inbox.getByRole('cell', { name: 'Read', exact: true })).toHaveCount(1);
   await panel.getByRole('button', { name: 'Close mailbox', exact: true }).press('Enter');
@@ -795,6 +802,17 @@ test('Messages requests microphone access only on Record and sends completed pri
   await expect(send).toBeDisabled();
   await dialog.getByRole('button', { name: 'Record', exact: true }).press('Enter');
   await expect.poll(() => page.evaluate(() => window.voiceFixtureCapture.chunks)).toBeGreaterThan(3);
+  await dialog.getByRole('button', { name: 'Discard', exact: true }).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(() => window.voiceFixtureCapture.track.readyState)).toBe('ended');
+  expect(attempts).toHaveLength(0);
+  await expect(panel.getByRole('status')).toHaveCount(0);
+
+  const previousChunks = await page.evaluate(() => window.voiceFixtureCapture.chunks);
+  await panel.getByRole('button', { name: 'Leave a message', exact: true }).press('Enter');
+  await dialog.getByLabel('Destination mailbox number').fill('0052');
+  await dialog.getByRole('button', { name: 'Record', exact: true }).press('Enter');
+  await expect.poll(() => page.evaluate(() => window.voiceFixtureCapture.chunks)).toBeGreaterThan(previousChunks + 3);
   await dialog.getByRole('button', { name: 'Stop recording', exact: true }).press('Enter');
   expect(await page.evaluate(() => window.voiceFixtureCapture.track.readyState)).toBe('ended');
   await expect(send).toBeEnabled();

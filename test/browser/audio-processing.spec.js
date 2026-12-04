@@ -31,7 +31,7 @@ const inlineStages = {
   'peer-audio': [],
 };
 
-async function installProcessing(page, [profile, suffix, definition], order, localConfiguration = {}) {
+async function installProcessing(page, [profile, suffix, definition], order, localConfiguration = {}, siteDefaults = {}) {
   const authored = owner + suffix;
   const inherited = site + suffix;
   const profileUrl = mount + '/profiles/' + profile + '/';
@@ -40,7 +40,7 @@ async function installProcessing(page, [profile, suffix, definition], order, loc
   const relation = { ['rpt:' + profile]: link(suffix), 'rpt:sections': [link(suffix)] };
   const edits = [];
   const scoped = processing => definition === 'linkProcessing' ? processing : { processing };
-  const siteConfiguration = order ? scoped({ stage_order: order, agc: { enabled: false, target_lufs: -18 } }) : {};
+  const siteConfiguration = order ? scoped({ stage_order: order, agc: { enabled: false, target_lufs: -18 } }) : siteDefaults;
   const local = { ...localConfiguration };
   let revision = 1;
   const configured = (path, configuration) => ({ configuration, _links: {
@@ -63,7 +63,7 @@ async function installProcessing(page, [profile, suffix, definition], order, loc
     [effective(authored)]: () => {
       const a = siteConfiguration.processing ?? siteConfiguration;
       const b = local.processing ?? local;
-      const effective = order ? scoped({ ...a, ...b, agc: { ...a.agc, ...b.agc } }) : local;
+      const effective = order ? scoped({ ...a, ...b, agc: { ...a.agc, ...b.agc } }) : { ...siteConfiguration, ...local };
       return { effective };
     },
     [profileUrl]: () => ({ profile, _links: { describedby: link(schemaUrl) } }),
@@ -281,6 +281,20 @@ test('RX keeps existing gain when a processing profile is first added', async ({
   await page.getByRole('button', { name: 'Save', exact: true }).press('Enter');
   await expect(page.getByText(/Active revision.*audio-2/)).toBeVisible();
   expect(processing()).toEqual({ ...baseline, agc: { enabled: true } });
+});
+
+test('RX copies applicable site gains into the new processing profile without inventing a missing gain', async ({ page }) => {
+  const profile = profiles.find(([key]) => key === 'rx-audio');
+  const siteDefault = { input_gain_db: -2 };
+  const { processing } = await installProcessing(page, profile, undefined, {}, siteDefault);
+  await page.goto('/?view=configuration&port=' + port);
+  await openConfigurationTask(page, 'Radio & Audio', 'RX audio');
+  const chain = page.getByRole('table', { name: 'Audio processing chain' });
+  await expect(chain.getByRole('spinbutton', { name: 'Receive input gain (dB)', exact: true })).toHaveValue('-2');
+  await chain.getByRole('button', { name: 'Enable AGC', exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect(page.getByText(/Active revision.*audio-2/)).toBeVisible();
+  expect(processing()).toEqual({ ...siteDefault, agc: { enabled: true } });
 });
 
 test('TX pre-emphasis corner steps within its range and saves valid fractional hertz', async ({ page }) => {

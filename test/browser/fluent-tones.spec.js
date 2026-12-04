@@ -704,13 +704,13 @@ async function installDtmfCommands(page, mappings, { concurrentWrite = false, pu
     if (concurrentWrite && revision === 1) revision++;
     if (request.headers()['if-match'] !== etag()) return route.fulfill({ status: 412 });
     for (const { op, path, value } of request.postDataJSON()) {
-      const [root, collection, key, property] = path.slice(1).split('/')
+      const [root, collection, ...tokens] = path.slice(1).split('/')
         .map(token => token.replaceAll('~1', '/').replaceAll('~0', '~'));
-      if (root !== 'configuration' || collection !== 'mappings' || !key) return route.fulfill({ status: 422 });
-      const parent = property ? configuration.mappings[key] : configuration.mappings;
+      if (root !== 'configuration' || collection !== 'mappings' || !tokens[0]) return route.fulfill({ status: 422 });
+      const parent = tokens.slice(0, -1).reduce((value, token) => value?.[token], configuration.mappings);
       if (!parent) return route.fulfill({ status: 422 });
-      if (op === 'remove') delete parent[property ?? key];
-      else parent[property ?? key] = value;
+      if (op === 'remove') delete parent[tokens.at(-1)];
+      else parent[tokens.at(-1)] = value;
     }
     revision++;
     return route.fulfill({ status: 202, json: { desired_revision: version(),
@@ -1039,6 +1039,32 @@ test('adding a DTMF command validates its trimmed name before submitting changes
   await dialog.getByRole('button', { name: 'Discard', exact: true }).press('Enter');
   await expect(dialog).toHaveCount(0);
   await expect(fixture.row('net')).toContainText('*791');
+});
+
+test('editing a pulsed output command uses the selected pin domain and preserves its DTMF binding', async ({ page }) => {
+  const key = 'site-output';
+  const fixture = await installDtmfCommands(page, { [key]: {
+    action: 'interface_control', operation: 'write_pin', pin: { domain: 'parallel', pin: 3 }, state: 'pulse',
+    timing: { duration_ms: 300 }, command: '*795', protected: true,
+  } }, { published: true });
+  await chooseDtmfAction(page, fixture.row(key), 'Edit');
+  const dialog = page.getByRole('dialog', { name: 'Edit Command', exact: true });
+  await expect(dialog.getByRole('combobox', { name: 'Action options', exact: true })
+    .getByRole('option', { selected: true })).toHaveText(/Write pin/);
+  const domain = dialog.getByRole('combobox', { name: 'Domain', exact: true });
+  await expect(domain).toHaveValue('parallel');
+  const pin = dialog.getByRole('spinbutton', { name: 'Pin', exact: true });
+  await expect(pin).toHaveAttribute('min', '2');
+  await expect(pin).toHaveAttribute('max', '9');
+  await expect(pin).toHaveValue('3');
+  await expect(dialog.getByRole('spinbutton', { name: 'Duration (ms)', exact: true })).toHaveValue('300');
+  await pin.fill('4');
+  await expect(dialog.getByRole('textbox', { name: 'Command', exact: true })).toHaveValue('*795');
+  await expect(dialog.getByRole('checkbox', { name: 'Protected', exact: true })).toBeChecked();
+  await fixture.save([{ op: 'replace', path: '/configuration/mappings/site-output/pin/pin', value: 4 }],
+    dialog.getByRole('button', { name: 'Save', exact: true }));
+  await expect(dialog).toHaveCount(0);
+  await expect(fixture.row(key)).toContainText('*795');
 });
 
 test('CTCSS presets respect the active profile while custom tones and DCS keep their wire values', async ({ page }) => {

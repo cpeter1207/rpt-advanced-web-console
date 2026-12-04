@@ -84,7 +84,7 @@ async function installAudio(page, {
       if (path === effective(siteAudio) && !siteAvailable()) {
         return route.fulfill({ status: 503, json: { error: 'unavailable' } });
       }
-      if (path === portAudio && revision > 1) await waitForReadback?.(revision);
+      if (path === portAudio) await waitForReadback?.(revision);
       const body = responses[path]?.();
       return route.fulfill({ status: body ? 200 : 404, headers: { ETag: tag(revision) }, json: body ?? {} });
     }
@@ -206,7 +206,17 @@ test('keyboard Save restores Settings focus unless the operator moved focus duri
 
 test('an unavailable site default blocks a port save until the typed edit can be compared again', async ({ page }) => {
   let available = false;
-  const calls = await installAudio(page, { siteAvailable: () => available });
+  let refreshes = 0;
+  const readback = Promise.withResolvers();
+  const calls = await installAudio(page, {
+    siteAvailable: () => available,
+    waitForReadback: () => {
+      if (available) {
+        refreshes++;
+        return readback.promise;
+      }
+    },
+  });
   await openAudio(page);
   const gain = page.getByRole('spinbutton', { name: 'Receive input gain (dB)', exact: true });
   const save = page.getByRole('button', { name: 'Save', exact: true });
@@ -218,12 +228,22 @@ test('an unavailable site default blocks a port save until the typed edit can be
   expect(calls).toHaveLength(0);
 
   available = true;
-  await page.getByRole('button', { name: 'Read current settings', exact: true }).press('Enter');
+  const refresh = page.getByRole('button', { name: 'Read current settings', exact: true });
+  await refresh.press('Enter');
+  try {
+    await expect.poll(() => refreshes).toBe(1);
+    await expect(refresh).toHaveAttribute('aria-disabled', 'true');
+    await refresh.press('Enter');
+    expect(refreshes).toBe(1);
+  } finally {
+    readback.resolve();
+  }
   const compare = page.getByRole('button', { name: 'Review draft against current values', exact: true });
   await expect(compare).toBeEnabled();
   await compare.press('Enter');
   await expect(page.getByRole('group', { name: 'Settings', exact: true })).toBeFocused();
   await expect(gain).toHaveValue('-4.25');
+  expect(refreshes).toBe(1);
   expect(calls).toHaveLength(0);
   await saveSettings(page);
   await expect(page.getByText(/Active revision.*settings-2/)).toBeVisible();
@@ -274,7 +294,17 @@ test('reviewing a concurrent removal of a port gain preserves the draft for one 
 });
 
 test('an accepted port Reset waits for matching readback without replaying the write', async ({ page }) => {
-  const calls = await installAudio(page, { changeSiteOnReadback: true });
+  const readback = Promise.withResolvers();
+  let readAttempts = 0;
+  const calls = await installAudio(page, {
+    changeSiteOnReadback: true,
+    waitForReadback: revision => {
+      if (revision === 3) {
+        readAttempts++;
+        return readback.promise;
+      }
+    },
+  });
   await openAudio(page);
   const gain = page.getByRole('spinbutton', { name: 'Receive input gain (dB)', exact: true });
   const reset = page.getByRole('button', { name: 'Reset to Defaults', exact: true });
@@ -299,11 +329,20 @@ test('an accepted port Reset waits for matching readback without replaying the w
   expect(calls).toEqual([{ etag: tag(1), body: removals }]);
 
   await readSaved.press('Enter');
+  try {
+    await expect.poll(() => readAttempts).toBe(1);
+    await expect(readSaved).toHaveAttribute('aria-disabled', 'true');
+    await readSaved.press('Enter');
+    expect(readAttempts).toBe(1);
+  } finally {
+    readback.resolve();
+  }
   await expect(page.getByRole('group', { name: 'Settings', exact: true })).toBeFocused();
   await expect(gain).toBeEnabled();
   await expect(gain).toHaveValue('-6.5');
   await expect(readSaved).toHaveCount(0);
   await expect(save).toBeDisabled();
+  expect(readAttempts).toBe(1);
   expect(calls).toEqual([{ etag: tag(1), body: removals }]);
 
   await gain.fill('3.75');
@@ -312,6 +351,38 @@ test('an accepted port Reset waits for matching readback without replaying the w
   expect(calls[1]).toEqual({ etag: tag(3), body: [
     { op: 'add', path: '/configuration/input_gain_db', value: 3.75 },
   ] });
+});
+
+test('correcting one invalid audio gain leaves the other validation error available', async ({ page }) => {
+  const calls = await installAudio(page);
+  await openAudio(page);
+  const input = page.getByRole('spinbutton', { name: 'Receive input gain (dB)', exact: true });
+  const output = page.getByRole('spinbutton', { name: 'Receive output gain (dB)', exact: true });
+  await page.getByRole('checkbox', { name: 'Enable receive audio' }).check();
+  await input.fill('-31');
+  await output.fill('31');
+  await saveSettings(page);
+
+  const alerts = page.getByRole('alert');
+  const inputError = alerts.getByRole('button', { name: 'Receive input gain (dB)', exact: true });
+  const outputError = alerts.getByRole('button', { name: 'Receive output gain (dB)', exact: true });
+  await expect(inputError).toBeVisible();
+  await expect(outputError).toBeVisible();
+  await input.fill('-5');
+  await expect(inputError).toHaveCount(0);
+  await expect(outputError).toBeVisible();
+  await outputError.press('Enter');
+  await expect(output).toBeFocused();
+  expect(calls).toHaveLength(0);
+
+  await output.fill('3');
+  await expect(outputError).toHaveCount(0);
+  await saveSettings(page);
+  await expect.poll(() => calls).toEqual([{ etag: tag(1), body: [
+    { op: 'add', path: '/configuration/enabled', value: true },
+    { op: 'replace', path: '/configuration/input_gain_db', value: -5 },
+    { op: 'replace', path: '/configuration/output_gain_db', value: 3 },
+  ] }]);
 });
 
 test('Reset survives a stale validator and leaves another settings draft intact', async ({ page }) => {

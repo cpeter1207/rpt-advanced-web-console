@@ -190,6 +190,12 @@ test('hiding the document releases the current preview without saving a draft', 
 
   await gain.fill('-4');
   await expect(active).toBeVisible();
+  await page.evaluate(() => {
+    if (document.hidden) throw new Error('Expected a visible test document');
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect(active).toBeVisible();
+  expect(requests).toHaveLength(1);
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
   await expect(active).toHaveCount(0);
   expect(requests[1]).toMatchObject({ method: 'DELETE', member: requests[0].member, match: '"preview-1"' });
@@ -210,5 +216,8 @@ test('hiding the document releases the current preview without saving a draft', 
   await expect(active).toHaveCount(0);
   expect(requests[3]).toMatchObject({ method: 'DELETE', member: requests[2].member, match: '"preview-2"' });
   await expect(gain).toHaveValue('-7');
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(active).toHaveCount(0);
+  expect(requests).toHaveLength(4);
   expect(patches).toHaveLength(0);
 });

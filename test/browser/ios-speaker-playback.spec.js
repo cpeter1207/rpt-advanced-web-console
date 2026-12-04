@@ -209,6 +209,31 @@ for (const allowed of [true, false]) {
   })
 }
 
+for (const interrupted of ["resolve", "reject"]) {
+  test(`a retired remote stream ignores a late ${interrupted === "resolve" ? "playback start" : "playback error"}`, async ({ page }) => {
+    await installIOSPlayback(page, { failSource: true })
+    await page.addInitScript(() => {
+      const play = HTMLMediaElement.prototype.play
+      HTMLMediaElement.prototype.play = function () {
+        if (!this.matches(".workspace-radio audio")) return play.call(this)
+        window.lateRadioPlay = Promise.withResolvers()
+        return window.lateRadioPlay.promise
+      }
+    })
+    const audio = await connectHome(page)
+    await page.waitForFunction(() => Boolean(window.lateRadioPlay))
+    await disconnect(page).press("Enter")
+    await expect(audio).toHaveJSProperty("srcObject", null)
+    await page.evaluate(async result => {
+      window.lateRadioPlay[result](new DOMException("Playback interrupted", "AbortError"))
+      await new Promise(resolve => requestAnimationFrame(resolve))
+    }, interrupted)
+    await expect(audio).toHaveJSProperty("srcObject", null)
+    await expect(radio(page).getByText(/Audio playback could not start|Select Play audio/)).toHaveCount(0)
+    await expect(radio(page).getByRole("button", { name: "Push to Talk" })).toBeDisabled()
+  })
+}
+
 test("iOS changes speaker routes without replacing the active audio graph", async ({ page }) => {
   let sessionCreates = 0
   page.on("request", request => {

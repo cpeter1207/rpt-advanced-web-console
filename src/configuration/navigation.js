@@ -109,7 +109,7 @@ export function configurationMenu(api, entry, owner, scope, t, label, site) {
 export function singlePortSettings(api, entry, port, site, parts, t, label) {
   const scope = port.body.id;
   const sections = configurationMenu(api, entry, port, scope, t, label, site);
-  const general = sections.find(section => section.family === 'general')?.choices[0];
+  const general = sections.find(section => section.family === 'general').choices[0];
   const radio = sections.find(section => section.family === 'radio');
   const links = sections.find(section => section.family === 'accounts');
   const scoped = choice => ({
@@ -117,7 +117,7 @@ export function singlePortSettings(api, entry, port, site, parts, t, label) {
   });
   return [
     { family: 'radio', title: t('config-task-tab-radio'), choices: [
-      ...(general ? [{ ...general, title: t('config-task-port-settings') }] : []),
+      { ...general, title: t('config-task-port-settings') },
       ...(radio?.choices ?? []),
     ].map(scoped) },
     ...(links ? [{ ...links, choices: links.choices.map(scoped) }] : []),

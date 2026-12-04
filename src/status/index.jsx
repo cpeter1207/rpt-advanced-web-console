@@ -9,19 +9,18 @@ const portStatus = (status, portId) => status.cut?.status?.ports?.[portId];
 const peerFields = ['state', 'direction', 'mode', 'active', 'muted', 'transmit_keyed', 'permanent'];
 const callFields = ['direction', 'phase', 'authenticated', 'attached', 'active', 'muted'];
 
-function Equipment({ equipment, display, Heading = 'h3' }) {
+function Equipment({ equipment, display }) {
   const rows = Object.entries(equipment ?? {});
   const group = record => Object.hasOwn(record, 'value') ? 'inputs'
     : Object.hasOwn(record, 'requested_on') || Object.hasOwn(record, 'requested_duty') ? 'outputs'
       : 'alarms';
   if (!rows.length) return null;
-  const Group = Heading === 'h2' ? 'h3' : 'h4';
   return <section>
-    <Heading>{display.t('status-equipment')}</Heading>
+    <h2>{display.t('status-equipment')}</h2>
     {['inputs', 'outputs', 'alarms'].map(kind => {
       const items = rows.filter(([, record]) => group(record) === kind);
       return items.length > 0 && <section key={kind}>
-        <Group>{display.t('status-equipment-' + kind)}</Group>
+        <h3>{display.t('status-equipment-' + kind)}</h3>
         <ul>{items.map(([id, record]) => <li key={id}>
           <Fields caption={entityName(record, id) ?? display.t('status-unnamed-equipment')} visibleCaption
             headers={['status-column-indicator']} record={{ ...record, ...(Object.hasOwn(record, 'unsafe') ? { unsafe_condition: record.unsafe } : {}) }} fields={[
@@ -214,7 +213,7 @@ export function Diagnostics({ status, portId, api, portResource, media, ...local
   return <div className="controller-status">
     <Feed key={portId} status={status} display={display} />
     <Resources resources={site?.resources} display={display} />
-    <Equipment equipment={portId ? port?.equipment : site?.equipment} display={display} Heading="h2" />
+    <Equipment equipment={portId ? port?.equipment : site?.equipment} display={display} />
     {portId && <>
       {status.cut && <Connections port={port} display={display} {...registrationContext} />}
       <RadioObservations port={port} display={display} />

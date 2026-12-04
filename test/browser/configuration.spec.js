@@ -588,6 +588,70 @@ test('General Settings uploads paired voice files in conditional chunks and remo
   await expect(manager).toBeFocused();
 });
 
+test('an incomplete model upload leaves the active speech voice and draft visible', async ({ page }) => {
+  const configurationCalls = await installAuthoring(page, {
+    generalTelemetry: true, speechVoices: installedSpeechVoices, uploadSpeechModels: true,
+  });
+  const modelName = 'trial-voice';
+  const member = speechVoicesPath + modelName + '/';
+  const etag = '"voice-draft"';
+  let draft;
+  const writes = [];
+  await page.route('**' + speechVoicesPath + '**', route => {
+    const request = route.request();
+    const method = request.method();
+    const path = new URL(request.url()).pathname;
+    if (method === 'GET' && path === speechVoicesPath) {
+      return route.fulfill({ json: { upload_supported: true, _links: { self: link(speechVoicesPath) },
+        _embedded: { item: [...installedSpeechVoices, ...(draft ? [draft] : [])] } } });
+    }
+    writes.push({ method, path, validator: request.headers()['if-match'], body: request.postDataJSON() });
+    if (method === 'POST' && path === speechVoicesPath && !draft) {
+      draft = { id: modelName, provider: 'sherpa', name: modelName, model: '/voices/' + modelName + '.onnx',
+        managed: true, ready: false, _links: { self: link(member) } };
+      return route.fulfill({ status: 201, headers: { ETag: etag }, json: draft });
+    }
+    if (method === 'PATCH' && path === member) return route.fulfill({ headers: { ETag: etag }, json: draft });
+    return route.fallback();
+  });
+  await page.goto('/?view=configuration');
+  const main = page.getByRole('main');
+  const manager = main.getByRole('button', { name: 'Manage speech models', exact: true });
+  await manager.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Manage speech models', exact: true });
+  const model = dialog.getByLabel('Model (.onnx)', { exact: true });
+  const settings = dialog.getByLabel('Model settings (.onnx.json)', { exact: true });
+  const upload = dialog.getByRole('button', { name: 'Upload', exact: true });
+  const file = { name: modelName + '.onnx', mimeType: 'application/octet-stream', buffer: Buffer.from([1, 2, 3]) };
+  const modelConfig = { audio: { sample_rate: 22050 } };
+  const sidecar = { name: file.name + '.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(modelConfig)) };
+  await model.setInputFiles(file);
+  await settings.setInputFiles(sidecar);
+  await expect(upload).toBeEnabled();
+  for (const [control, selected] of [[model, file], [settings, sidecar]]) {
+    await control.setInputFiles([]);
+    await expect(upload).toBeDisabled();
+    await control.setInputFiles(selected);
+    await expect(upload).toBeEnabled();
+  }
+  expect(writes).toHaveLength(0);
+
+  await upload.press('Enter');
+  await expect(dialog.getByRole('alert')).toHaveText('The controller could not complete the model change.');
+  await expect(dialog.getByRole('rowheader', { name: /trial-voice.*incomplete/ })).toBeVisible();
+  expect(writes).toEqual([
+    { method: 'POST', path: speechVoicesPath, validator: undefined,
+      body: { configuration: { name: modelName, bytes: file.buffer.length, model_config: modelConfig } } },
+    { method: 'PATCH', path: member, validator: etag,
+      body: [{ op: 'test', path: '/offset', value: 0 }, { op: 'add', path: '/chunk', value: file.buffer.toString('base64') }] },
+  ]);
+  await dialog.getByRole('button', { name: 'Close', exact: true }).press('Enter');
+  const selected = main.getByRole('combobox', { name: 'Model', exact: true });
+  await expect(selected.locator('option:checked')).toHaveText('Amy');
+  await expect(selected.getByRole('option', { name: modelName })).toHaveCount(0);
+  expect(configurationCalls).toHaveLength(0);
+});
+
 test('General Settings places port removal after its shared settings actions', async ({ page }) => {
   const calls = await installAuthoring(page, { configuredPort: true, generalRadio: true });
   await page.goto('/?view=configuration&port=' + portId);

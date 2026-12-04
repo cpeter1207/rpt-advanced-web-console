@@ -194,6 +194,23 @@ test("PTT ramps the outgoing audio over one frame after the observed RTP grant",
   await expect(talk).toBeEnabled()
   await page.waitForFunction(() => window.pttProbeReady)
   expect(await state()).toMatchObject({ microphoneEnabled: false, outputEnabled: false })
+  await playWhenBlocked(page)
+  await page.getByRole("region", { name: "Radio connection" }).locator("audio").evaluate(async element => {
+    const context = new AudioContext()
+    const stream = element.srcObject
+    const source = context.createMediaStreamSource(stream)
+    const probe = context.createAnalyser()
+    source.connect(probe)
+    await context.resume()
+    const samples = new Float32Array(probe.fftSize)
+    window.pttReceiving = () => {
+      probe.getFloatTimeDomainData(samples)
+      return element.srcObject === stream && !element.paused &&
+        stream.getAudioTracks()[0]?.enabled && samples.some(sample => Math.abs(sample) > 0.01)
+    }
+  })
+  const receiving = () => page.waitForFunction(() => window.pttReceiving())
+  await receiving()
 
   await holdKey(page, talk)
   await expect.poll(async () => (await state()).requests.length).toBe(1)
@@ -209,6 +226,7 @@ test("PTT ramps the outgoing audio over one frame after the observed RTP grant",
 
   await page.evaluate(() => window.radioFixture.observe())
   await expect.poll(() => page.evaluate(() => window.pttEnvelope.map(event => event.gain))).toEqual([1])
+  await receiving()
   // Release after the worklet has rendered the rise, not just after it was scheduled.
   const renderedLatestRamp = () => {
     const envelope = window.pttEnvelope.at(-1)
@@ -224,6 +242,7 @@ test("PTT ramps the outgoing audio over one frame after the observed RTP grant",
     expect(duration).toBeCloseTo(0.020, 6)
   }
   expect(await state()).toMatchObject({ microphoneEnabled: false, outputEnabled: false })
+  await receiving()
   const [rising, falling] = await page.evaluate(() => {
     const sampleAt = time => {
       for (const { currentFrame, sampleRate, samples } of window.pttSamples) {

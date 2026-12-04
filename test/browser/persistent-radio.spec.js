@@ -236,3 +236,84 @@ test("mobile Home card cancels discovery and the footer identifies only the conn
     releaseFirstRead.resolve()
   }
 })
+
+test("Home can connect the surviving radio after a live event removes its pending port", async ({ page }) => {
+  const removed = "b71d2684-ca23-449a-a805-d2d6c79aedd5"
+  const ports = "/api/v1/configuration/ports/"
+  const descriptor = "/api/v1/status/ports/" + removed + "/"
+  const streamPath = "/api/v1/status/home-radio-stream/"
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const answered = Promise.withResolvers()
+  let members = [port, removed]
+  let homeCut
+  let statusSocket
+  await installRadio(page, { statusSnapshot: (selection, cut) => {
+    if (selection.ports.includes(removed)) {
+      homeCut = cut
+      cut._links["rpt:status-stream"] = { href: streamPath }
+    }
+    return cut
+  } })
+  await page.routeWebSocket("**" + streamPath + "**", socket => {
+    statusSocket = socket
+    socket.send(JSON.stringify({ boot_id: homeCut.boot_id, type: "snapshot", seq: "1", data: homeCut }))
+  })
+  await page.route("**" + ports, route => route.fulfill({ json: {
+    configuration: { members }, _links: { item: members.map(id => ({ href: ports + id + "/" })) },
+  } }))
+  await page.route("**" + ports + removed + "/", route => route.fulfill({ json: {
+    id: removed, configuration: { name: "70 cm repeater" }, _links: { "rpt:status": { href: descriptor } },
+  } }))
+  await page.route("**" + descriptor, async route => {
+    started.resolve(route.request())
+    await release.promise
+    try {
+      await route.fulfill({ json: { _links: {
+        "rpt:webrtc-sessions": { href: "/api/v1/webrtc/ports/" + removed + "/sessions/" },
+      } } })
+    } finally {
+      answered.resolve()
+    }
+  })
+  const opened = []
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname
+    if (request.method() === "POST" && path.startsWith("/api/v1/webrtc/ports/") && path.endsWith("/sessions/")) opened.push(path)
+  })
+  try {
+    await page.goto("/")
+    test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
+    const radio = page.getByRole("region", { name: "Radio connection", exact: true })
+    const talk = radio.getByRole("button", { name: "Push to Talk", exact: true })
+    const old = await openHomePortActions(page, "70 cm repeater")
+    await old.getByRole("menuitem", { name: homeActionName("70 cm repeater", "Connect to") }).press("Enter")
+    const pending = await started.promise
+    await expect(old.getByRole("button", { name: homeActionName("70 cm repeater", "Disconnect from") })).toBeVisible()
+    await expect(talk).toBeDisabled()
+    await expect.poll(() => Boolean(statusSocket)).toBe(true)
+    const aborted = page.waitForEvent("requestfailed", request => request === pending)
+    members = [port]
+    statusSocket.send(JSON.stringify({
+      boot_id: homeCut.boot_id, type: "event", seq: "2", state_cursor: "2", monotonic_ms: "100",
+      scope: { port_id: removed }, subject: { type: "port", id: removed },
+      operation: "remove", kind: "port.removed", data: {},
+    }))
+    await aborted
+    await expect(old).toHaveCount(0)
+    const surviving = await openHomePortActions(page)
+    await surviving.getByRole("menuitem", { name: homeActionName("2 m repeater", "Connect to") }).press("Enter")
+    await expect(talk).toBeEnabled()
+
+    release.resolve()
+    await answered.promise
+    await expect(old).toHaveCount(0)
+    await expect(talk).toBeEnabled()
+    await expect(radio.getByText(/^Connected to \u2068?2 m repeater\u2069?$/u)).toBeVisible()
+    expect(opened).toEqual([collection])
+    expect(await page.evaluate(() => window.radioFixture.state().microphoneRequests)).toBe(1)
+    await expect(page).toHaveURL("/")
+  } finally {
+    release.resolve()
+  }
+})

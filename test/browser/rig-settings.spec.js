@@ -7,7 +7,8 @@ const { radio, scanList, memory, memoryOffset, memoryCtcss } = $defs;
 const link = href => ({ href });
 const object = properties => ({ type: 'object', properties });
 
-async function rigFixture(page, fixedModel = false, { readOnlyMemories = false } = {}) {
+async function rigFixture(page, selectedPort = false, { readOnlyMemories = false,
+  rig = { model: 'RIG_MODEL_SA818U', modes: ['FM'], mode: false, name: 'SA818 port' } } = {}) {
   const api = '/api/v1/';
   const site = api + 'configuration/site/';
   const openapi = api + 'openapi.json';
@@ -15,20 +16,20 @@ async function rigFixture(page, fixedModel = false, { readOnlyMemories = false }
   const siteLinks = {};
   const portCollection = api + 'configuration/ports/';
   const portPath = portCollection + port + '/';
-  const owner = fixedModel ? portPath : site;
-  const links = fixedModel ? {} : siteLinks;
+  const owner = selectedPort ? portPath : site;
+  const links = selectedPort ? {} : siteLinks;
   const options = api + 'rig-control/options/';
   const resources = {
     [api]: { _links: { 'rpt:site': link(site), describedby: link(openapi),
-      ...(fixedModel && { 'rpt:ports': link(portCollection), 'rpt:rig-control-options': link(options) }),
+      ...(selectedPort && { 'rpt:ports': link(portCollection), 'rpt:rig-control-options': link(options) }),
     } },
     [openapi]: { paths },
     [site]: { configuration: { name: 'Repeater' }, _links: siteLinks },
-    ...(fixedModel && {
+    ...(selectedPort && {
       [portCollection]: { _links: { item: [link(portPath)] } },
-      [portPath]: { id: port, configuration: { name: 'SA818 port' }, _links: links },
+      [portPath]: { id: port, configuration: { name: rig.name }, _links: links },
       [options]: { backends: { hamlib: { model_capabilities: {
-        RIG_MODEL_SA818U: { frequency: true, mode: false, modes: ['FM'], offset: true,
+        [rig.model]: { frequency: true, mode: rig.mode, modes: rig.modes, offset: true,
           ctcss_encode: true, ctcss_decode: true, power: false, scan: false, ptt: false },
       } } } },
     }),
@@ -41,11 +42,11 @@ async function rigFixture(page, fixedModel = false, { readOnlyMemories = false }
   }));
   if (readOnlyMemories) entries[1].offset = { enabled: true, direction: 'minus', frequency: 5 };
   const sections = {
-    ...(fixedModel && { control: [radio.properties.control, { enabled: true, backend: 'hamlib',
-      hamlib: { model: 'RIG_MODEL_SA818U', device: '/dev/ttyUSB0' },
+    ...(selectedPort && { control: [radio.properties.control, { enabled: true, backend: 'hamlib',
+      hamlib: { model: rig.model, device: '/dev/ttyUSB0' },
     }] }),
     limits: [radio.properties.limits, {
-      rx_ranges_mhz: [[144, 148]], tx_ranges_mhz: [], ...(fixedModel && { modes: ['FM', 'USB'] }),
+      rx_ranges_mhz: [[144, 148]], tx_ranges_mhz: [], ...(selectedPort && { modes: ['FM', 'USB'] }),
     }],
     radio: [radio, { offset_magnitude_mhz: 0.6, startup_memory: 1, timing }],
     power: [radio.properties.power, { max_w: 25 }],
@@ -191,6 +192,27 @@ test('Rig Settings, Memories and Scanning group the advertised settings without 
   await expect(panel.getByRole('spinbutton', { name: 'Scan medium (ms)' })).toHaveValue('120');
   await expect(panel.getByRole('spinbutton', { name: 'Scan slow (ms)' })).toHaveValue('300');
   await expect(panel.getByRole('spinbutton', { name: 'Startup memory' })).toHaveCount(0);
+});
+
+test('adding a memory defaults to a mode supported by the selected rig', async ({ page }) => {
+  const calls = await rigFixture(page, true, {
+    rig: { model: 'RIG_MODEL_IC9700', modes: ['USB', 'LSB'], mode: true, name: 'Icom port' },
+  });
+  await page.goto('/?view=configuration&task=memories&port=' + port);
+  const table = page.getByRole('table', { name: 'Memories', exact: true });
+  await page.getByRole('button', { name: 'Add memory', exact: true }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Add memory', exact: true });
+  const mode = dialog.getByRole('combobox', { name: 'Operating mode', exact: true });
+  await expect(mode.locator('option:checked')).toHaveText('USB');
+  await expect(mode.getByRole('option', { name: 'FM', exact: true })).toHaveCount(0);
+  await dialog.getByRole('spinbutton', { name: 'Memory frequency (MHz)', exact: true }).fill('144.25');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  const memory = table.getByRole('row').filter({ hasText: '144.25' });
+  await expect(memory.getByRole('cell', { name: 'USB', exact: true })).toBeVisible();
+  expect(calls).toEqual([{ key: 'memories', patch: [
+    { op: 'add', path: '/configuration/entries/2', value: expect.objectContaining({ frequency: 144.25, mode: 'USB' }) },
+  ] }]);
 });
 
 test('moving a memory down does not reclaim focus after the operator moves away', async ({ page }) => {

@@ -974,6 +974,38 @@ for (const pending of ["status descriptor", "configuration roster"]) {
   });
 }
 
+test("Home recovers if another port is removed during status roster reconciliation", async ({ page }) => {
+  let members = [port, otherPort];
+  const scopes = [];
+  await installFixture(page, {
+    resources: {
+      [portCollection + otherPort + "/"]: { id: otherPort, configuration: { name: "70 cm repeater" } },
+    },
+    statusSnapshot: (selection, cut) => {
+      cut.status.site.resources = cpuResources(27);
+      return cut;
+    },
+  });
+  await page.route("**" + portCollection, route => route.fulfill({ json: {
+    configuration: { members },
+    _links: { item: members.map(id => ({ href: portCollection + id + "/" })) },
+  } }));
+  await page.route("**/api/v1/status/snapshot/**", route => {
+    const selected = new URL(route.request().url()).searchParams.getAll("port");
+    scopes.push(selected);
+    if (!selected.length) return route.fallback();
+    members = members.slice(1);
+    return route.fulfill({ status: 404, json: { error: "not_found" } });
+  });
+
+  await page.goto("/");
+  await expect(cpuReading(page)).toHaveText(/27.*%/);
+  await expect(portCard(page)).toHaveCount(0);
+  await expect(portCard(page, "70 cm repeater")).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(scopes).toEqual([[port, otherPort].sort(), [otherPort], []]);
+});
+
 test("an unchanged port roster permits one automatic snapshot retry", async ({ page }) => {
   await installFixture(page, { statusSnapshot: (selection, cut) => {
     if (selection.topics.includes("resources")) cut.status.site.resources = cpuResources(27);

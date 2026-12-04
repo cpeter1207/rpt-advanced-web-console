@@ -91,6 +91,22 @@ test("configuration step messages preserve the schema's one-hertz frequency prec
   assert.match(t("config-invalid-step", { step: 100 }), /\b100\b/);
 });
 
+test("labels follow locale scope even when a form has no JSON pointer", () => {
+  const { label } = createLocalization({
+    catalog: "generic = Name\nsite = Site name\nport = Port name\nlabel = Generic label\n",
+    entries: [
+      ["override", "*", "label", "", "label"],
+      ["override", "site#/configuration/name", "name", "", "site"],
+      ["override", "port", "name", "", "port"],
+      ["field", "*", "name", "", "generic"],
+    ],
+  });
+  assert.equal(label({ profile: "site", key: "label" }), "Generic label");
+  assert.equal(label({ profile: "site", key: "name" }), "Name");
+  assert.equal(label({ profile: "port", key: "name" }), "Port name");
+  assert.equal(label({ profile: "site", pointer: "/configuration/name", key: "name" }), "Site name");
+});
+
 const uuid = "be09725c-7817-4c84-9521-6a70bd882612";
 test("deep links keep exact scope UUIDs and a recoverable view", () => {
   const route = locationFor({ view: "diagnostics", scope: uuid });

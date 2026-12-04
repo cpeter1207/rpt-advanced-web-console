@@ -22,7 +22,7 @@ test("uses the configured authenticated ingress link for per-browser ICE", async
 });
 
 test("rejects malformed ICE configuration with a value-free message", async () => {
-  for (const iceServers of [{ urls: "stun:host" }, [{ urls: "https://example.com" }], [{ urls: "turn:host" }]]) {
+  for (const iceServers of [{ urls: "stun:host" }, [null], [{ urls: "https://example.com" }], [{ urls: "turn:host" }]]) {
     const configure = browserIceServers({ get: async () => ({ body: { iceServers } }) }, "/ice");
     await assert.rejects(configure({ scope: "port-id" }), /^Error: Invalid browser ICE configuration$/);
   }

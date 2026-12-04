@@ -217,6 +217,35 @@ test('unavailable HAL discovery does not advertise or send a resource mutation',
   assert.deepEqual(sent, []);
 });
 
+test('HAL defaults to the current browser origin', (t) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: new URL(origin + '/console/') });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'location', previous);
+    else delete globalThis.location;
+  });
+  const api = createHalClient();
+  assert.equal(api.resolve('/api/'), origin + '/api/');
+});
+
+test('OpenAPI can advertise no paths or operations with no request body', async () => {
+  const entry = { body: { _links: { describedby: { href: '/openapi.json' } } }, url: origin + '/api/' };
+  const requested = [];
+  let description = {};
+  const api = createHalClient({ origin, fetcher: async (url, init) => {
+    requested.push([new URL(url).pathname, init.method]);
+    return url.endsWith('openapi.json') ? reply(description) : new Response(null, { status: 204 });
+  } });
+  assert.deepEqual(await api.methods(entry, '/api/ports/'), new Set());
+  description = { paths: { '/api/ports/current/': { delete: {} } } };
+  const renewed = { ...entry };
+  const target = '/api/ports/current/';
+  assert.deepEqual(await api.methods(renewed, target), new Set(['DELETE']));
+  await assert.rejects(api.write(renewed, target, 'DELETE', { body: {} }), { code: 'media_unavailable' });
+  assert.equal((await api.write(renewed, target, 'DELETE')).status, 204);
+  assert.deepEqual(requested, [['/openapi.json', 'GET'], ['/openapi.json', 'GET'], [target, 'DELETE']]);
+});
+
 test('polls a submitted operation on its original HAL member when the receipt link is off-origin', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const boot = '2452bb78-32d4-484a-937c-787a20c0671b';

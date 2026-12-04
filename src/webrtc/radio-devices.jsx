@@ -8,7 +8,9 @@ const systemDefault = { deviceId: "", label: "" }
 
 export function useRadioDevices(audio, microphoneState, onSpeakerChange) {
   const media = globalThis.navigator?.mediaDevices
-  const [{ devices, defaultOutput }, setCatalog] = useState({ devices: [], defaultOutput: undefined })
+  const [{ devices, defaultOutput, knowsMicrophones }, setCatalog] = useState({
+    devices: [], defaultOutput: undefined, knowsMicrophones: false,
+  })
   const [retry, setRetry] = useState(null)
   const [speaker, setSpeaker] = useState(() => {
     const deviceId = readPreference(speakerPreference)
@@ -19,7 +21,6 @@ export function useRadioDevices(audio, microphoneState, onSpeakerChange) {
   const [busy, setBusy] = useState(false)
   const switching = useRef(false)
   const refreshPending = useRef(false)
-  const lastListed = useRef("")
   const watcher = useRef(null)
 
   const apply = useCallback(async (device, manual) => {
@@ -29,7 +30,11 @@ export function useRadioDevices(audio, microphoneState, onSpeakerChange) {
     setBusy(true)
     if (manual) setFailed(false)
     try {
-      const selected = await routeSpeaker(element, media, device)
+      const selected = await routeSpeaker(element, media, device).catch(error => {
+        if (manual || !device?.deviceId || error?.name !== "NotFoundError") throw error
+        setSpeaker(null)
+        return routeSpeaker(element, media, systemDefault)
+      })
       if (audio.current !== element) return
       setRetry(null)
       if (manual) {
@@ -65,7 +70,11 @@ export function useRadioDevices(audio, microphoneState, onSpeakerChange) {
 
   useEffect(() => {
     const observation = watchAudioDevices(media, (visible, defaultOutput, prepare) => {
-      setCatalog({ devices: visible, defaultOutput })
+      setCatalog(previous => ({
+        devices: visible, defaultOutput,
+        // Before access is granted, browsers can hide every microphone ID.
+        knowsMicrophones: previous.knowsMicrophones || visible.some(device => device.kind === "audioinput"),
+      }))
       const element = audio.current
       if (!element?.setSinkId || (!prepare && !element.srcObject)) return
       if (switching.current) {
@@ -74,17 +83,14 @@ export function useRadioDevices(audio, microphoneState, onSpeakerChange) {
       }
       const outputs = visible.filter(device => device.kind === "audiooutput")
       const preferred = choice.current?.deviceId
-      let device = systemDefault
-      if (preferred) {
-        device = outputs.find(output => output.deviceId === preferred)
-        if (device) lastListed.current = preferred
-        else if (outputs.length && lastListed.current === preferred) device = systemDefault
-      } else if (preferred === undefined) {
-        // An empty catalog can mean permission is still pending. Keep the current route.
-        if (!outputs.length) return
-        device = speakerphone(outputs, defaultOutput) ?? systemDefault
+      const selected = outputs.find(output => output.deviceId === preferred)
+      const device = selected ?? (preferred === "" ? systemDefault : speakerphone(outputs, defaultOutput) ?? systemDefault)
+      if (!selected && preferred !== "") {
+        setSpeaker(null)
+      } else if ((element.sinkId ?? "") === device.deviceId) {
+        setSpeaker(choice.current)
       }
-      if (device && (element.sinkId ?? "") !== device.deviceId) void apply(device, false)
+      if ((element.sinkId ?? "") !== device.deviceId) void apply(device, false)
     })
     watcher.current = observation
     return () => {
@@ -114,7 +120,7 @@ export function useRadioDevices(audio, microphoneState, onSpeakerChange) {
   const retryTarget = retry && (retry.explicit ? builtIn : speakerphone(outputs, defaultOutput))
   const retryHandsetSpeaker = retry && retryTarget?.deviceId === retry.deviceId
     ? () => apply(retryTarget, retry.manual) : null
-  return { devices, speaker, busy, failed, retryHandsetSpeaker, changeSpeaker, refresh }
+  return { devices, knowsMicrophones, speaker, busy, failed, retryHandsetSpeaker, changeSpeaker, refresh }
 }
 
 function DeviceSelect({ name, devices, selected, unavailable, unnamed, onChange, disabled, busy, auto, t }) {
@@ -124,7 +130,7 @@ function DeviceSelect({ name, devices, selected, unavailable, unnamed, onChange,
       onChange(auto && id === automatic ? null : devices.find(device => device.deviceId === id) ?? systemDefault)
     }}>
       {auto && <option value={automatic}>{t("radio-device-automatic")}</option>}
-      <option value="">{t("radio-device-default")}</option>
+      <option value="">{t(auto ? "radio-device-default" : "radio-device-automatic")}</option>
       {selected && !(auto && selected === automatic) && !devices.some(device => device.deviceId === selected) &&
         <option value={selected}>{unavailable}</option>}
       {devices.map(({ deviceId, label }, index) => <option key={deviceId} value={deviceId}>

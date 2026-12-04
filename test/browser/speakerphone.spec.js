@@ -13,9 +13,9 @@ const routes = page => page.evaluate(() => window.speakerFixture.routes)
 const captureCount = page => page.evaluate(() => window.radioFixture.state().microphoneRequests)
 const savedChoice = page => page.evaluate(key => localStorage.getItem(key), preference)
 
-async function installHandset(page, { saved = null, gated = false } = {}) {
+async function installHandset(page, { saved = null, gated = false, headsetAvailable = gated, denied = null } = {}) {
   await installRadio(page)
-  await page.addInitScript(({ preference, saved, gated }) => {
+  await page.addInitScript(({ preference, saved, gated, headsetAvailable, denied }) => {
     if (saved !== null && !sessionStorage.getItem("speaker-fixture-seeded")) {
       localStorage.setItem(preference, saved)
       sessionStorage.setItem("speaker-fixture-seeded", "true")
@@ -23,7 +23,7 @@ async function installHandset(page, { saved = null, gated = false } = {}) {
     const receiver = { deviceId: "receiver", groupId: "earpiece", label: "Receiver", kind: "audiooutput" }
     const speaker = { deviceId: "speaker", groupId: "loudspeaker", label: "Speaker", kind: "audiooutput" }
     const headset = { deviceId: "headset", groupId: "usb", label: "USB headset", kind: "audiooutput" }
-    const fixture = { permitted: !gated, defaultOutput: "receiver", routes: [], enumerations: 0 }
+    const fixture = { permitted: !gated, defaultOutput: "receiver", routes: [], enumerations: 0, headsetAvailable, denied }
     window.speakerFixture = fixture
     Object.defineProperty(navigator.mediaDevices, "enumerateDevices", {
       value: async () => {
@@ -32,26 +32,26 @@ async function installHandset(page, { saved = null, gated = false } = {}) {
         const current = fixture.defaultOutput === "speaker" ? speaker : receiver
         return [
           { ...current, deviceId: "default", label: "Default - " + current.label },
-          receiver, speaker, ...(gated ? [headset] : []),
+          receiver, speaker, ...(fixture.headsetAvailable ? [headset] : []),
         ]
       },
     })
     Object.defineProperty(HTMLMediaElement.prototype, "setSinkId", {
       value: async function (id) {
         fixture.routes.push(id)
+        if (fixture.denied === id) throw new DOMException("Output permission denied", "NotAllowedError")
         Object.defineProperty(this, "sinkId", { configurable: true, value: id })
       },
     })
-  }, { preference, saved, gated })
+  }, { preference, saved, gated, headsetAvailable, denied })
 }
 
-async function updateDevices(page, defaultOutput) {
-  await page.evaluate(async (id) => {
-    window.speakerFixture.defaultOutput = id
-    window.speakerFixture.permitted = true
+async function updateDevices(page, defaultOutput, changes = {}) {
+  await page.evaluate(async ({ id, changes }) => {
+    Object.assign(window.speakerFixture, changes, { defaultOutput: id, permitted: true })
     navigator.mediaDevices.dispatchEvent(new Event("devicechange"))
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-  }, defaultOutput)
+  }, { id: defaultOutput, changes })
 }
 
 async function connectHome(page) {
@@ -124,3 +124,49 @@ for (const [label, saved] of [["USB headset", "headset"], ["System default", ""]
     }
   })
 }
+
+for (const missingOnConnect of [true, false]) {
+  test(missingOnConnect ? "a saved speaker missing at connect falls back to Automatic and is restored on replug"
+    : "unplugging the active saved speaker falls back to Automatic and is restored on replug", async ({ page }) => {
+    await installHandset(page, { saved: "headset", gated: true, headsetAvailable: !missingOnConnect })
+    await page.goto("/")
+    test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
+    await connectHome(page)
+    await updateDevices(page, "receiver")
+    const initial = missingOnConnect ? "speaker" : "headset"
+    await expect(sink(page)).toHaveJSProperty("sinkId", initial, { timeout: 2500 })
+    await openNavigationPage(page, "Settings", "Application Settings")
+    const selected = output(page).locator("option:checked")
+    await expect(selected).toHaveText(missingOnConnect ? "Automatic" : "USB headset")
+    expect(await savedChoice(page)).toBe("headset")
+
+    if (!missingOnConnect) await updateDevices(page, "receiver", { headsetAvailable: false })
+    await expect(sink(page)).toHaveJSProperty("sinkId", "speaker", { timeout: 2500 })
+    await expect(selected).toHaveText("Automatic")
+    expect(await savedChoice(page)).toBe("headset")
+
+    await updateDevices(page, "receiver", { headsetAvailable: true })
+    await expect(sink(page)).toHaveJSProperty("sinkId", "headset", { timeout: 2500 })
+    await expect(selected).toHaveText("USB headset")
+    expect(await savedChoice(page)).toBe("headset")
+    expect(await captureCount(page)).toBe(1)
+    expect(await routes(page)).toEqual(missingOnConnect ? ["speaker", "headset"] : ["headset", "speaker", "headset"])
+  })
+}
+
+test("a listed but permission-denied saved speaker retains its preference and is retried after permission returns", async ({ page }) => {
+  await installHandset(page, { saved: "headset", gated: true, denied: "headset" })
+  await page.goto("/")
+  test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
+  await connectHome(page)
+  await updateDevices(page, "receiver")
+  await expect.poll(() => routes(page)).toContain("headset")
+  await expect(sink(page)).toHaveJSProperty("sinkId", "")
+  expect(await routes(page)).not.toContain("speaker")
+  expect(await savedChoice(page)).toBe("headset")
+
+  await updateDevices(page, "receiver", { denied: null })
+  await expect(sink(page)).toHaveJSProperty("sinkId", "headset", { timeout: 2500 })
+  expect(await savedChoice(page)).toBe("headset")
+  expect(await captureCount(page)).toBe(1)
+})

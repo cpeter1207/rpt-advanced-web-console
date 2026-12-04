@@ -42,6 +42,8 @@ export function RadioConnection({ ref, api, entry, scope, portName, sessionsHref
 
   const resetPlayout = useCallback(() => owner.current?.timeline.resetSamples(), [])
   const routing = useRadioDevices(audio, state.microphone, resetPlayout)
+  const microphoneListed = routing.devices.some(device => device.kind === "audioinput" && device.deviceId === microphoneId)
+  const microphoneRoute = routing.knowsMicrophones && !microphoneListed ? "" : microphoneId
   // The grant starts the media handshake. Keep the transmit level through the release fade.
   const transmitting = state.talk === "granted" || state.talk === "leased"
   const gain = (transmitting ? transmitVolume : receiveVolume) / 100
@@ -55,6 +57,7 @@ export function RadioConnection({ ref, api, entry, scope, portName, sessionsHref
   useEffect(() => { if (!preferencesHost) setRecordingShortcut(false) }, [preferencesHost])
 
   useEffect(() => watchShortcut(recordingShortcut ? "" : shortcut, hold), [hold, recordingShortcut, shortcut])
+  useEffect(() => { void owner.current?.selectMicrophone(microphoneRoute) }, [microphoneRoute])
 
   useLayoutEffect(() => {
     setState(idle)
@@ -144,7 +147,7 @@ export function RadioConnection({ ref, api, entry, scope, portName, sessionsHref
     if (event) prepareSpeaker()
     onOpen?.()
     owner.current = session
-    void session.selectMicrophone(microphoneId)
+    void session.selectMicrophone(microphoneRoute)
     session.connect("transceive")
   }
 
@@ -225,7 +228,7 @@ export function RadioConnection({ ref, api, entry, scope, portName, sessionsHref
         }} /> {t("radio-toggle-ptt")}</label></p>
       </div>
 
-      {browserRtc && <RadioDevices routing={routing} microphoneId={microphoneId} t={t}
+      {browserRtc && <RadioDevices routing={routing} microphoneId={state.closed ? microphoneRoute : state.microphoneDeviceId ?? microphoneRoute} t={t}
         onMicrophoneChange={id => {
           setMicrophoneId(id)
           writePreference("rpt-console-microphone", id)

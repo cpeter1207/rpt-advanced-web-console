@@ -12,6 +12,7 @@ const requestBody = (schema = { type: "object" }) => ({ content: {
 
 export async function installRadio(page, {
   statusSnapshot, denyMicrophone = false, protocolAccounts = false, steadyMicrophone = false,
+  microphoneDevices,
 } = {}) {
   const owner = root + "configuration/ports/" + port + "/";
   await installFixture(page, { statusSnapshot, resources: {
@@ -35,7 +36,7 @@ export async function installRadio(page, {
     } },
   } })
 
-  await page.addInitScript(({ denyMicrophone, steadyMicrophone }) => {
+  await page.addInitScript(({ denyMicrophone, steadyMicrophone, microphoneDevices }) => {
     let peer, control, timing, answer, offeredDirection, audio, microphone, consolePeer
     const BrowserPeer = window.RTCPeerConnection
     if (BrowserPeer) {
@@ -49,6 +50,11 @@ export async function installRadio(page, {
     let local = [], generation = "1", grant = 0, microphoneRequests = 0
     let sentReady = false, blocked = false
     const requests = [], releases = [], leases = [], captureOptions = []
+    if (microphoneDevices) Object.defineProperty(navigator.mediaDevices, "enumerateDevices", {
+      value: async () => microphoneRequests ? microphoneDevices.map(deviceId => ({
+        deviceId, label: deviceId, kind: "audioinput",
+      })) : [],
+    })
     const stream = (steady = false) => {
       audio ??= new AudioContext()
       audio.resume().catch(() => {})
@@ -66,6 +72,10 @@ export async function installRadio(page, {
         captureOptions.push(options)
         if (denyMicrophone && microphoneRequests === 1) {
           throw new DOMException("Fixture permission denial", "NotAllowedError")
+        }
+        const preferred = options.audio?.deviceId?.exact
+        if (preferred && microphoneDevices && !microphoneDevices.includes(preferred)) {
+          throw new DOMException("Fixture microphone unplugged", "NotFoundError")
         }
         const input = stream(steadyMicrophone)
         microphone = input.getAudioTracks()[0]
@@ -142,6 +152,14 @@ export async function installRadio(page, {
       candidates: () => local.map((candidate, sequence) => ({ candidate, sequence })),
       answer: () => answer,
       close: () => peer?.close(),
+      setMicrophoneDevices(devices, endTrack = false) {
+        microphoneDevices = devices
+        if (endTrack) {
+          microphone.stop()
+          microphone.dispatchEvent(new Event("ended"))
+        }
+        navigator.mediaDevices.dispatchEvent(new Event("devicechange"))
+      },
       isMicrophoneStream: stream => stream.getAudioTracks().includes(microphone),
       isRemoteAudioStream: stream => stream.getAudioTracks().includes(consolePeer?.getReceivers()[0]?.track),
       grants: () => {
@@ -185,7 +203,7 @@ export async function installRadio(page, {
           processedOutput: Boolean(output && output !== microphone), outputEnabled: Boolean(output?.enabled) }
       },
     }
-  }, { denyMicrophone, steadyMicrophone })
+  }, { denyMicrophone, steadyMicrophone, microphoneDevices })
   let generation = "1"
   const session = () => ({
     port_id: port, session_id: "fixture-session", ice_generation: generation, phase: "pending",

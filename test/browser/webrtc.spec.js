@@ -907,6 +907,39 @@ test("Diagnostics aligns a matching codec meter after same-port navigation", asy
   await verifyReceiverMeter(page, true)
 })
 
+test("Radio uses Automatic while a saved microphone is unplugged and restores it on return", async ({ page }) => {
+  const preference = "rpt-console-microphone"
+  const saved = "USB microphone"
+  const builtIn = "Built-in microphone"
+  await installRadio(page, { microphoneDevices: [builtIn] })
+  await page.addInitScript(({ preference, saved }) => localStorage.setItem(preference, saved), { preference, saved })
+  await page.goto("/?port=" + port)
+  test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
+  await radioButton(page, "Connect").click()
+  const talk = radioButton(page, "Push to Talk")
+  await expect(talk).toBeEnabled()
+  const microphone = page.getByRole("combobox", { name: "Microphone input", exact: true })
+  const requestedDevices = () => page.evaluate(() => window.radioFixture.state().captureOptions
+    .map(({ audio }) => audio.deviceId?.exact ?? ""))
+  await openNavigationPage(page, "Settings", "Application Settings")
+  await expect(microphone.locator("option:checked")).toHaveText("Automatic")
+  expect(await requestedDevices()).toEqual([saved, ""])
+
+  await page.evaluate(devices => window.radioFixture.setMicrophoneDevices(devices), [saved, builtIn])
+  await expect.poll(requestedDevices).toEqual([saved, "", saved])
+  await expect(microphone.locator("option:checked")).toHaveText(saved)
+
+  await page.evaluate(() => window.radioFixture.setMicrophoneDevices([], true))
+  await expect.poll(requestedDevices).toEqual([saved, "", saved, ""])
+  await expect(microphone.locator("option:checked")).toHaveText("Automatic")
+  expect(await page.evaluate(key => localStorage.getItem(key), preference)).toBe(saved)
+  await page.evaluate(devices => window.radioFixture.setMicrophoneDevices(devices), [saved])
+  await expect.poll(requestedDevices).toEqual([saved, "", saved, "", saved])
+  await expect(microphone.locator("option:checked")).toHaveText(saved)
+  await openNavigationPage(page, "Home")
+  await expect(talk).toBeEnabled()
+})
+
 async function verifyReceiverMeter(page, navigate) {
   const streamHref = "/api/v1/status/stream/"
   const ownership = []
@@ -1185,7 +1218,7 @@ test("Radio selects audio devices without opening a microphone until connected",
   await expect(radio.getByRole("button", { name: "Push to Talk", exact: true })).toBeEnabled()
   expect((await state()).captureOptions).toEqual([{ audio: { ...captureAudio, deviceId: { exact: "test-input" } } }])
   await openRadioPreferences(page)
-  await input.selectOption({ label: "System default" })
+  await input.selectOption({ label: "Automatic" })
   await expect.poll(async () => (await state()).captureOptions).toEqual([
     { audio: { ...captureAudio, deviceId: { exact: "test-input" } } }, { audio: captureAudio },
   ])
@@ -1362,7 +1395,7 @@ test("microphone permission reveals selectable audio devices", async ({ page }) 
   const output = page.getByRole("combobox", { name: "Speaker output" })
   const state = () => page.evaluate(() => window.radioFixture.state())
   await expect(input).toBeDisabled()
-  await expect(input.locator("option:checked")).toHaveText("System default")
+  await expect(input.locator("option:checked")).toHaveText("Automatic")
   await expect(output).toHaveCount(0)
   expect((await state()).microphoneRequests).toBe(0)
 

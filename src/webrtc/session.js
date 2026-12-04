@@ -67,6 +67,7 @@ export class RadioSession {
   view() {
     return {
       phase: this.#phase, direction: this.#direction, microphone: this.#micState,
+      microphoneDeviceId: this.#microphoneId,
       closed: this.#closed, talk: this.talk.state,
       canTalk: this.#usable() && this.#micReady() && (this.talk.canStart() || this.#releaseTimer !== undefined),
       canRestart: Boolean(this.#session && !this.#updating && !this.#closed && this.#peer?.restartIce &&
@@ -421,9 +422,15 @@ export class RadioSession {
       const media = this.browser.mediaDevices
       if (!media?.getUserMedia) throw new Error("microphone-unavailable")
       const audio = { ...rawMicrophoneAudio, echoCancellation: true }
-      if (this.#microphoneId) audio.deviceId = { exact: this.#microphoneId }
       this.#preferDuplexAudioSession()
-      stream = await media.getUserMedia({ audio })
+      const deviceId = this.#microphoneId
+      try {
+        stream = await media.getUserMedia({ audio: deviceId ? { ...audio, deviceId: { exact: deviceId } } : audio })
+      } catch (error) {
+        if (signal.aborted || !deviceId || !["NotFoundError", "OverconstrainedError"].includes(error?.name)) throw error
+        this.#microphoneId = ""
+        stream = await media.getUserMedia({ audio })
+      }
       const [track] = stream.getAudioTracks()
       if (signal.aborted || track?.readyState !== "live") {
         for (const candidate of stream.getTracks()) candidate.stop()
@@ -444,6 +451,10 @@ export class RadioSession {
           this.#transmitAudio = undefined
           this.#mic = undefined
           this.#micState = "ended"
+          if (this.#microphoneId) {
+            void this.selectMicrophone("")
+            return
+          }
           this.#restoreAudioSession()
           this.#emit()
         }, { once: true, signal })

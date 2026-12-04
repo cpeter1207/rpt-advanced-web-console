@@ -441,10 +441,14 @@ test('read-only scan lists allow viewing without claiming write access', async (
 
 test('a rejected memory save keeps its edited frequency until the operator retries', async ({ page }) => {
   const calls = await rigFixture(page);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
   let rejected = 0;
-  await page.route('**/configuration/site/memories/', route => {
+  await page.route('**/configuration/site/memories/', async route => {
     if (route.request().method() !== 'PATCH' || rejected > 0) return route.fallback();
     rejected++;
+    started.resolve();
+    await release.promise;
     return route.fulfill({ status: 422, json: { error: 'invalid_configuration' } });
   });
   await page.goto('/?view=configuration&task=memories');
@@ -464,7 +468,15 @@ test('a rejected memory save keeps its edited frequency until the operator retri
 
   await frequency.fill('444.5');
   await expect(feedback).toHaveCount(0);
-  await save.press('Enter');
+  try {
+    await save.press('Enter');
+    await started.promise;
+    await expect(save).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeVisible();
+  } finally {
+    release.resolve();
+  }
   await expect(dialog.getByRole('alert')).toBeVisible();
   await expect(frequency).toHaveValue('444.5');
   expect(rejected).toBe(1);

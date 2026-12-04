@@ -1,22 +1,23 @@
 import worklet from './voice-capture-worklet.js?url';
 
-const captureRate = 8000;
 export const recordingSeconds = 45;
 
-export async function startVoiceCapture(onFull) {
+export async function startVoiceCapture(onFull, { sampleRate = 8000, unprocessed = false } = {}) {
   const devices = navigator.mediaDevices;
   if (!devices?.getUserMedia) throw new Error('capture_unavailable');
-  const stream = await devices.getUserMedia({ audio: { channelCount: 1 } });
+  const audio = { channelCount: 1 };
+  if (unprocessed) Object.assign(audio, { autoGainControl: false, echoCancellation: false, noiseSuppression: false });
+  const stream = await devices.getUserMedia({ audio });
   let context;
   let active = true;
   let count = 0;
   try {
-    context = new AudioContext();
+    context = sampleRate === 8000 ? new AudioContext() : new AudioContext({ sampleRate });
     await context.audioWorklet.addModule(worklet);
     const source = context.createMediaStreamSource(stream);
     const capture = new AudioWorkletNode(context, 'voice-capture', { numberOfOutputs: 0 });
-    const samples = new Int16Array(captureRate * recordingSeconds);
-    const step = context.sampleRate / captureRate;
+    const samples = new Int16Array(sampleRate * recordingSeconds);
+    const step = context.sampleRate / sampleRate;
     let phase = 0;
     let sum = 0;
     let total = 0;
@@ -28,6 +29,7 @@ export async function startVoiceCapture(onFull) {
       capture.disconnect();
       stream.getTracks().forEach(track => track.stop());
       void context.close();
+      if (!count) return;
       const bytes = new Uint8Array(count * 2);
       const view = new DataView(bytes.buffer);
       for (let index = 0; index < count; index++) view.setInt16(index * 2, samples[index], true);
@@ -35,7 +37,7 @@ export async function startVoiceCapture(onFull) {
       for (let start = 0; start < bytes.length; start += 16384) {
         text += String.fromCharCode(...bytes.subarray(start, start + 16384));
       }
-      return btoa(text);
+      return { pcm: btoa(text), sampleRate };
     };
     capture.port.onmessage = event => {
       if (!active) return;

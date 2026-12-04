@@ -159,7 +159,7 @@ export function VoiceInbox({ api, entry, t, onInboxChanged }) {
     <MessageTable api={api} inbox={inbox} items={items.filter(item => !item.saved)} title={t('voice-inbox')} open={open} t={t} />
     <MessageTable api={api} inbox={inbox} items={items.filter(item => item.saved)} title={t('voice-saved')} open={open} t={t} />
     {action?.key === 'deposit' && <VoiceRecordingDialog t={t} title={t('voice-deposit')} submitLabel={t('voice-send')}
-      submit={(fields, clip) => api.write(entry, deposits, 'POST', { body: { number: fields.get('number'), pcm_s16le_8000: clip } })}
+      submit={(fields, { pcm }) => api.write(entry, deposits, 'POST', { body: { number: fields.get('number'), pcm_s16le_8000: pcm } })}
       close={sent => {
       setAction(undefined);
       setSent(sent);

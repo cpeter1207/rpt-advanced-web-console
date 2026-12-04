@@ -5,7 +5,8 @@ import { Feedback } from '../configuration/resource.jsx';
 import { HalError } from '../hal/client.js';
 import { startVoiceCapture } from './voice-capture.js';
 
-export function VoiceRecordingDialog({ title, submitLabel, submit, close, t, children, alternate, alternateBusy = false }) {
+export function VoiceRecordingDialog({ title, submitLabel, submit, close, t, children, alternate, alternateBusy = false,
+  prepareCapture }) {
   const [soundFile, setSoundFile] = useState(Boolean(alternate));
   const [capturing, setCapturing] = useState(false);
   const [clip, setClip] = useState();
@@ -34,7 +35,9 @@ export function VoiceRecordingDialog({ title, submitLabel, submit, close, t, chi
     setError(undefined);
     setClip(undefined);
     try {
-      const stop = await startVoiceCapture(finished);
+      const options = await prepareCapture?.();
+      if (!active.current) return;
+      const stop = await startVoiceCapture(finished, options);
       if (!active.current) { stop(); return; }
       recorder.current = stop;
       setCapturing(true);

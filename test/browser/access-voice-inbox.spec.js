@@ -566,10 +566,17 @@ test('Messages clears a genuine audio failure when the same player can play agai
   await panel.getByRole('button', { name: 'Close mailbox', exact: true }).press('Enter');
 });
 
-async function installVoiceCapture(page, denyFirst = false) {
-  await page.addInitScript(deny => {
-    const capture = { requests: [], chunks: 0, signalChunks: 0 };
+async function installVoiceCapture(page, denyFirst = false, input = {}) {
+  await page.addInitScript(({ denyFirst, input }) => {
+    const capture = { requests: [], sampleRates: [], chunks: 0, signalChunks: 0 };
     window.voiceFixtureCapture = capture;
+    const Context = window.AudioContext;
+    window.AudioContext = class extends Context {
+      constructor(options) {
+        super(options);
+        capture.sampleRates.push(this.sampleRate);
+      }
+    };
     const Worklet = window.AudioWorkletNode;
     window.AudioWorkletNode = class extends Worklet {
       constructor(...options) {
@@ -583,10 +590,11 @@ async function installVoiceCapture(page, denyFirst = false) {
     };
     Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async options => {
       capture.requests.push(options);
-      if (deny && capture.requests.length === 1) throw new DOMException('Fixture microphone denied', 'NotAllowedError');
-      const context = new AudioContext();
+      if (denyFirst && capture.requests.length === 1) throw new DOMException('Fixture microphone denied', 'NotAllowedError');
+      const context = new Context(input.sampleRate ? { sampleRate: input.sampleRate } : undefined);
       await context.resume();
       const source = context.createOscillator();
+      if (input.tone) source.frequency.value = input.tone;
       const level = context.createGain();
       const sink = context.createMediaStreamDestination();
       level.gain.value = 0.1;
@@ -595,7 +603,7 @@ async function installVoiceCapture(page, denyFirst = false) {
       capture.track = sink.stream.getAudioTracks()[0];
       return sink.stream;
     } });
-  }, denyFirst);
+  }, { denyFirst, input });
 }
 
 test('Messages requests microphone access only on Record and sends completed private audio', async ({ page }) => {
@@ -630,7 +638,7 @@ test('Messages requests microphone access only on Record and sends completed pri
   expect(samples.some(sample => sample !== 0)).toBe(true);
 });
 
-for (const scope of ['site', 'port']) {
+for (const [scope, sampleRate] of [['site', 48000], ['port', 8000]]) {
   test('Periodic Announcements records and saves only to the selected ' + scope, async ({ page }) => {
     const site = mount + '/configuration/site/';
     const selected = mount + '/configuration/ports/' + port + '/';
@@ -656,14 +664,18 @@ for (const scope of ['site', 'port']) {
     };
     const saves = [];
     const upload = scope === 'site';
+    const wideband = sampleRate === 48000;
     const configurationWrites = [];
     const announcementCreate = { requestBody: { content: { 'application/hal+json': { schema: {
       type: 'object', title: 'announcement', properties: { key: { type: 'string' }, configuration: { type: 'object', properties: {
         file_contents: { type: 'string', maxLength: 4096 },
       } } },
     } } } } };
+    const captureCreate = wideband ? { requestBody: { content: { 'application/hal+json': { schema: {
+      type: 'object', properties: { pcm_s16le_8000: { type: 'string' }, pcm_s16le_48000: { type: 'string' } },
+    } } } } } : create;
     await installAccessFixture(page, { 'rpt:recorded-announcements': link(createHref) }, {
-      [routePath]: { get: {}, post: create },
+      [routePath]: { get: {}, post: captureCreate },
       [collection.slice(mount.length)]: { get: {}, ...(upload && { post: announcementCreate }) },
     }, roll);
     await page.route('**' + collection, route => {
@@ -671,7 +683,7 @@ for (const scope of ['site', 'port']) {
       configurationWrites.push(route.request().postDataJSON());
       return route.fulfill({ status: 400 });
     });
-    await installVoiceCapture(page);
+    await installVoiceCapture(page, false, wideband ? { sampleRate: 44100, tone: 6000 } : {});
     await page.route('**' + createHref, route => {
       const request = route.request();
       expect(request.method()).toBe('POST');
@@ -732,12 +744,28 @@ for (const scope of ['site', 'port']) {
     await expect(dialog).toHaveCount(0);
     expect(saves).toHaveLength(1);
     expect(configurationWrites).toEqual([]);
-    const { pcm_s16le_8000: pcm, ...fields } = saves[0];
+    const captureField = 'pcm_s16le_' + sampleRate;
+    expect(Object.keys(saves[0]).filter(key => key.startsWith('pcm_s16le_'))).toEqual([captureField]);
+    const { [captureField]: pcm, ...fields } = saves[0];
     expect(fields).toEqual(scope === 'port' ? { port, member: id, minutes: 17 } : { minutes: 17 });
+    expect(await page.evaluate(() => window.voiceFixtureCapture.requests)).toEqual(Array(2).fill({
+      audio: { channelCount: 1, autoGainControl: false, echoCancellation: false, noiseSuppression: false },
+    }));
     const samples = Buffer.from(pcm, 'base64');
     expect(samples.length).toBeGreaterThan(100);
     expect(samples.length % 2).toBe(0);
     expect(samples.some(value => value !== 0)).toBe(true);
+    if (wideband) {
+      expect(await page.evaluate(() => window.voiceFixtureCapture.sampleRates)).toEqual([48000, 48000]);
+      const signal = Array.from({ length: samples.length / 2 }, (_, index) => samples.readInt16LE(index * 2));
+      const first = signal.findIndex(value => Math.abs(value) > 100);
+      const last = signal.findLastIndex(value => Math.abs(value) > 100);
+      const rises = signal.slice(first + 1, last + 1).filter((value, index) =>
+        value > 0 && signal[first + index] <= 0).length;
+      const measured = rises * sampleRate / (last - first);
+      expect(measured).toBeGreaterThan(5600);
+      expect(measured).toBeLessThan(6400);
+    }
     await expect(page.getByText(id, { exact: true })).toHaveCount(0);
   });
 }

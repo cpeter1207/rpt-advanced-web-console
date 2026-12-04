@@ -401,9 +401,13 @@ function CollectionSettings({ resource, task, member, title, api, entry, t, labe
     {!columns && addButton}
     {visible && creating && announcementCapture ? <VoiceRecordingDialog title={addTitle} submitLabel={t('config-saved-submit')}
       t={t} alternate={newEditor} alternateBusy={uploadSaving} close={saved => { close(); if (saved) setVersion(value => value + 1); }}
-      submit={(fields, clip) => api.write(entry, announcementCapture, 'POST', { body: {
+      prepareCapture={async () => {
+        const schema = await api.requestSchema(entry, announcementCapture, 'POST');
+        return { sampleRate: Object.hasOwn(schema?.properties ?? {}, 'pcm_s16le_48000') ? 48000 : 8000, unprocessed: true };
+      }}
+      submit={(fields, { pcm, sampleRate }) => api.write(entry, announcementCapture, 'POST', { body: {
         ...(scope !== 'site' && { port: scope }), member: fields.get('announcement') || undefined,
-        minutes: Number(fields.get('minutes')), pcm_s16le_8000: clip,
+        minutes: Number(fields.get('minutes')), ['pcm_s16le_' + sampleRate]: pcm,
       } })}>
       <label>{t('voice-announcement')}<select name="announcement">
         <option value="">{t('voice-new-announcement')}</option>

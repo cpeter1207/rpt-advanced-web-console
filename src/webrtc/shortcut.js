@@ -64,6 +64,13 @@ export function storeToggleTalk(enabled) { writePreference(togglePreference, Str
 
 export function createTalkHold(getSession) {
   let active
+  function release(source, key, immediate) {
+    if (!active || (source !== undefined && source !== active.source) ||
+        (key !== undefined && key !== active.key)) return
+    const { session } = active
+    active = undefined
+    session.stopTalk({ immediate })
+  }
   return {
     start(source, key) {
       if (active) return false
@@ -78,13 +85,8 @@ export function createTalkHold(getSession) {
     forget(source) {
       if (active?.source === source) active = undefined
     },
-    stop(source, key) {
-      if (!active || (source !== undefined && source !== active.source) ||
-          (key !== undefined && key !== active.key)) return
-      const { session } = active
-      active = undefined
-      session.stopTalk()
-    },
+    stop: (source, key) => release(source, key, false),
+    cancel: (source, key) => release(source, key, true),
   }
 }
 
@@ -96,7 +98,7 @@ export function watchShortcut(shortcut, hold) {
 
   function cancel() {
     heldKey = undefined
-    hold.stop()
+    hold.cancel()
   }
 
   function consume(event) {

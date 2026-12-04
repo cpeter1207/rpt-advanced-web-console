@@ -749,7 +749,7 @@ for (const [scope, sampleRate] of [['site', 48000], ['port', 8000]]) {
     const { [captureField]: pcm, ...fields } = saves[0];
     expect(fields).toEqual(scope === 'port' ? { port, member: id, minutes: 17 } : { minutes: 17 });
     expect(await page.evaluate(() => window.voiceFixtureCapture.requests)).toEqual(Array(2).fill({
-      audio: { channelCount: 1, autoGainControl: false, echoCancellation: false, noiseSuppression: false },
+      audio: { channelCount: 1, autoGainControl: false, echoCancellation: false, noiseSuppression: false, voiceIsolation: false },
     }));
     const samples = Buffer.from(pcm, 'base64');
     expect(samples.length).toBeGreaterThan(100);
@@ -758,13 +758,19 @@ for (const [scope, sampleRate] of [['site', 48000], ['port', 8000]]) {
     if (wideband) {
       expect(await page.evaluate(() => window.voiceFixtureCapture.sampleRates)).toEqual([48000, 48000]);
       const signal = Array.from({ length: samples.length / 2 }, (_, index) => samples.readInt16LE(index * 2));
-      const first = signal.findIndex(value => Math.abs(value) > 100);
-      const last = signal.findLastIndex(value => Math.abs(value) > 100);
-      const rises = signal.slice(first + 1, last + 1).filter((value, index) =>
-        value > 0 && signal[first + index] <= 0).length;
-      const measured = rises * sampleRate / (last - first);
-      expect(measured).toBeGreaterThan(5600);
-      expect(measured).toBeLessThan(6400);
+      const blockSize = 128;
+      let strongest = [];
+      let energy = 0;
+      // Check the tone in a steady block without counting silent capture gaps as low pitch.
+      for (let start = 0; start + blockSize <= signal.length; start += blockSize) {
+        const block = signal.slice(start, start + blockSize);
+        const power = block.reduce((sum, sample) => sum + sample ** 2, 0);
+        if (power > energy) { strongest = block; energy = power; }
+      }
+      const phase = 2 * Math.PI * 6000 / sampleRate;
+      const sine = strongest.reduce((sum, sample, index) => sum + sample * Math.sin(index * phase), 0);
+      const cosine = strongest.reduce((sum, sample, index) => sum + sample * Math.cos(index * phase), 0);
+      expect(2 * (sine ** 2 + cosine ** 2) / (blockSize * energy)).toBeGreaterThan(0.8);
     }
     await expect(page.getByText(id, { exact: true })).toHaveCount(0);
   });

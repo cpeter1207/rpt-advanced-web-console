@@ -53,6 +53,7 @@ async function installIOSPlayback(page, { failSource = false, requireSpeakerGest
     }
 
     prototype.createMediaStreamSource = function (stream) {
+      if (window.radioFixture.isMicrophoneStream(stream)) return createSource.call(this, stream)
       const bridge = record(this)
       if (!bridge.input) attempts.push(bridge)
       bridge.input = stream
@@ -209,7 +210,7 @@ test("iOS Speaker bridges the remote track and Receiver restores the original", 
       await secondDerived.dispose()
     }
     expect(await page.evaluate(() => window.radioFixture.state().captureOptions)).toEqual([
-      { audio: { autoGainControl: false, echoCancellation: false } },
+      { audio: { autoGainControl: false, echoCancellation: false, noiseSuppression: false, voiceIsolation: false } },
     ])
     expect(await captures(page)).toBe(1)
     expect(sessionCreates).toBe(1)

@@ -53,6 +53,30 @@ class Peer extends EventTarget {
   close() { this.closed = true }
 }
 
+class CaptureContext extends EventTarget {
+  state = "running"
+  currentTime = 0
+  ramps = []
+  values = []
+  output = { enabled: false, stop() { this.ended = true } }
+
+  createMediaStreamSource() {
+    return { connect: node => node, disconnect() {} }
+  }
+  createGain() {
+    return { connect: node => node, disconnect() {}, gain: {
+      cancelScheduledValues() {},
+      setValueAtTime: (value, time) => this.values.push({ value, time }),
+      linearRampToValueAtTime: (gain, time) => this.ramps.push({ gain, time }),
+    } }
+  }
+  createMediaStreamDestination() {
+    return { stream: { getAudioTracks: () => [this.output] } }
+  }
+  async resume() { this.state = "running" }
+  async close() { this.state = "closed" }
+}
+
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 async function until(action) {
   let remaining = 200
@@ -63,6 +87,7 @@ async function until(action) {
 function fixture(getIceServers) {
   const writes = []
   const peer = new Peer()
+  const audioContexts = []
   let generation = "1", gets = 0, microphones = 0, hold
   const member = "/session/"
   const candidates = "/candidates/"
@@ -94,10 +119,15 @@ function fixture(getIceServers) {
     api, entry: {}, scope: "port", sessionsHref: "/sessions/", getIceServers,
     browser: {
       page, window: new EventTarget(), createPeer: (configuration) => Object.assign(peer, { configuration }),
+      createAudioContext() {
+        const context = new CaptureContext()
+        audioContexts.push(context)
+        return context
+      },
       mediaDevices: { getUserMedia: async () => { microphones++; return { getTracks: () => [track], getAudioTracks: () => [track] } } },
     },
   })
-  return { owner, writes, peer, track, page, microphones: () => microphones, hold: pending => { hold = pending } }
+  return { owner, writes, peer, track, page, audioContexts, microphones: () => microphones, hold: pending => { hold = pending } }
 }
 
 test("initial radio setup settles on a deadline or disconnect before a peer exists", async (t) => {
@@ -412,7 +442,7 @@ test("closing an in-flight offer retires the late admitted session", async () =>
 })
 
 test("page hiding releases an active microphone and ICE restart requires a fresh Ready and action", async () => {
-  const { owner, writes, peer, page, track, microphones } = fixture()
+  const { owner, writes, peer, page, track, microphones, audioContexts } = fixture()
   try {
     await owner.connect("transceive")
     await until(() => peer.remoteDescription)
@@ -423,7 +453,7 @@ test("page hiding releases an active microphone and ICE restart requires a fresh
     assert.equal(microphones(), 1)
     owner.startTalk()
     control.receive({ type: "talk_granted", grant: "1", epoch: "1" })
-    assert.equal(peer.sending, track)
+    assert.equal(peer.sending, audioContexts.at(-1).output)
     page.hidden = true
     page.dispatchEvent(new Event("visibilitychange"))
     assert.equal(track.enabled, false)
@@ -525,7 +555,7 @@ test("a failed control send leaves the talk request idle and retryable", async (
   }
 })
 
-const captureOptions = { autoGainControl: false, echoCancellation: false }
+const captureOptions = { autoGainControl: false, echoCancellation: false, noiseSuppression: false, voiceIsolation: false }
 
 test("selecting a microphone before connecting waits for transceive admission", async (t) => {
   const { owner, peer } = fixture()
@@ -541,7 +571,7 @@ test("selecting a microphone before connecting waits for transceive admission", 
 })
 
 test("changing an active microphone releases talk and retires the old track before capture", async (t) => {
-  const { owner, peer, track } = fixture()
+  const { owner, peer, track, audioContexts } = fixture()
   t.after(() => owner.close())
   await owner.connect("transceive")
   await until(() => peer.remoteDescription)
@@ -550,7 +580,7 @@ test("changing an active microphone releases talk and retires the old track befo
   await until(() => owner.view().canTalk)
   owner.startTalk()
   control.receive({ type: "talk_granted", grant: "1", epoch: "1" })
-  assert.equal(peer.sending, track)
+  assert.equal(peer.sending, audioContexts.at(-1).output)
 
   const replacement = Object.assign(new EventTarget(), { readyState: "live", stop() { this.readyState = "ended" } })
   const acquire = t.mock.method(owner.browser.mediaDevices, "getUserMedia", async () => {
@@ -558,6 +588,8 @@ test("changing an active microphone releases talk and retires the old track befo
     assert.equal(track.enabled, false)
     assert.equal(track.readyState, "ended")
     assert.equal(peer.sending, null)
+    assert.equal(audioContexts[0].state, "closed")
+    assert.equal(audioContexts[0].output.ended, true)
     return { getAudioTracks: () => [replacement], getTracks: () => [replacement] }
   })
   await owner.selectMicrophone("headset")
@@ -922,7 +954,7 @@ test("a rejected RTP sender retires the grant and mutes without sending a lease"
 })
 
 test("a rejected sender from a stopped transmission cannot cancel the next grant", async () => {
-  const { owner, peer, track } = fixture()
+  const { owner, peer, track, audioContexts } = fixture()
   const pendingSender = Promise.withResolvers()
   let first = true
   peer.replaceTrack = async nextTrack => {
@@ -952,7 +984,7 @@ test("a rejected sender from a stopped transmission cannot cancel the next grant
     await pause(0)
     assert.equal(owner.view().talk, "granted")
     assert.equal(track.enabled, true)
-    assert.equal(peer.sending, track)
+    assert.equal(peer.sending, audioContexts.at(-1).output)
     assert.deepEqual(timing.sent, [])
     assert.deepEqual(control.sent.filter(({ type }) => type === "release_talk"), [
       { type: "release_talk", grant: "1", epoch: "1" },
@@ -1011,11 +1043,53 @@ test("a failed timing send expires the lease and releases the grant", async (t) 
   }
 })
 
+test("normal release fades for one frame and rapid re-press cancels the queued unkey", async (t) => {
+  const state = fixture()
+  const { owner, peer, track, audioContexts } = state
+  t.after(() => { owner.close(); peer.channels.control?.finishClosing() })
+  const { control } = await leaseTalk(state)
+  assert.notEqual(peer.sending, track, "sender must use the gain-controlled track")
+  const [context] = audioContexts
+  const releases = () => control.sent.filter(({ type }) => type === "release_talk")
+  assert.equal(peer.sending, context.output)
+  assert.deepEqual(context.ramps, [{ gain: 1, time: 0.02 }])
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+
+  context.currentTime = 0.020
+  owner.stopTalk()
+  assert.equal(track.enabled, true)
+  assert.equal(context.output.enabled, true)
+  assert.deepEqual(context.ramps.at(-1), { gain: 0, time: 0.04 })
+  assert.deepEqual(releases(), [])
+  t.mock.timers.tick(5)
+  context.currentTime = 0.025
+  assert.equal(owner.startTalk(), true)
+  assert.ok(Math.abs(context.values.at(-1).value - 0.75) < 0.001)
+  t.mock.timers.tick(20)
+  assert.deepEqual(releases(), [])
+  assert.equal(track.enabled, true)
+
+  context.currentTime = 0.05
+  owner.stopTalk()
+  t.mock.timers.tick(19)
+  assert.equal(context.output.enabled, true)
+  assert.deepEqual(releases(), [])
+  t.mock.timers.tick(1)
+  assert.equal(track.enabled, false)
+  assert.equal(context.output.enabled, false)
+  assert.deepEqual(releases(), [{ type: "release_talk", grant: "1", epoch: "1" }])
+})
+
 test("suspending active media stops leases and releases PTT whenever the control channel remains open", async (t) => {
   const transitions = [
     ["microphone ended", ({ track }) => {
       track.readyState = "ended"
       track.dispatchEvent(new Event("ended"))
+    }, true],
+    ["the browser interrupts the transmit audio context", ({ audioContexts }) => {
+      const context = audioContexts.at(-1)
+      context.state = "interrupted"
+      context.dispatchEvent(new Event("statechange"))
     }, true],
     ["ICE checking again", ({ peer }) => {
       peer.iceConnectionState = "checking"

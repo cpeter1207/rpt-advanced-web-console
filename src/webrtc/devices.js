@@ -1,3 +1,10 @@
+export const rawMicrophoneAudio = Object.freeze({
+  autoGainControl: false,
+  echoCancellation: false,
+  noiseSuppression: false,
+  voiceIsolation: false,
+})
+
 /** Observe only devices exposed to this document. Enumeration does not open a capture stream. */
 export function watchAudioDevices(media, update) {
   let revision = 0

@@ -10,7 +10,9 @@ const requestBody = (schema = { type: "object" }) => ({ content: {
   "application/json": { schema },
 } })
 
-export async function installRadio(page, { statusSnapshot, denyMicrophone = false, protocolAccounts = false } = {}) {
+export async function installRadio(page, {
+  statusSnapshot, denyMicrophone = false, protocolAccounts = false, steadyMicrophone = false,
+} = {}) {
   const owner = root + "configuration/ports/" + port + "/";
   await installFixture(page, { statusSnapshot, resources: {
     ...(protocolAccounts && { [owner]: { id: port, configuration: { name: "2 m repeater" }, _links: {
@@ -33,7 +35,7 @@ export async function installRadio(page, { statusSnapshot, denyMicrophone = fals
     } },
   } })
 
-  await page.addInitScript(({ denyMicrophone }) => {
+  await page.addInitScript(({ denyMicrophone, steadyMicrophone }) => {
     let peer, control, timing, answer, offeredDirection, audio, microphone, consolePeer
     const BrowserPeer = window.RTCPeerConnection
     if (BrowserPeer) {
@@ -47,10 +49,10 @@ export async function installRadio(page, { statusSnapshot, denyMicrophone = fals
     let local = [], generation = "1", grant = 0, microphoneRequests = 0
     let sentReady = false, blocked = false
     const requests = [], releases = [], leases = [], captureOptions = []
-    const stream = () => {
+    const stream = (steady = false) => {
       audio ??= new AudioContext()
       audio.resume().catch(() => {})
-      const oscillator = audio.createOscillator()
+      const oscillator = steady ? audio.createConstantSource() : audio.createOscillator()
       const gain = audio.createGain()
       const output = audio.createMediaStreamDestination()
       gain.gain.value = 0.04
@@ -65,7 +67,7 @@ export async function installRadio(page, { statusSnapshot, denyMicrophone = fals
         if (denyMicrophone && microphoneRequests === 1) {
           throw new DOMException("Fixture permission denial", "NotAllowedError")
         }
-        const input = stream()
+        const input = stream(steadyMicrophone)
         microphone = input.getAudioTracks()[0]
         return input
       },
@@ -140,6 +142,7 @@ export async function installRadio(page, { statusSnapshot, denyMicrophone = fals
       candidates: () => local.map((candidate, sequence) => ({ candidate, sequence })),
       answer: () => answer,
       close: () => peer?.close(),
+      isMicrophoneStream: stream => stream.getAudioTracks().includes(microphone),
       grants: () => {
         const id = String(++grant)
         control.send(JSON.stringify({ type: "talk_granted", grant: id, epoch: id }))
@@ -164,9 +167,13 @@ export async function installRadio(page, { statusSnapshot, denyMicrophone = fals
           },
         }))
       },
-      state: () => ({ offeredDirection, microphoneRequests, captureOptions, microphoneEnabled: microphone?.enabled, requests, releases, leases }),
+      state: () => {
+        const output = consolePeer?.getSenders().find(sender => sender.track?.kind === "audio")?.track
+        return { offeredDirection, microphoneRequests, captureOptions, microphoneEnabled: microphone?.enabled, requests, releases, leases,
+          processedOutput: Boolean(output && output !== microphone), outputEnabled: Boolean(output?.enabled) }
+      },
     }
-  }, { denyMicrophone })
+  }, { denyMicrophone, steadyMicrophone })
   let generation = "1"
   const session = () => ({
     port_id: port, session_id: "fixture-session", ice_generation: generation, phase: "pending",

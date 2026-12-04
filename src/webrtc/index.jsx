@@ -51,7 +51,7 @@ export function RadioConnection({ ref, api, entry, scope, portName, sessionsHref
   useLayoutEffect(() => {
     setState(idle)
     return () => {
-      hold.stop()
+      hold.cancel()
       const session = owner.current
       owner.current = null
       session?.close()
@@ -109,7 +109,7 @@ export function RadioConnection({ ref, api, entry, scope, portName, sessionsHref
   }, [bridged, volume])
 
   function disconnect() {
-    hold.stop()
+    hold.cancel()
     const session = owner.current
     if (session && !session.view().closed) session.close()
     else if (connectRequested) cancelConnectRequest?.()
@@ -213,7 +213,7 @@ export function RadioConnection({ ref, api, entry, scope, portName, sessionsHref
         </div>
         <p><label><input className="hardware-switch" type="checkbox" checked={toggleTalk} onChange={event => {
           const enabled = event.target.checked
-          hold.stop()
+          hold.cancel()
           setToggleTalk(enabled)
           storeToggleTalk(enabled)
         }} /> {t("radio-toggle-ptt")}</label></p>
@@ -279,12 +279,12 @@ export function RadioConnection({ ref, api, entry, scope, portName, sessionsHref
             try {
               event.currentTarget.setPointerCapture(event.pointerId)
             } catch {
-              hold.stop("pointer", event.pointerId)
+              hold.cancel("pointer", event.pointerId)
             }
           }}
           onPointerUp={event => hold.stop("pointer", event.pointerId)}
-          onPointerCancel={event => hold.stop("pointer", event.pointerId)}
-          onLostPointerCapture={event => hold.stop("pointer", event.pointerId)}
+          onPointerCancel={event => hold.cancel("pointer", event.pointerId)}
+          onLostPointerCapture={event => hold.cancel("pointer", event.pointerId)}
           onKeyDown={event => {
             if (toggleTalk || (event.key !== "Enter" && event.key !== " ") ||
                 event.ctrlKey || event.altKey || event.metaKey) return
@@ -296,7 +296,7 @@ export function RadioConnection({ ref, api, entry, scope, portName, sessionsHref
             event.preventDefault()
             hold.stop("button", event.key)
           }}
-          onBlur={() => hold.stop()}
+          onBlur={() => hold.cancel()}
           onClick={event => {
             if (!toggleTalk) return
             if (hold.owns("toggle")) {

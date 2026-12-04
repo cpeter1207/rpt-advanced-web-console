@@ -1,12 +1,12 @@
 import worklet from './voice-capture-worklet.js?url';
+import { rawMicrophoneAudio } from '../webrtc/devices.js';
 
 export const recordingSeconds = 45;
 
 export async function startVoiceCapture(onFull, { sampleRate = 8000, unprocessed = false } = {}) {
   const devices = navigator.mediaDevices;
   if (!devices?.getUserMedia) throw new Error('capture_unavailable');
-  const audio = { channelCount: 1 };
-  if (unprocessed) Object.assign(audio, { autoGainControl: false, echoCancellation: false, noiseSuppression: false });
+  const audio = { channelCount: 1, ...(unprocessed && rawMicrophoneAudio) };
   const stream = await devices.getUserMedia({ audio });
   let context;
   let active = true;

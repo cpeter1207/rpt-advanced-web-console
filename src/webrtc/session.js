@@ -1,6 +1,8 @@
 import { CandidateRound } from "./candidates.js"
+import { rawMicrophoneAudio } from "./devices.js"
 import { PlayoutTimeline } from "./playout.js"
 import { coordinate, Talk } from "./talk.js"
+import { createTransmitAudio, transmitRampMs } from "./transmit-audio.js"
 
 const PROTOCOL = "rptadv.webrtc.v1"
 const HANDSHAKE_TIMEOUT = 20_000
@@ -25,6 +27,7 @@ export class RadioSession {
   #stream
   #receiver
   #mic
+  #transmitAudio
   #microphoneId = ""
   #capture
   #micState = "idle"
@@ -33,6 +36,7 @@ export class RadioSession {
   #now
   #timer
   #talkTimer
+  #releaseTimer
   #updating = false
   #closed = false
 
@@ -41,6 +45,7 @@ export class RadioSession {
   constructor({ api, entry, scope, sessionsHref, getIceServers, onChange, onUnauthorized, browser = {
     page: globalThis.document, window: globalThis.window, mediaDevices: globalThis.navigator?.mediaDevices,
     createPeer: config => new RTCPeerConnection(config),
+    createAudioContext: () => new AudioContext(),
   } }) {
     Object.assign(this, { api, entry, scope, sessionsHref, getIceServers, onChange, onUnauthorized, browser })
     this.#now = () => performance.now()
@@ -49,7 +54,11 @@ export class RadioSession {
       control: message => this.#send(this.#control, message, controlLimit),
       timing: message => this.#send(this.#timing, message, 512),
       microphone: enabled => this.#sendMic(enabled),
-      change: () => this.#emit(),
+      change: () => {
+        // The controller uses the first RTP packet to observe the clock. Keep it silent.
+        if (this.talk.state === "leased") this.#transmitAudio.rampTo(1)
+        this.#emit()
+      },
     })
   }
 
@@ -57,7 +66,7 @@ export class RadioSession {
     return {
       phase: this.#phase, direction: this.#direction, microphone: this.#micState,
       closed: this.#closed, talk: this.talk.state,
-      canTalk: this.#usable() && this.#micReady() && this.talk.canStart(),
+      canTalk: this.#usable() && this.#micReady() && (this.talk.canStart() || this.#releaseTimer !== undefined),
       canRestart: Boolean(this.#session && !this.#updating && !this.#closed && this.#peer?.restartIce &&
         this.#control.readyState !== "closed" && this.#timing.readyState !== "closed"),
       receiver: this.#receiver, stream: this.#stream,
@@ -130,10 +139,13 @@ export class RadioSession {
         this.#peer.addEventListener(event, () => this.#sync(), { signal })
       }
       page?.addEventListener("visibilitychange", () => {
-        if (page.hidden) this.stopTalk()
+        if (page.hidden) this.talk.stop()
         this.#sync()
       }, { signal })
       window?.addEventListener("pagehide", () => this.close(), { signal })
+      window?.addEventListener("blur", () => {
+        if (this.#releaseTimer !== undefined) this.talk.stop()
+      }, { signal })
       mediaDevices?.addEventListener?.("devicechange", () => this.timeline.resetSamples(), { signal })
       this.#timer = setInterval(() => this.#step(), 150)
       this.#talkTimer = setInterval(() => {
@@ -298,8 +310,9 @@ export class RadioSession {
       // Ordered control can deliver the first anchor before the local timing channel opens.
       this.timeline.bind(message.reference)
     } else if (message?.type === "talk_granted" || message?.type === "observed_rtp") {
-      if ((!this.#usable() || !this.#micReady()) && ["requested", "granted", "leased"].includes(this.talk.state)) {
-        this.stopTalk()
+      if ((!this.#usable() || !this.#micReady() || !this.#transmitAudio?.running) &&
+          ["requested", "granted", "leased"].includes(this.talk.state)) {
+        this.talk.stop()
       }
       this.talk.receive(message)
     }
@@ -363,7 +376,9 @@ export class RadioSession {
     this.#microphoneId = deviceId
     this.#capture?.abort()
     this.#micState = "idle"
-    this.stopTalk()
+    this.talk.stop()
+    this.#transmitAudio?.close()
+    this.#transmitAudio = undefined
     this.#mic?.stop()
     this.#mic = undefined
     await this.openMicrophone()
@@ -375,29 +390,38 @@ export class RadioSession {
     const { signal } = capture
     this.#micState = "requesting"
     this.#emit()
+    let stream, context
     try {
       const media = this.browser.mediaDevices
       if (!media?.getUserMedia) throw new Error("microphone-unavailable")
-      const audio = { autoGainControl: false, echoCancellation: false }
+      const audio = { ...rawMicrophoneAudio }
       if (this.#microphoneId) audio.deviceId = { exact: this.#microphoneId }
-      const stream = await media.getUserMedia({ audio })
+      stream = await media.getUserMedia({ audio })
       const [track] = stream.getAudioTracks()
       if (signal.aborted || track?.readyState !== "live") {
         for (const candidate of stream.getTracks()) candidate.stop()
         if (!signal.aborted) this.#micState = "unavailable"
       } else {
+        context = this.browser.createAudioContext()
+        const transmitAudio = createTransmitAudio(context, stream, track)
+        this.#transmitAudio = transmitAudio
         this.#mic = track
-        track.enabled = false
+        context.addEventListener("statechange", () => {
+          if (!transmitAudio.running && this.#sending) this.talk.stop()
+        }, { signal })
+        transmitAudio.resume()
         track.addEventListener("ended", () => {
           capture.abort()
-          this.stopTalk()
+          this.talk.stop()
+          transmitAudio.close()
+          this.#transmitAudio = undefined
           this.#mic = undefined
           this.#micState = "ended"
           this.#emit()
         }, { once: true, signal })
         track.addEventListener("mute", () => {
           this.#micState = "muted"
-          this.stopTalk()
+          this.talk.stop()
         }, { signal })
         track.addEventListener("unmute", () => {
           this.#micState = "ready"
@@ -406,27 +430,57 @@ export class RadioSession {
         this.#micState = track.muted ? "muted" : "ready"
       }
     } catch (error) {
+      for (const track of stream?.getTracks() ?? []) track.stop()
+      if (context) {
+        if (this.#transmitAudio) this.#transmitAudio.close()
+        else void context.close().catch(() => {})
+        this.#transmitAudio = this.#mic = undefined
+      }
       if (!signal.aborted) this.#micState = error?.name === "NotAllowedError" ? "denied" : "unavailable"
     }
     this.#emit()
   }
 
   #sendMic(enabled) {
-    if (!this.#mic) return
-    this.#mic.enabled = enabled
+    if (!enabled) {
+      this.#cancelRelease()
+      this.#transmitAudio?.cut()
+    }
+    if (!this.#transmitAudio) return
     if (enabled === this.#sending) return
+    if (enabled) this.#transmitAudio.enable()
     this.#sending = enabled
     const operation = ++this.#microphoneChange
-    this.#audio.sender.replaceTrack(enabled ? this.#mic : null).catch(() => {
+    this.#audio.sender.replaceTrack(enabled ? this.#transmitAudio.track : null).catch(() => {
       if (!this.#closed && enabled && operation === this.#microphoneChange) this.talk.stop("expired")
     })
   }
 
   startTalk() {
-    return this.view().canTalk && this.talk.start()
+    if (!this.view().canTalk) return false
+    this.#transmitAudio.resume()
+    if (this.#releaseTimer === undefined) return this.talk.start()
+    this.#cancelRelease()
+    this.#transmitAudio.rampTo(1)
+    this.#emit()
+    return true
   }
 
-  stopTalk() { this.talk.stop() }
+  #cancelRelease() {
+    clearTimeout(this.#releaseTimer)
+    this.#releaseTimer = undefined
+  }
+
+  stopTalk({ immediate = false } = {}) {
+    if (immediate || !this.#usable() || this.talk.state !== "leased" || !this.#transmitAudio?.running) {
+      this.talk.stop()
+      return
+    }
+    if (this.#releaseTimer !== undefined) return
+    this.#transmitAudio.rampTo(0)
+    this.#releaseTimer = setTimeout(() => this.talk.stop(), transmitRampMs)
+    this.#emit()
+  }
 
   #fail(error) {
     if (this.#closed) return
@@ -455,6 +509,8 @@ export class RadioSession {
     this.#capture?.abort()
     clearInterval(this.#timer)
     clearInterval(this.#talkTimer)
+    this.#transmitAudio?.close()
+    this.#transmitAudio = undefined
     this.#mic?.stop()
     this.#mic = this.#receiver = this.#stream = undefined
     this.#micState = "idle"

@@ -3,7 +3,7 @@ import { expect, test } from "./runner.js"
 import { homeHeading, homeActionName, openHomePortActions, openNavigationPage, openPortConfiguration } from "./fixture.js"
 import { collection, installRadio, member, port } from "./radio-fixture.js"
 
-const captureAudio = { autoGainControl: false, echoCancellation: false }
+const captureAudio = { autoGainControl: false, echoCancellation: false, noiseSuppression: false, voiceIsolation: false }
 const radioButton = (page, name) => page.getByRole("region", { name: "Radio connection", exact: true })
   .getByRole("button", { name, exact: true })
 
@@ -140,6 +140,92 @@ test("radio uses timed PTT without a status socket where browser WebRTC is avail
   await closed
   await expect(page.getByText("Disconnected", { exact: true })).toBeVisible()
   expect(sockets).toEqual([])
+})
+
+test("PTT ramps the outgoing audio over one frame after the observed RTP grant", async ({ page }) => {
+  await installRadio(page, { steadyMicrophone: true })
+  await page.addInitScript(() => {
+    const Context = window.AudioContext
+    window.pttEnvelope = []
+    window.pttSamples = []
+    window.AudioContext = class extends Context {
+      createMediaStreamSource(stream) {
+        this.microphoneGraph = window.radioFixture.isMicrophoneStream(stream)
+        return super.createMediaStreamSource(stream)
+      }
+      createGain() {
+        const node = super.createGain()
+        if (!this.microphoneGraph) return node
+        const set = node.gain.setValueAtTime.bind(node.gain)
+        const ramp = node.gain.linearRampToValueAtTime.bind(node.gain)
+        let start
+        node.gain.setValueAtTime = (gain, time) => {
+          start = time
+          return set(gain, time)
+        }
+        node.gain.linearRampToValueAtTime = (gain, end) => {
+          window.pttEnvelope.push({ gain, end, duration: end - start })
+          return ramp(gain, end)
+        }
+        const worklet = URL.createObjectURL(new Blob([
+          "class PttProbe extends AudioWorkletProcessor { process(inputs) { " +
+          "const samples = inputs[0]?.[0]; if (samples) this.port.postMessage({ currentFrame, sampleRate, samples }); " +
+          "return true; } } registerProcessor('ptt-probe', PttProbe);",
+        ], { type: "text/javascript" }))
+        void this.audioWorklet.addModule(worklet).then(() => {
+          const probe = new AudioWorkletNode(this, "ptt-probe", { numberOfOutputs: 0 })
+          probe.port.onmessage = event => window.pttSamples.push(event.data)
+          node.connect(probe)
+          window.pttProbeReady = true
+        }).finally(() => URL.revokeObjectURL(worklet))
+        return node
+      }
+    }
+  })
+  await page.goto("/?port=" + port)
+  test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
+  await radioButton(page, "Connect").press("Enter")
+  const talk = radioButton(page, "Push to Talk")
+  const state = () => page.evaluate(() => window.radioFixture.state())
+  await expect(talk).toBeEnabled()
+  await page.waitForFunction(() => window.pttProbeReady)
+  expect(await state()).toMatchObject({ microphoneEnabled: false, outputEnabled: false })
+
+  await holdKey(page, talk)
+  await expect.poll(async () => (await state()).requests.length).toBe(1)
+  await page.evaluate(() => window.radioFixture.grants())
+  await page.waitForFunction(() => Number.isInteger(window.radioFixture.observation()?.rtpTimestamp))
+  expect(await state()).toMatchObject({ processedOutput: true, outputEnabled: true, microphoneEnabled: true })
+  expect(await page.evaluate(() => window.pttEnvelope)).toEqual([])
+  expect(await page.evaluate(() => Math.max(...window.pttSamples.slice(-4)
+    .flatMap(({ samples }) => Array.from(samples, Math.abs))))).toBe(0)
+  expect((await state()).captureOptions).toEqual([{ audio: captureAudio }])
+
+  await page.evaluate(() => window.radioFixture.observe())
+  await expect.poll(() => page.evaluate(() => window.pttEnvelope.map(event => event.gain))).toEqual([1])
+  await page.keyboard.up("Enter")
+  await expect.poll(() => page.evaluate(() => window.pttEnvelope.map(event => event.gain))).toEqual([1, 0])
+  await expect.poll(async () => (await state()).releases.length).toBe(1)
+  for (const { duration } of await page.evaluate(() => window.pttEnvelope)) {
+    expect(duration).toBeCloseTo(0.020, 6)
+  }
+  expect(await state()).toMatchObject({ microphoneEnabled: false, outputEnabled: false })
+  const [rising, falling] = await page.evaluate(() => {
+    const sampleAt = time => {
+      for (const { currentFrame, sampleRate, samples } of window.pttSamples) {
+        const index = Math.round(time * sampleRate) - currentFrame
+        if (index >= 0 && index < samples.length) return samples[index]
+      }
+      return 0
+    }
+    return window.pttEnvelope.map(({ end }) => [0.25, 0.50, 0.70].map(progress => sampleAt(end - 0.020 * (1 - progress))))
+  })
+  expect(rising[0]).toBeGreaterThan(0)
+  expect(rising[1]).toBeGreaterThan(rising[0])
+  expect(rising[2]).toBeGreaterThan(rising[1])
+  expect(falling[0]).toBeGreaterThan(falling[1])
+  expect(falling[1]).toBeGreaterThan(falling[2])
+  expect(falling[2]).toBeGreaterThan(0)
 })
 
 test("keyboard playback volume changes the receiving audio independently of controller gain", async ({ page }) => {

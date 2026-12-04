@@ -40,7 +40,7 @@ export function useClock(interval, pausedAt) {
   return pausedAt ?? now;
 }
 
-export function StatusTable({ caption, visibleCaption, entries, display, headers = ['status-column-detail'] }) {
+export function StatusTable({ caption, visibleCaption, entries, display, headers }) {
   const [labelHeader, valueHeader] = headers;
   return <table className="status-table">
     <caption>{visibleCaption ? caption : <span className="status-table-caption">{caption}</span>}</caption>

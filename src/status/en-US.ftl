@@ -104,7 +104,6 @@ status-registrations = Account registrations
 status-system-resources = Site resources
 status-feed-denied = Access to this status view was denied.
 status-refreshed = Status snapshot refreshed.
-status-column-detail = Detail
 status-column-indicator = Indicator
 status-column-signal = Signal
 status-column-reading = Reading

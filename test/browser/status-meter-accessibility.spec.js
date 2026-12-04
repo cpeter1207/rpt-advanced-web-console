@@ -89,6 +89,10 @@ test("denied diagnostics retires frozen meter values and the spoken readout", as
 test("Diagnostics keeps the selected stage frozen and resumes its latest sample", async ({ page }) => {
   await pauseMeterClock(page);
   const streamHref = "/api/v1/status/stream/";
+  const peer = "allstarlink:123456";
+  const egress = "link:" + peer + ":egress";
+  const codecKey = egress + ":codec_input:mono";
+  const entity = { type: "link", id: peer, generation: "1" };
   let stream;
   let cut;
   await page.routeWebSocket("**" + streamHref + "**", socket => {
@@ -102,6 +106,13 @@ test("Diagnostics keeps the selected stage frozen and resumes its latest sample"
           meterSample(providerStage, -20, snapshot.monotonic_ms),
           meterSample(stationStage, -32, snapshot.monotonic_ms),
         ]);
+        const owner = snapshot.status.ports[port];
+        owner.links = { [peer]: { type: "allstarlink", node: 123456, state: "connected", connection_generation: "1" } };
+        owner.graphs[egress] = {
+          chain_id: egress, direction: "egress", entity, graph_generation: "1",
+          stages: [{ id: "codec_input", state: "active", signals: ["mono"] }],
+        };
+        owner.meters[codecKey] = { ...meterSample("codec_input", -26, snapshot.monotonic_ms), chain_id: egress, entity };
         cut = { ...snapshot, _links: { "rpt:status-stream": { href: streamHref } } };
         return cut;
       }
@@ -152,4 +163,16 @@ test("Diagnostics keeps the selected stage frozen and resumes its latest sample"
   await expect(readout).toHaveText(frozenReadout);
   await read.press("Enter");
   await expect(readout).toContainText(/Peak \(dBFS\)[\s\u2068\u2069]+-9/);
+
+  await stagePicker.focus();
+  await stagePicker.selectOption(codecKey);
+  await expect(stagePicker).toBeFocused();
+  await expect(stagePicker.locator("option:checked")).toHaveText(/link:allstarlink:123456:egress.*codec_input/);
+  await expect(meter).toHaveAttribute("aria-valuetext", "-26");
+  await expect(panel.getByRole("table", { name: "Audio meter readings" }).getByRole("columnheader"))
+    .toHaveText(["Meter", "Level"]);
+  await read.press("Enter");
+  await expect(read).toBeFocused();
+  await expect(readout).toContainText("codec_input");
+  await expect(readout).toContainText(/Peak \(dBFS\)[\s\u2068\u2069]+-26/);
 });

@@ -3194,7 +3194,9 @@ test('Radio cancels pending DTMF before submission when leaving the selected por
   const checkingOwner = Promise.withResolvers();
   const release = Promise.withResolvers();
   let holdOwner = false;
+  let ownerReads = 0;
   await page.route('**' + portStatusPath, async route => {
+    ownerReads++;
     if (holdOwner) {
       holdOwner = false;
       checkingOwner.resolve();
@@ -3205,10 +3207,13 @@ test('Radio cancels pending DTMF before submission when leaving the selected por
   await page.goto('/?port=' + portId);
   const digits = page.getByRole('textbox', { name: 'DTMF sequence', exact: true });
   await digits.fill('*70#');
+  const initialReads = ownerReads;
   holdOwner = true;
   try {
     await digits.press('Enter');
     await checkingOwner.promise;
+    await page.getByRole('button', { name: 'Send DTMF', exact: true }).press('Space');
+    expect(ownerReads).toBe(initialReads + 1);
     const canceled = page.waitForEvent('requestfailed', request => new URL(request.url()).pathname === portStatusPath);
     await page.evaluate(() => {
       history.pushState({}, '', '/');

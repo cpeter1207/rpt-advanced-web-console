@@ -2277,7 +2277,7 @@ test('a stale credential save requires a fresh deliberate password replacement',
   ]);
 });
 
-async function hashCredentials(page, replacement, { stale = false } = {}) {
+async function hashCredentials(page, replacement, { stale = false, lockConfigured = true } = {}) {
   const target = sitePath + 'command/settings/credentials/';
   const profile = profilePath('command-credentials');
   const schema = schemaPath('command-credentials');
@@ -2312,7 +2312,7 @@ async function hashCredentials(page, replacement, { stale = false } = {}) {
       return route.fulfill({ status: 202, json: { desired_revision: 'fixture-' + revision } });
     }
     return route.fulfill({ headers: { ETag: validator(revision) }, json: {
-      meta: { credentials: { lock_configured: true, unlock_configured: true }, secrets_state: 'ready' },
+      meta: { credentials: { lock_configured: lockConfigured, unlock_configured: true }, secrets_state: 'ready' },
       _links: { self: link(target), profile: link(profile) },
     } });
   });
@@ -2375,6 +2375,27 @@ test('a stale DTMF lock credential requires entering the hash again after review
     { ...change, etag: validator(1) }, { ...change, etag: validator(2) },
   ]);
   await expect(input).toHaveCount(0);
+});
+
+test('keeping an unconfigured DTMF lock credential discards an invalid draft without saving', async ({ page }) => {
+  const calls = await hashCredentials(page, undefined, { lockConfigured: false });
+  const lock = page.getByRole('group', { name: 'DTMF lock credential hash', exact: true });
+  const field = lock.getByRole('combobox');
+  const input = lock.getByLabel('DTMF lock credential hash', { exact: true });
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  await expect(lock.getByText('Credential unconfigured', { exact: true })).toBeVisible();
+  await field.selectOption('replace');
+  await input.fill('incomplete-hash');
+  await save.press('Enter');
+  await expect(page.getByRole('alert').getByRole('button', { name: 'DTMF lock credential hash', exact: true })).toBeVisible();
+
+  await field.selectOption('omit');
+  await expect(input).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await save.press('Enter');
+  await expect(save).toBeEnabled();
+  await expect(lock.getByText('Credential unconfigured', { exact: true })).toBeVisible();
+  expect(calls).toEqual([]);
 });
 
 const menuItem = (page, name) => page.getByRole('menuitem', { name, exact: true });

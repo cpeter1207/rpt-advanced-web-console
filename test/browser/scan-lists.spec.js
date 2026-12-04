@@ -142,6 +142,45 @@ test('clearing regional scan priority updates only that field, then clears it in
   ] }]);
 });
 
+test('a rejected scan list write keeps the edited priority for an explicit retry', async ({ page }) => {
+  const calls = await scanLists(page);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const rejected = [];
+  await page.route('**' + target, async route => {
+    const request = route.request();
+    if (request.method() !== 'PATCH' || rejected.length) return route.fallback();
+    rejected.push({ etag: request.headers()['if-match'], patch: request.postDataJSON() });
+    started.resolve();
+    await release.promise;
+    return route.fulfill({ status: 422, json: { error: 'invalid_configuration' } });
+  });
+  const dialog = await listAction(page, 'regional', 'Edit');
+  const priority = dialog.getByRole('spinbutton', { name: 'Priority', exact: true });
+  await priority.fill('1');
+  try {
+    await save(dialog).press('Enter');
+    await started.promise;
+    await expect(save(dialog)).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeVisible();
+  } finally {
+    release.resolve();
+  }
+  await expect(dialog.getByRole('alert')).toContainText('The controller could not accept this request.');
+  await expect(priority).toHaveValue('1');
+  expect(calls).toHaveLength(0);
+
+  await save(dialog).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(row(page, 'regional').getByRole('cell').nth(2)).toHaveText('1');
+  const expected = [{ etag: '"scans-draft"', patch: [
+    { op: 'replace', path: '/configuration/regional/priority', value: 1 },
+  ] }];
+  expect(rejected).toEqual(expected);
+  expect(calls).toEqual(expected);
+});
+
 test('clearing a scan priority override restores the site value after saving the modal', async ({ page }) => {
   const calls = await scanLists(page, 4);
   const dialog = await listAction(page, inheritedName, 'Edit');

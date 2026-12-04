@@ -1606,7 +1606,7 @@ const fixtureOutgoingCall = '4234893f-26ae-4f44-b908-7725df34e642';
 
 async function installPortManagement(page, syntheticReplacement, {
   dtmf = false, staleCredential = false, phoneAccount = true, outboundPhone = false, rig = false, connectionStatus = false, legacyBulkActions = false,
-  permanentGroups = false, rigModel,
+  permanentGroups = false, localGroupMembers = ['55555', '55554'], rigModel,
 } = {}) {
   let revision = 1;
   let ownerGeneration = 3;
@@ -1619,7 +1619,7 @@ async function installPortManagement(page, syntheticReplacement, {
   const groupEffectivePath = effectivePath(groupsPath);
   const localGroup = {
     id: '2b733568-8a34-4d4f-a5a4-f572b4431e82', key: 'local-crew',
-    configuration: { group_name: 'Local crew', remote_node: ['55555', '55554'] },
+    configuration: { group_name: 'Local crew', remote_node: localGroupMembers },
   };
   const siteGroup = {
     id: '7c0d2b28-0701-415e-a05c-b641b3216dbd', key: 'site-net',
@@ -2164,6 +2164,40 @@ test('permanent link dialog omits Link Group without the port relation', async (
   const dialog = page.getByRole('dialog', { name: /Connect Permanent Link/i });
   await expect(dialog.getByRole('combobox', { name: 'Operating mode', exact: true })).toBeVisible();
   await expect(dialog.getByRole('combobox', { name: 'Link Group', exact: true })).toHaveCount(0);
+});
+
+test('an EchoLink group rejects out-of-range nodes and retains only one copy of an existing member', async ({ page }) => {
+  const { groupWrites, operations } = await installPortManagement(page, undefined, {
+    connectionStatus: true, phoneAccount: false, permanentGroups: true, localGroupMembers: ['3005712'],
+  });
+  await page.goto('/?view=configuration&task=accounts&port=' + portId);
+  await chooseAccountAction(page, 'EchoLink', 'Connect Permanent Link');
+  const dialog = page.getByRole('dialog', { name: /Connect Permanent Link/i });
+  await dialog.getByRole('combobox', { name: 'Link Group', exact: true }).selectOption({ label: 'Local crew' });
+  const number = dialog.getByRole('textbox', { name: /Node number/i });
+  const submit = dialog.getByRole('button', { name: /^(Connect|Connect Permanent Link)$/i });
+  await expect(submit).toBeEnabled();
+  for (const invalid of ['0', '4294967296']) {
+    await number.fill(invalid);
+    await submit.press('Enter');
+    await expect(number).toHaveAttribute('aria-invalid', 'true');
+    expect(groupWrites).toHaveLength(0);
+    expect(operations).toHaveLength(0);
+  }
+
+  await number.fill('05712');
+  await submit.press('Enter');
+  await expect(dialog.getByText('This node is already in the selected group.', { exact: true })).toBeVisible();
+  expect(groupWrites).toHaveLength(0);
+  expect(operations).toHaveLength(0);
+
+  await number.fill('5713');
+  await submit.press('Enter');
+  await expect(dialog.getByText(/Active revision.*fixture-2/)).toBeVisible();
+  expect(groupWrites.map(({ body }) => body)).toEqual([
+    [{ op: 'add', path: '/configuration/remote_node', value: ['3005712', '3005713'] }],
+  ]);
+  expect(operations).toHaveLength(0);
 });
 
 for (const group of [

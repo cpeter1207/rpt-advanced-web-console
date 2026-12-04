@@ -26,6 +26,7 @@ const { SpeechVoiceSetting } = await app.ssrLoadModule('/src/configuration/speec
 const { CodecOrder } = await app.ssrLoadModule('/src/configuration/codec-order.jsx');
 const { accountStatus, accountConnectionOptions, AccountOperationFeedback } =
   await app.ssrLoadModule('/src/configuration/account-connections.jsx');
+const { Diagnostics } = await app.ssrLoadModule('/src/status/index.jsx');
 const { readScheduleTime, writeScheduleTime } = await app.ssrLoadModule('/src/configuration/schedule-builder.jsx');
 const localized = key => key;
 const render = (Component, props) => renderToStaticMarkup(createElement(Component, { ...props, t: localized }));
@@ -246,6 +247,28 @@ test('account operation receipts display a public fallback for an unrecognized s
   }));
   assert.match(feedback, /connections-receipt config-not-set/u);
   assert.doesNotMatch(feedback, /vendor-specific/u);
+});
+
+test('diagnostics render monitored and new link types, output status, and unnamed records without displaying UUIDs', () => {
+  const id = '9b3ce41d-fbbf-41b7-93d0-8a4c0e6cfa31';
+  const other = 'aae11ef6-7a96-4779-93d3-e2c1a2eb3357';
+  const page = render(Diagnostics, { portId: 'local', status: {
+    phase: 'snapshot', cut: { status: {
+      site: { resources: { network: { interfaces: { [id]: { rx_bps: '12000' } } } } },
+      ports: { local: {
+        equipment: { relay: { name: 'Power relay', requested_on: true } },
+        telemetry: { [id]: { category: 'courtesy' } },
+        links: { [id]: { type: 'allstarlink', name: 'Monitor', mode: 'monitor', media: { samples: [{ packets: 4 }] } },
+          [other]: { type: 'fixture-link-provider', state: 'connected' } },
+      } },
+    } },
+  } });
+  for (const title of ['status-equipment-outputs', 'status-unnamed-telemetry', 'status-unnamed-interface',
+    'status-other-links', 'status-unnamed-peer', 'status-media-sample']) assert(page.includes(title));
+  assert.match(page, /<td>RCV<\/td>/u);
+  assert.match(page, /<td>4<\/td>/u);
+  assert(!page.includes(id));
+  assert(!page.includes(other));
 });
 
 test('equipment source selectors preserve existing pins and omit unavailable or incompatible devices', () => {

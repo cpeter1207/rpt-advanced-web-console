@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { expect, test } from './runner.js';
-import { accountMenu, chooseAccountAction, installFixture, openConfigurationTask } from './fixture.js';
+import { accountMenu, chooseAccountAction, installFixture, openConfigurationTask, port } from './fixture.js';
 
 const { $defs } = JSON.parse(readFileSync(new URL('../../contracts/repeater-management.schema.json', import.meta.url), 'utf8'));
 const api = '/api/v1/';
@@ -115,6 +115,97 @@ function shortWav() {
   wav.writeUInt32LE(wav.length - 44, 40);
   return wav;
 }
+
+test('editing an inherited Message Part reloads a concurrent site change before a port-only save', async ({ page }) => {
+  const owner = api + 'configuration/ports/' + port + '/';
+  const collection = owner + 'telemetry/messages/';
+  const effective = collection.replace('/configuration/', '/effective/');
+  const siteCollection = site + 'telemetry/messages/';
+  const id = '71243aed-cc06-435b-9c90-18a53528de52';
+  const key = 'net-notice';
+  const source = siteCollection + id + '/';
+  const profile = api + 'profiles/message/';
+  const schema = api + 'schemas/message/';
+  const openapi = api + 'openapi.json';
+  const original = { name: 'Net notice', content: 'The net begins soon.', bindings: { operator: 'node.name' } };
+  const changed = 'The 2 m net begins soon.';
+  const updatedSiteText = 'The site net begins in five minutes.';
+  const effectiveMessage = { ...original };
+  const meta = { configuration_revision: 'port-message-1' };
+  const resource = { id, key, meta, _links: { profile: link(profile), 'rpt:source': link(source) } };
+  const form = { ...object({ configuration: $defs.message }), $defs: messageDefinitions };
+  const create = { ...form, title: 'message-collection-create', required: ['key', 'configuration'],
+    properties: { ...form.properties, key: { type: 'string' } } };
+  const writes = [];
+  await installFixture(page, { resources: {
+    [api]: { _links: { 'rpt:site': link(site), 'rpt:ports': link(api + 'configuration/ports/'), describedby: link(openapi) } },
+    [site]: { configuration: { name: 'Fixture station', multiport: true }, _links: { 'rpt:messages': link(siteCollection) } },
+    [owner]: { id: port, key: 'two-meters', configuration: { name: '2 m repeater', inherit_from: 'site' },
+      _links: { 'rpt:messages': link(collection) } },
+    [siteCollection]: { meta, _links: { item: [link(source)] } },
+    [source]: { ...resource, configuration: effectiveMessage, _links: { profile: link(profile), self: link(source) } },
+    [effective]: { meta, _links: { item: [link(effective + id + '/')] } },
+    [effective + id + '/']: { ...resource, effective: effectiveMessage },
+    [profile]: { profile: 'message', _links: { describedby: link(schema) } },
+    [schema]: form,
+    [openapi]: { servers: [{ url: api }], paths: { '/configuration/ports/{port}/telemetry/messages/': { get: {}, post: {
+      parameters: [{ in: 'header', name: 'If-Match', required: true }],
+      requestBody: { content: { 'application/hal+json': { schema: create } } },
+    } } } },
+  } });
+  page.on('request', request => {
+    if (request.method() !== 'GET' && new URL(request.url()).pathname.startsWith(api)) {
+      writes.push({ url: new URL(request.url()).pathname, method: request.method(), etag: request.headers()['if-match'],
+        body: request.postDataJSON() });
+    }
+  });
+  await page.route('**' + collection, route => {
+    if (route.request().method() === 'POST') {
+      if (meta.configuration_revision === 'port-message-1') {
+        meta.configuration_revision = 'port-message-2';
+        effectiveMessage.content = updatedSiteText;
+        return route.fulfill({ status: 412, json: { error: 'precondition_failed' } });
+      }
+      return route.fulfill({ status: 201, json: { desired_revision: 'port-message-3' } });
+    }
+    return route.fulfill({ headers: { ETag: '"' + meta.configuration_revision + '"' },
+      json: { meta, configuration: { members: [] },
+        _links: { self: link(collection), 'rpt:effective': link(effective), item: [] } } });
+  });
+
+  await page.goto('/?view=configuration&port=' + port);
+  const parts = await openConfigurationTask(page, 'Station', 'Message Parts');
+  const table = parts.getByRole('table', { name: 'Message Parts', exact: true });
+  await expect(table.getByRole('rowheader', { name: original.name, exact: true })).toBeVisible();
+  await chooseAccountAction(page, original.name, 'Edit', table);
+  const dialog = page.getByRole('dialog', { name: original.name, exact: true });
+  const text = dialog.getByRole('textbox', { name: 'Message text', exact: true });
+  const save = dialog.getByRole('button', { name: 'Save', exact: true });
+  await expect(dialog.getByText('Saving applies the changes to this port.', { exact: true })).toBeVisible();
+  await expect(text).toHaveValue(original.content);
+  await expect(save).toBeDisabled();
+  await text.fill(changed);
+  await text.fill(original.content);
+  await expect(save).toBeDisabled();
+  await text.fill(changed);
+  await save.press('Enter');
+  await expect(dialog.getByRole('button', { name: 'Review draft against current values', exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Discard', exact: true }).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(table.getByRole('row').filter({ hasText: original.name })).toContainText(updatedSiteText);
+  expect(writes).toHaveLength(1);
+
+  await chooseAccountAction(page, original.name, 'Edit', table);
+  await expect(text).toHaveValue(updatedSiteText);
+  await text.fill(changed);
+  await save.press('Enter');
+  const body = { key, configuration: { content: changed } };
+  await expect.poll(() => writes).toEqual([
+    { url: collection, method: 'POST', etag: '"port-message-1"', body },
+    { url: collection, method: 'POST', etag: '"port-message-2"', body },
+  ]);
+  await expect(dialog).toHaveCount(0);
+});
 
 test('a named Message Part edits its display name and inserts a variable at the text caret', async ({ page }) => {
   const id = '71243aed-cc06-435b-9c90-18a53528de52';

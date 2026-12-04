@@ -193,6 +193,43 @@ test('Rig Settings, Memories and Scanning group the advertised settings without 
   await expect(panel.getByRole('spinbutton', { name: 'Startup memory' })).toHaveCount(0);
 });
 
+test('moving a memory down does not reclaim focus after the operator moves away', async ({ page }) => {
+  const calls = await rigFixture(page);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route('**/configuration/site/memories/', async route => {
+    if (route.request().method() === 'PATCH') {
+      started.resolve();
+      await release.promise;
+    }
+    await route.fallback();
+  });
+  await page.goto('/?view=configuration&task=memories');
+  const main = page.getByRole('main');
+  const memories = disclosure(main, 'Memories');
+  const table = memories.getByRole('table', { name: 'Memories', exact: true });
+  const frequencies = table.locator('tbody tr td:first-of-type');
+  await expect(frequencies).toHaveText(['146.52', '446']);
+  const back = main.getByRole('button', { name: 'Back', exact: true });
+  try {
+    await table.getByRole('row').nth(1).getByRole('button', { name: /^Actions for/ }).press('Enter');
+    await table.getByRole('menuitem', { name: 'Move down', exact: true }).press('Enter');
+    await started.promise;
+    await back.focus();
+    await expect(back).toBeFocused();
+    expect(calls).toHaveLength(0);
+  } finally {
+    release.resolve();
+  }
+  await expect(frequencies).toHaveText(['446', '146.52']);
+  await expect(back).toBeFocused();
+  expect(calls).toEqual([{ key: 'memories', patch: [
+    { op: 'replace', path: '/configuration/entries/0/frequency', value: 446 },
+    { op: 'replace', path: '/configuration/entries/1/frequency', value: 146.52 },
+  ] }]);
+});
+
+
 test('a fixed FM rig keeps programmable frequency and tones and hides unsupported settings', async ({ page }) => {
   const calls = await rigFixture(page, true);
   const query = task => '/?view=configuration&task=' + task + '&port=' + port;

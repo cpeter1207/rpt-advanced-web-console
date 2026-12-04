@@ -175,6 +175,28 @@ test('a paired event validates the grouped calendar fields and preserves their e
   ] }]);
 });
 
+test('a scheduled event can replace a saved group that is no longer available', async ({ page }) => {
+  const original = {
+    start: { at: 'every weekday at 19:00 in America/Chicago', macro: 'open' },
+    end: { at: 'every weekday at 20:00 in America/Chicago', macro: 'close' },
+    replace_permanent: 'retired-group',
+  };
+  const replacement = ['backup-links'];
+  const calls = await scheduledEvent(page, original, previous => ({ ...previous, replace_permanent: replacement }), savedGroups);
+  const dialog = eventDialog(page);
+  const groups = dialog.getByRole('group', { name: 'Replace permanent', exact: true });
+  const retired = groups.getByRole('checkbox', { name: 'retired-group', exact: true });
+  await expect(retired).toBeChecked();
+  await groups.getByRole('checkbox', { name: 'Backup links', exact: true }).check();
+  await retired.press('Space');
+  await expect(retired).toHaveCount(0);
+  expect(calls).toHaveLength(0);
+  await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls).toEqual([{ etag: '"event-draft"', body: [
+    { op: 'replace', path: '/replace_permanent', value: replacement },
+  ] }]);
+});
+
 test('a scheduled event edits its display name, recurrence builders and replacement groups', async ({ page }) => {
   const displayName = 'Evening repeater schedule';
   const groupKeys = ['evening-links', 'backup-links'];

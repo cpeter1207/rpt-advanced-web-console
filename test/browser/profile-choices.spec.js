@@ -299,8 +299,14 @@ test('Xcat replaces incompatible overrides and offers its radio defaults', async
   const band = basic.getByRole('combobox', { name: 'Radio band', exact: true });
   await expect(band).toHaveAttribute('required', '');
   await band.selectOption('2m');
-  await basic.getByRole('textbox', { name: 'CI-V address', exact: true }).fill('0x27');
-  await panel.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  const address = basic.getByRole('textbox', { name: 'CI-V address', exact: true });
+  const save = panel.getByRole('button', { name: 'Save', exact: true });
+  await address.fill('0xE0');
+  await save.press('Enter');
+  await expect(address).toHaveAttribute('aria-invalid', 'true');
+  expect(calls).toHaveLength(0);
+  await address.fill('0x27');
+  await save.press('Enter');
   await expect.poll(() => calls.length).toBe(1);
   expect(calls[0].body).toHaveLength(4);
   expect(calls[0].body).toEqual(expect.arrayContaining([
@@ -423,18 +429,36 @@ test('Rig Control sorts compatible models by display name and saves both in one 
 
 async function sa818Fixture(page, options) {
   const model = 'RIG_MODEL_SA818U';
+  const vhf = 'RIG_MODEL_SA818V';
   const device = '/dev/ttyUSB1';
   const calls = await profileFixture(page, {
     name: 'control', section: 'control', onPort: true, properties: $defs.radio.properties.control.properties,
     configuration: { backend: 'hamlib', hamlib: { model, device, options } },
     rigChoices: { backends: { hamlib: {
-      models: [model], serial_models: [model], devices: [device],
-      serial_settings: { [model]: { framing: false, sa818: true } },
+      models: [model, vhf], serial_models: [model, vhf], devices: [device],
+      serial_settings: { [model]: { framing: false, sa818: true }, [vhf]: { framing: false, sa818: true } },
     } } },
   });
   await page.goto('/?view=configuration&task=control&port=' + port);
   return { calls, panel: page.getByRole('main') };
 }
+
+test('switching between SA818 models retains compatible filter settings and clears an invalid tail tone', async ({ page }) => {
+  const { calls, panel } = await sa818Fixture(page, { sa818_filters: 'on,off,on', sa818_tail_tone: 'legacy-choice' });
+  const tail = panel.getByRole('combobox', { name: 'Tail tone', exact: true });
+  await expect(tail).toHaveValue('legacy-choice');
+  await panel.getByRole('combobox', { name: 'Model', exact: true }).selectOption({ label: 'NiceRF SA818-V (VHF)' });
+  const filters = panel.getByRole('group', { name: 'Audio filters', exact: true });
+  await expect(filters.getByRole('combobox', { name: 'Emphasis', exact: true })).toHaveValue('on');
+  await expect(filters.getByRole('combobox', { name: 'High-pass filter', exact: true })).toHaveValue('off');
+  await expect(filters.getByRole('combobox', { name: 'Low-pass filter', exact: true })).toHaveValue('on');
+  await expect(tail.locator('option:checked')).toHaveText('Use radio setting');
+  await panel.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls).toEqual([{ etag: '"profile-draft"', body: [
+    { op: 'replace', path: '/configuration/hamlib/model', value: 'RIG_MODEL_SA818V' },
+    { op: 'remove', path: '/configuration/hamlib/options/sa818_tail_tone' },
+  ] }]);
+});
 
 test('SA818 sends an explicit three-filter tuple and keeps the radio default for tail tone', async ({ page }) => {
   const { calls, panel } = await sa818Fixture(page, { sa818_tail_tone: 'on' });

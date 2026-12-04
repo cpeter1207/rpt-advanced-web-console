@@ -12,9 +12,11 @@ const disconnect = page => homePort(page).getByRole("button", { name: homeAction
 const radio = page => page.getByRole("region", { name: "Radio connection", exact: true })
 const captures = page => page.evaluate(() => window.radioFixture.state().microphoneRequests)
 
-async function installIOSPlayback(page, { failSource = false, requireSpeakerGesture = false, feedTone = false } = {}) {
+async function installIOSPlayback(page, {
+  failSource = false, failBridgeConnection = false, denyBridgePlayback = false, requireSpeakerGesture = false, feedTone = false,
+} = {}) {
   await installRadio(page)
-  await page.addInitScript(({ failSource, requireSpeakerGesture, feedTone }) => {
+  await page.addInitScript(({ failSource, failBridgeConnection, denyBridgePlayback, requireSpeakerGesture, feedTone }) => {
     const receiver = { deviceId: "receiver", groupId: "earpiece", label: "Receiver", kind: "audiooutput" }
     const speaker = { deviceId: "speaker", groupId: "loudspeaker", label: "Speaker", kind: "audiooutput" }
     Object.defineProperty(navigator.mediaDevices, "enumerateDevices", {
@@ -44,6 +46,7 @@ async function installIOSPlayback(page, { failSource = false, requireSpeakerGest
     const createSource = prototype.createMediaStreamSource
     const createDestination = prototype.createMediaStreamDestination
     const connect = AudioNode.prototype.connect
+    const play = HTMLMediaElement.prototype.play
     const contexts = new WeakMap()
     const attempts = []
     function record(context) {
@@ -82,9 +85,19 @@ async function installIOSPlayback(page, { failSource = false, requireSpeakerGest
     }
 
     AudioNode.prototype.connect = function (...arguments_) {
+      if (failBridgeConnection && contexts.get(this.context)?.source === this) {
+        throw new DOMException("Fixture cannot connect speaker nodes", "InvalidStateError")
+      }
       const result = connect.apply(this, arguments_)
       contexts.get(this.context)?.connections.push([this, arguments_[0]])
       return result
+    }
+
+    HTMLMediaElement.prototype.play = function () {
+      if (denyBridgePlayback && this.muted && !this.isConnected) {
+        return Promise.reject(new DOMException("Fixture cannot start muted audio", "NotAllowedError"))
+      }
+      return play.call(this)
     }
 
     function playingBridge(element) {
@@ -132,7 +145,7 @@ async function installIOSPlayback(page, { failSource = false, requireSpeakerGest
         }
       },
     }
-  }, { failSource, requireSpeakerGesture, feedTone })
+  }, { failSource, failBridgeConnection, denyBridgePlayback, requireSpeakerGesture, feedTone })
 }
 
 async function connectHome(page) {
@@ -223,6 +236,20 @@ test("iOS speaker graph failure keeps the original remote stream playable", asyn
   await allowPlayback(page, audio)
   expect(await captures(page)).toBe(1)
 })
+
+for (const unavailable of ["failBridgeConnection", "denyBridgePlayback"]) {
+  test(`speaker fallback retires its audio graph after ${unavailable}`, async ({ page }) => {
+    await installIOSPlayback(page, { [unavailable]: true })
+    const audio = await connectHome(page)
+    await expect.poll(() => audio.evaluate(element => window.iosPlayback.attempts.map(bridge => ({
+      state: bridge.context.state,
+      retired: bridge.output?.getAudioTracks()[0].readyState,
+      preserved: bridge.input === element.srcObject && bridge.input.getAudioTracks()[0].readyState,
+    })))).toEqual([{ state: "closed", retired: "ended", preserved: "live" }])
+    await allowPlayback(page, audio)
+    await expect(audio).toHaveJSProperty("sinkId", "speaker")
+  })
+}
 
 
 test("iOS retries a denied automatic Speaker route directly from a trusted playback gesture", async ({ page }) => {

@@ -454,6 +454,23 @@ test('General Settings filters installed voices by provider and saves one teleme
   await expect(voice.locator('option:checked')).toHaveText('SLT');
 });
 
+test('an inaccessible speech catalog leaves other telemetry settings editable', async ({ page }) => {
+  const calls = await installAuthoring(page, { generalTelemetry: true, speechVoices: installedSpeechVoices });
+  await page.route('**' + speechVoicesPath, route => route.fulfill({ status: 403, json: { error: 'forbidden' } }));
+  await page.goto('/?view=configuration');
+  const main = page.getByRole('main');
+  const provider = main.getByRole('combobox', { name: 'Text-to-speech provider', exact: true });
+  await expect(main.getByRole('alert').filter({ hasText: 'Could not load installed voices.' })).toBeVisible();
+  await expect(provider).toBeDisabled();
+  const level = main.getByRole('spinbutton', { name: 'Speech level (dB)', exact: true });
+  await level.fill('-3');
+  await main.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect(main.getByText(/Active revision.*fixture-2/).first()).toBeVisible();
+  expect(calls).toEqual([expect.objectContaining({ method: 'PATCH', pathname: telemetryPath, body: [
+    { op: 'replace', path: '/configuration/speech/level_db', value: -3 },
+  ] })]);
+});
+
 test('General Settings uploads paired voice files in conditional chunks and removes the managed model', async ({ page }) => {
   const configurationCalls = await installAuthoring(page, {
     generalTelemetry: true, speechVoices: installedSpeechVoices, uploadSpeechModels: true,
@@ -463,9 +480,11 @@ test('General Settings uploads paired voice files in conditional chunks and remo
   const chunkSize = 512 * 1024;
   const modelBytes = Buffer.alloc(chunkSize + 3, 0x32);
   const modelConfig = { audio: { sample_rate: 22050 } };
+  const firstChunk = Promise.withResolvers();
   const writes = [];
   let uploaded;
   let offset = 0;
+  let deleteAttempts = 0;
   const etag = () => '"speech-' + offset + '"';
   await page.route('**' + speechVoicesPath + '**', async route => {
     const request = route.request();
@@ -491,11 +510,13 @@ test('General Settings uploads paired voice files in conditional chunks and remo
     if (validator !== etag()) return route.fulfill({ status: 412, json: {} });
     if (method === 'PATCH') {
       if (body[0]?.value !== offset) return route.fulfill({ status: 409, json: {} });
+      if (offset === 0) await firstChunk.promise;
       offset += Buffer.from(body[1].value, 'base64').length;
       uploaded = { ...uploaded, ready: offset === modelBytes.length };
       return route.fulfill({ headers: { ETag: etag() }, json: uploaded });
     }
     if (method === 'DELETE') {
+      if (++deleteAttempts === 1) return route.fulfill({ status: 409, json: { error: 'model_in_use' } });
       uploaded = undefined;
       return route.fulfill({ status: 204 });
     }
@@ -519,7 +540,13 @@ test('General Settings uploads paired voice files in conditional chunks and remo
   await settings.setInputFiles({ name: modelFile + '.json', ...sidecar });
   await expect(upload).toBeEnabled();
   expect(writes).toHaveLength(0);
-  await upload.press('Enter');
+  try {
+    await upload.press('Enter');
+    await expect(dialog.getByRole('progressbar')).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Close', exact: true })).toBeDisabled();
+  } finally {
+    firstChunk.resolve();
+  }
   const table = dialog.getByRole('table', { name: 'Uploaded speech models', exact: true });
   const added = table.getByRole('row').filter({ has: page.getByRole('rowheader', { name: modelName, exact: true }) });
   await expect(added).toBeVisible();
@@ -537,7 +564,13 @@ test('General Settings uploads paired voice files in conditional chunks and remo
   await expect(table.getByRole('rowheader', { name: 'Amy', exact: true })).toHaveCount(0);
   await added.getByRole('button', { name: /^Remove .*test-managed/ }).press('Enter');
   expect(writes).toHaveLength(3);
-  await added.getByRole('button', { name: /^Confirm removal of .*test-managed/ }).press('Enter');
+  const confirmRemove = added.getByRole('button', { name: /^Confirm removal of .*test-managed/ });
+  await confirmRemove.press('Enter');
+  await expect(dialog.getByRole('alert')).toHaveText('This model is in use. Choose another voice before removing it.');
+  await expect(added).toBeVisible();
+  await expect(confirmRemove).toBeEnabled();
+  expect(writes).toHaveLength(4);
+  await confirmRemove.press('Enter');
   await expect(added).toHaveCount(0);
   expect(writes.at(-1)).toEqual({ method: 'DELETE', pathname: member, etag: '"speech-' + modelBytes.length + '"', body: null });
   expect(configurationCalls).toHaveLength(0);

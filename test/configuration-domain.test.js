@@ -21,6 +21,7 @@ const { Feedback, editorData, scopeResource } = await app.ssrLoadModule('/src/co
 const { ProfileFields } = await app.ssrLoadModule('/src/configuration/fields.jsx');
 const { ConfigurationCollectionTable, collectionColumns } = await app.ssrLoadModule('/src/configuration/collection-table.jsx');
 const { accountCreationDefaults } = await app.ssrLoadModule('/src/configuration/protocol-accounts.jsx');
+const { SpeechVoiceSetting } = await app.ssrLoadModule('/src/configuration/speech-voices.jsx');
 const { readScheduleTime, writeScheduleTime } = await app.ssrLoadModule('/src/configuration/schedule-builder.jsx');
 const localized = key => key;
 const render = (Component, props) => renderToStaticMarkup(createElement(Component, { ...props, t: localized }));
@@ -144,6 +145,16 @@ test('collection rows summarize tones, recordings and millisecond timing with re
   assert.doesNotMatch(announcement, /4a9fd23b/u);
   assert.match(renderRows(collectionColumns.macros, [{ actions: undefined }]), /<td>—<\/td>/u);
   assert.match(renderRows(['members'], [{ members: undefined }]), /<td>—<\/td>/u);
+});
+
+test('speech selection preserves a configured voice while its catalog is unavailable', () => {
+  const html = render(SpeechVoiceSetting, {
+    context: { api: { links: () => [] }, t: localized, readOnly: true },
+    value: '/voices/operator-configured.onnx',
+  });
+  assert.match(html, /<select[^>]* disabled=""/u);
+  assert.match(html, /config-speech-voice-current/u);
+  assert.doesNotMatch(html, /operator-configured|config-speech-manage/u);
 });
 
 test('equipment source selectors preserve existing pins and omit unavailable or incompatible devices', () => {

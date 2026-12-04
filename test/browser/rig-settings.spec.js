@@ -7,7 +7,7 @@ const { radio, scanList, memory, memoryOffset, memoryCtcss } = $defs;
 const link = href => ({ href });
 const object = properties => ({ type: 'object', properties });
 
-async function rigFixture(page, selectedPort = false, { readOnlyMemories = false, readOnlyScans = false,
+async function rigFixture(page, selectedPort = false, { readOnlyMemories = false, readOnlyScans = false, emptyMemories = false,
   rig = { model: 'RIG_MODEL_SA818U', modes: ['FM'], mode: false, name: 'SA818 port' } } = {}) {
   const api = '/api/v1/';
   const site = api + 'configuration/site/';
@@ -50,7 +50,7 @@ async function rigFixture(page, selectedPort = false, { readOnlyMemories = false
     }],
     radio: [radio, { offset_magnitude_mhz: 0.6, startup_memory: 1, timing }],
     power: [radio.properties.power, { max_w: 25 }],
-    memories: [object({ entries: radio.properties.memories }), { entries }],
+    memories: [object({ entries: radio.properties.memories }), emptyMemories ? {} : { entries }],
     'scan-lists': [radio.properties.scan_lists, { local: { selector: 1, members: [1] } }],
   };
   for (const [key, [schema, config]] of Object.entries(sections)) {
@@ -213,6 +213,29 @@ test('adding a memory defaults to a mode supported by the selected rig', async (
   await expect(memory.getByRole('cell', { name: 'USB', exact: true })).toBeVisible();
   expect(calls).toEqual([{ key: 'memories', patch: [
     { op: 'add', path: '/configuration/entries/2', value: expect.objectContaining({ frequency: 144.25, mode: 'USB' }) },
+  ] }]);
+});
+
+test('the first memory can be saved when the controller has no entries', async ({ page }) => {
+  const calls = await rigFixture(page, false, { emptyMemories: true });
+  await page.goto('/?view=configuration&task=memories');
+  const memories = disclosure(page.getByRole('main'), 'Memories');
+  const table = memories.getByRole('table', { name: 'Memories', exact: true });
+  const rows = table.getByRole('rowheader');
+  await expect(table).toBeVisible();
+  await expect(rows).toHaveCount(0);
+
+  await memories.getByRole('button', { name: 'Add memory', exact: true }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Add memory', exact: true });
+  await dialog.getByRole('spinbutton', { name: 'Memory frequency (MHz)', exact: true }).fill('145.23');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(rows).toHaveText(['1']);
+  await expect(table.getByRole('cell', { name: '145.23', exact: true })).toBeVisible();
+  expect(calls).toEqual([{ key: 'memories', patch: [
+    { op: 'add', path: '/configuration/entries', value: [{ frequency: 145.23, mode: 'FM',
+      offset: { enabled: false, direction: 'plus', frequency: 0 },
+      tx_ctcss: { enabled: false, frequency: 100 }, rx_ctcss: { enabled: false, frequency: 100 } }] },
   ] }]);
 });
 

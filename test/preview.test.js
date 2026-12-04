@@ -65,7 +65,8 @@ function fixture(context, fault) {
     context.mock.timers.tick(milliseconds);
     await flush();
   };
-  return { api, handle, writes, reads, notices, tick, setValid: value => { valid = value; }, hasMember: () => Boolean(member) };
+  return { api, handle, writes, reads, notices, tick, setValid: value => { valid = value; },
+    expireMember: () => { member = undefined; }, hasMember: () => Boolean(member) };
 }
 
 test('preview resolves only an advertised hierarchical same-origin collection', () => {
@@ -219,4 +220,66 @@ test('a restoring GET validator cannot be used to apply a draft but can release 
   assert.deepEqual(reads, [writes[0].path, writes[0].path]);
   assert.deepEqual(writes.slice(1).map(write => [write.method, write.match]), [['DELETE', '"preview-restoring"']]);
   assert.equal(hasMember(), false);
+});
+
+test('a renewal rejected because the preview expired makes the next edit a conditional creation', async context => {
+  const { handle, writes, notices, tick, expireMember } = fixture(context, (write, count) => {
+    if (write.method === 'PUT' && count === 2) return new Response(null, { status: 410 });
+  });
+  handle.update(settings(-4));
+  await tick(250);
+  expireMember();
+  await tick(30000);
+  assert.equal(notices.at(-1), 'config-preview-expired');
+
+  handle.update(settings(-5));
+  await tick(250);
+  assert.deepEqual(writes.map(write => [write.method, write.match, write.none, write.body]), [
+    ['PUT', null, '*', settings(-4)], ['PUT', '"preview-1"', null, settings(-4)], ['PUT', null, '*', settings(-5)],
+  ]);
+  assert(writes.every(write => write.path === writes[0].path));
+  assert.equal(notices.at(-1), 'config-preview-active');
+});
+
+test('discard treats an expired member as restored even when DELETE returns 404', async context => {
+  const { handle, writes, notices, tick, expireMember, hasMember } = fixture(context, write => {
+    if (write.method === 'DELETE') return new Response(null, { status: 404 });
+  });
+  handle.update(settings(-4));
+  await tick(250);
+  expireMember();
+  await handle.clear();
+  assert.deepEqual(writes.map(write => [write.method, write.match]), [['PUT', null], ['DELETE', '"preview-1"']]);
+  assert.equal(notices.at(-1), null);
+  assert.equal(hasMember(), false);
+});
+
+test('failed Save restores the private preview and propagates the underlying error', async context => {
+  const { handle, writes, notices, tick, hasMember } = fixture(context);
+  handle.update(settings(-4));
+  await tick(250);
+
+  const unavailable = new Error('Settings service unavailable');
+  await assert.rejects(handle.save(() => Promise.reject(unavailable)), error => error === unavailable);
+  assert.deepEqual(writes.map(write => [write.method, write.match]), [['PUT', null], ['DELETE', '"preview-1"']]);
+  assert.equal(notices.at(-1), null);
+  assert.equal(hasMember(), false);
+});
+
+test('a superseded acknowledgment provides the next edit validator without publishing stale success', async context => {
+  const gate = Promise.withResolvers();
+  const { handle, writes, notices, tick } = fixture(context, (_, count) => {
+    if (count === 1) return gate.promise;
+  });
+  handle.update(settings(-4));
+  await tick(250);
+  handle.update(settings(-6));
+  await tick(250);
+  assert.equal(writes.length, 1);
+  assert.deepEqual(notices, []);
+
+  gate.resolve();
+  await tick(0);
+  assert.deepEqual(writes.map(write => [write.match, write.body]), [[null, settings(-4)], ['"preview-1"', settings(-6)]]);
+  assert.deepEqual(notices, ['config-preview-active']);
 });

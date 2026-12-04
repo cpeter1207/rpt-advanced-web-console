@@ -21,6 +21,9 @@ const savedGroups = {
 const eventTitle = 'evening-net';
 const eventTable = page => page.getByRole('table', { name: 'Scheduled Events', exact: true });
 const eventDialog = page => page.getByRole('dialog', { name: eventTitle, exact: true });
+const nestedCreate = (name, configuration) => ({ title: name + '-collection-create',
+  type: 'object', required: ['key', 'configuration'],
+  properties: { configuration, key: { type: 'string' } }, $defs });
 
 const frequency = group => group.getByRole('combobox', { name: 'Frequency', exact: true }).first();
 const startBoundary = scope => scope.getByRole('group', { name: 'Start', exact: true });
@@ -281,9 +284,6 @@ test('event editors select named macros and reuse a configured warning message a
   };
   const intermediate = 'every day at 19:05 in America/Chicago';
   const initial = 'every day at 19:00 in America/Chicago';
-  const nestedCreate = (name, configuration) => ({ title: name + '-collection-create',
-    type: 'object', required: ['key', 'configuration'],
-    properties: { configuration, key: { type: 'string' } }, $defs });
   const referenceWrites = [];
   page.on('request', request => {
     if (request.method() === 'POST') referenceWrites.push(new URL(request.url()).pathname);
@@ -323,6 +323,112 @@ test('event editors select named macros and reuse a configured warning message a
   await expect.poll(() => calls[0]?.body).toEqual([
     { op: 'replace', path: '/start/macro', value: 'alternate' },
     { op: 'replace', path: '/start/warnings/0/macro', value: 'warning' },
+  ]);
+});
+
+for (const existing of [false, true]) {
+  test(existing ? 'event warning reuses the macro added since the editor opened'
+    : 'event warning creates a separate macro when the proposed name is taken', async ({ page }) => {
+    const macros = site + 'command/macros/';
+    const messages = site + 'telemetry/messages/';
+    const occupied = macros + 'warning-net-opening/';
+    const message = messages + 'net-opening/';
+    const warningKey = 'warning-net-opening-2';
+    const warningUrl = macros + warningKey + '/';
+    const action = { action: 'message', message: '{ net-opening }', destination: 'local' };
+    const refs = {
+      [macros]: { _links: { item: [link(occupied)] } },
+      [occupied]: { key: 'warning-net-opening', configuration: { actions: [{ action: 'pause' }] } },
+      [messages]: { _links: { item: [link(message)] } },
+      [message]: { key: 'net-opening', configuration: { content: 'The net is about to begin.' } },
+    };
+    const eventWrites = await scheduledEvent(page, {
+      start: { at: 'every day at 19:00 in America/Chicago', macro: 'old',
+        warnings: [{ at: 'every day at 18:55 in America/Chicago', macro: 'old' }] },
+    }, undefined, refs, {
+      [macros]: nestedCreate('macro', $defs.commandMacro),
+      [messages]: nestedCreate('message', $defs.message),
+    });
+    const macroWrites = [];
+    await page.route('**' + warningUrl, route => route.fulfill({
+      json: { key: warningKey, configuration: { actions: [action] } },
+    }));
+    await page.route('**' + macros, async route => {
+      const request = route.request();
+      if (request.method() === 'POST') {
+        macroWrites.push({ etag: request.headers()['if-match'], body: request.postDataJSON() });
+        return route.fulfill({ status: 202, json: { desired_revision: 'warning-macro',
+          _links: { self: link(warningUrl) } } });
+      }
+      if (existing || macroWrites.length) {
+        return route.fulfill({ headers: { ETag: '"macro-collection-updated"' },
+          json: { _links: { item: [link(occupied), link(warningUrl)] } } });
+      }
+      await route.fallback();
+    });
+
+    const dialog = eventDialog(page);
+    const warning = dialog.getByRole('combobox', { name: 'Warning message', exact: true });
+    await warning.selectOption({ label: 'net-opening' });
+    await expect(warning).toBeEnabled();
+    await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+    await expect.poll(() => eventWrites[0]?.body).toEqual([
+      { op: 'replace', path: '/start/warnings/0/macro', value: warningKey },
+    ]);
+    expect(macroWrites).toEqual(existing ? [] : [
+      { etag: '"nested-draft"', body: { key: warningKey, configuration: { actions: [action] } } },
+    ]);
+  });
+}
+
+test('a macro added in the event editor is selected without losing unsaved timing', async ({ page }) => {
+  const macros = site + 'command/macros/';
+  const messages = site + 'telemetry/messages/';
+  const existing = macros + 'existing/';
+  const created = macros + 'fresh-macro/';
+  const calls = await scheduledEvent(page, {
+    start: { at: 'every day at 19:00 in America/Chicago', macro: 'existing' },
+  }, undefined, {
+    [macros]: { _links: { item: [link(existing)] } },
+    [messages]: { _links: { item: [] } },
+    [existing]: { key: 'existing', configuration: { actions: [{ action: 'pause' }] } },
+  }, { [macros]: nestedCreate('macro', $defs.commandMacro) });
+  const macroWrites = [];
+  await page.route('**' + macros, route => {
+    const request = route.request();
+    if (request.method() === 'POST') {
+      macroWrites.push({ etag: request.headers()['if-match'], body: request.postDataJSON() });
+      return route.fulfill({ status: 202, headers: { Location: created }, json: { desired_revision: 'macro-created' } });
+    }
+    if (!macroWrites.length) return route.fallback();
+    return route.fulfill({ headers: { ETag: '"macro-saved"' },
+      json: { _links: { item: [link(existing), link(created)] } } });
+  });
+  await page.route('**' + created, route => route.fulfill({
+    json: { key: 'fresh-macro', configuration: { actions: [{ action: 'pause' }] } },
+  }));
+
+  const boundary = startBoundary(eventDialog(page));
+  const editedTime = 'every day at 19:15 in America/Chicago';
+  const time = await customTime(boundary, 'Start time');
+  await time.fill(editedTime);
+  await boundary.getByRole('button', { name: 'Add macro', exact: true }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Add macro', exact: true });
+  await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill('fresh-macro');
+  await dialog.getByRole('button', { name: 'Add Action', exact: true }).click();
+  await dialog.getByRole('combobox', { name: 'Action', exact: true }).selectOption('pause');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(boundary.getByRole('combobox', { name: 'Start macro', exact: true })).toHaveValue('item:fresh-macro');
+  await expect(time).toHaveValue(editedTime);
+  expect(calls).toHaveLength(0);
+  expect(macroWrites).toEqual([{ etag: '"nested-draft"',
+    body: { key: 'fresh-macro', configuration: { actions: [{ action: 'pause' }] } } }]);
+
+  await eventDialog(page).getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls[0]?.body).toEqual([
+    { op: 'replace', path: '/start/at', value: editedTime },
+    { op: 'replace', path: '/start/macro', value: 'fresh-macro' },
   ]);
 });
 

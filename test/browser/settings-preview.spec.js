@@ -183,3 +183,32 @@ test('discard and settings navigation restore preview, retaining a hidden draft 
   expect(requests[5]).toMatchObject({ method: 'DELETE', member: requests[4].member, match: '"preview-3"' });
   expect(patches).toHaveLength(0);
 });
+
+test('hiding the document releases the current preview without saving a draft', async ({ page }) => {
+  const { panel, gain, requests, patches } = await installPreview(page);
+  const active = panel.getByText('Preview active', { exact: true });
+
+  await gain.fill('-4');
+  await expect(active).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+  await expect(active).toHaveCount(0);
+  expect(requests[1]).toMatchObject({ method: 'DELETE', member: requests[0].member, match: '"preview-1"' });
+  await expect(gain).toHaveValue('-4');
+
+  await gain.fill('-7');
+  await expect(active).toBeVisible();
+  await page.evaluate(() => {
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'hidden');
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    try {
+      document.dispatchEvent(new Event('visibilitychange'));
+    } finally {
+      if (descriptor) Object.defineProperty(document, 'hidden', descriptor);
+      else delete document.hidden;
+    }
+  });
+  await expect(active).toHaveCount(0);
+  expect(requests[3]).toMatchObject({ method: 'DELETE', member: requests[2].member, match: '"preview-2"' });
+  await expect(gain).toHaveValue('-7');
+  expect(patches).toHaveLength(0);
+});

@@ -768,6 +768,57 @@ test('saving Multiport writes only the site and restores controls for the same p
   expect(calls).toHaveLength(1);
 });
 
+test('a rejected Multiport change keeps the saved single-port Home controls', async ({ page }) => {
+  const calls = await installAuthoring(page, { configuredPort: true, multiport: false });
+  const rejected = [];
+  await page.route('**' + sitePath, async route => {
+    const request = route.request();
+    if (request.method() !== 'PATCH') return route.fallback();
+    rejected.push(request.postDataJSON());
+    return route.fulfill({ status: 422, json: { error: 'invalid_resource' } });
+  });
+
+  await page.goto('/?view=configuration');
+  const main = page.getByRole('main');
+  const multiport = main.getByRole('checkbox', { name: 'Multiport', exact: true });
+  await expect(multiport).not.toBeChecked();
+  await multiport.check();
+  await main.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  const rejectedNotice = page.getByRole('alert').getByText(/controller could not accept this request/);
+  await expect(rejectedNotice).toBeFocused();
+  await expect(multiport).toBeChecked();
+  expect(rejected).toEqual([[{ op: 'replace', path: '/configuration/multiport', value: true }]]);
+  expect(calls).toEqual([]);
+
+  await main.getByRole('button', { name: 'Back', exact: true }).press('Enter');
+  await expect(homeHeading(page)).toBeFocused();
+  const portCard = main.getByRole('group', { name: 'Fixture port', exact: true });
+  await expect(portCard).toHaveAttribute('data-port-id', portId);
+  await expect(portCard.getByRole('button', { name: 'Fixture port', exact: true })).toHaveCount(0);
+  await expect(main.getByRole('button', { name: 'Add Port', exact: true })).toHaveCount(0);
+});
+
+test('saving single-port mode keeps the port visible without its management actions', async ({ page }) => {
+  const calls = await installAuthoring(page, { configuredPort: true, multiport: true });
+  await page.goto('/?view=configuration');
+  const main = page.getByRole('main');
+  const multiport = main.getByRole('checkbox', { name: 'Multiport', exact: true });
+  await multiport.uncheck();
+  await main.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect(page.getByText(/Desired revision.*fixture-2.*was saved/)).toBeVisible();
+  expect(calls).toEqual([{
+    method: 'PATCH', pathname: sitePath, etag: validator(1), csrf: undefined,
+    body: [{ op: 'replace', path: '/configuration/multiport', value: false }],
+  }]);
+
+  await main.getByRole('button', { name: 'Back', exact: true }).press('Enter');
+  const portCard = main.getByRole('group', { name: 'Fixture port', exact: true });
+  await expect(portCard).toHaveAttribute('data-port-id', portId);
+  await expect(portCard.getByRole('button', { name: 'Fixture port', exact: true })).toHaveCount(0);
+  await expect(main.getByRole('button', { name: 'Add Port', exact: true })).toHaveCount(0);
+  await expect(portCard.getByRole('button', { name: homeActionName('Fixture port', 'Connect to') })).toBeVisible();
+});
+
 test('saving the site name updates the header and title from controller readback', async ({ page }) => {
   const calls = await installAuthoring(page);
   await page.goto('/?view=configuration');

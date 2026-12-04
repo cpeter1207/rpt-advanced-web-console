@@ -5,6 +5,20 @@ import { homeHeading, homeActionName, installFixture, openHomePortActions, openN
 
 test.beforeEach(({ page }) => installFixture(page));
 
+test("the console discovers the same-origin default API when its root metadata is absent", async ({ page }) => {
+  await page.route(url => url.pathname === "/", async route => {
+    const document = await route.fetch();
+    const markup = await document.text();
+    const body = markup.replace(/<meta name="rpt-api-root" content="[^"]*">/u, "");
+    expect(body).not.toBe(markup);
+    await route.fulfill({ response: document, body });
+  });
+  const discovery = page.waitForRequest(request => new URL(request.url()).pathname === "/api/v1/");
+  await page.goto("/");
+  expect(new URL((await discovery).url()).origin).toBe(new URL(page.url()).origin);
+  await expect(homeHeading(page)).toHaveText("River County Radio");
+});
+
 test("station header follows window resize when browser viewport and locale details are unavailable", async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "languages", { value: ["qaa"] });

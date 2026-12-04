@@ -730,6 +730,37 @@ test("authorization expiry preserves focus on persistent navigation", async ({ p
   await expect(settings).toBeFocused();
 });
 
+test("manual status refresh retires paused data when the snapshot session expires", async ({ page }) => {
+  const { streams } = await liveStatus(page);
+  let expired = false;
+  await page.route("**/api/v1/status/snapshot/**", route => expired
+    ? route.fulfill({ status: 401, json: { error: "unauthorized" } })
+    : route.fallback());
+  await page.goto("/?view=diagnostics&port=" + port);
+  await expect.poll(() => streams.length).toBe(1);
+  await expect(diagnosticCpuReading(page)).toHaveText(/12.*%/);
+  await page.getByRole("button", { name: "Pause status updates" }).press("Space");
+  expired = true;
+  await page.getByRole("button", { name: "Refresh status" }).press("Space");
+  await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeFocused();
+  await expect(page.getByRole("button", { name: "Resume status updates" })).toHaveCount(0);
+  await expect(page.getByRole("table", { name: /Host.*CPU/ })).toHaveCount(0);
+  expect(streams).toHaveLength(1);
+});
+
+test("a malformed stream frame preserves the last status cut until reconnection", async ({ page }) => {
+  const { streams } = await liveStatus(page, source => source === "stream" ? 24 : 12);
+  await page.goto("/?view=diagnostics&port=" + port);
+  await expect.poll(() => streams.length).toBe(1);
+  await expect(diagnosticCpuReading(page)).toHaveText(/24.*%/);
+  streams[0].send("{ incomplete");
+  await expect(page.getByRole("alert")).toContainText("Status feed interrupted");
+  await expect(diagnosticCpuReading(page)).toHaveText(/24.*%/);
+  await expect.poll(() => streams.length).toBe(2);
+  await expect(page.getByRole("alert").filter({ hasText: "Status feed interrupted" })).toHaveCount(0);
+  await expect(diagnosticCpuReading(page)).toHaveText(/24.*%/);
+});
+
 test("a scoped status denial leaves authorized console navigation available", async ({ page }) => {
   await installFixture(page);
   await page.route("**/api/v1/status/snapshot/**", (route) =>

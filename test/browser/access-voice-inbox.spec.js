@@ -248,12 +248,13 @@ test('Cancel closes the account dialog and aborts an outstanding fallback read',
   });
   await page.addInitScript(path => {
     const fetch = window.fetch.bind(window);
-    window.accountRead = { started: 0, aborted: 0 };
+    window.accountRead = { started: 0, aborted: 0, unavailable: false };
     window.fetch = (target, options) => {
       if (new URL(target, window.location.href).pathname !== path || options?.method !== 'GET') {
         return fetch(target, options);
       }
       window.accountRead.started++;
+      if (window.accountRead.unavailable) return Promise.resolve(Response.json({ error: 'unavailable' }, { status: 404 }));
       return new Promise((_, reject) => {
         options.signal.addEventListener('abort', () => {
           window.accountRead.aborted++;
@@ -274,6 +275,12 @@ test('Cancel closes the account dialog and aborts an outstanding fallback read',
   await expect(dialog).toHaveCount(0);
   await expect(edit).toBeFocused();
   await expect.poll(() => page.evaluate(() => window.accountRead.aborted)).toBe(1);
+  await page.evaluate(() => { window.accountRead.unavailable = true; });
+  await edit.press('Enter');
+  await expect(dialog.getByRole('alert')).toHaveText('This resource is no longer available.');
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).press('Enter');
+  await expect(edit).toBeFocused();
 });
 
 test('user groups edit several roles and users, and users can join several groups', async ({ page }) => {
@@ -406,14 +413,14 @@ async function installVoiceFixture(page, { withBadge = false, legacyPin = false 
     return hal(target, { unread: true, saved: false, received_at_ms: Date.UTC(2026, 11, 2, 12, index),
       duration_ms: index ? 250 : 8000, _links: { 'rpt:voice-audio': link(target + 'audio/') } });
   });
-  const requests = { opened: [], closed: [], edits: [], deposits: [], counts: 0 };
+  const requests = { opened: [], closed: [], edits: [], deleted: [], deposits: [], counts: 0 };
   const sessionCreate = { requestBody: { content: { 'application/hal+json': { schema: legacyPin
     ? { type: 'object', required: ['pin'], properties: { pin: { type: 'string', writeOnly: true } } }
     : { type: 'object', additionalProperties: false } } } } };
   await installAccessFixture(page, { 'rpt:voice-messaging': link(mount + collection) }, {
     [collection]: { get: {}, post: sessionCreate },
     [collection + '{session}/']: { get: {}, delete: {} },
-    [collection + '{session}/messages/{message}/']: { get: {}, patch },
+    [collection + '{session}/messages/{message}/']: { get: {}, patch, delete: conditional },
     [collection + '{session}/deposits/']: { get: {}, post: create },
   }, {});
   await page.route('**' + mount + collection, route => {
@@ -446,9 +453,15 @@ async function installVoiceFixture(page, { withBadge = false, legacyPin = false 
       const request = route.request();
       const etag = '"message-revision"';
       if (request.method() === 'GET') return route.fulfill({ headers: { ETag: etag }, json: message });
+      if (request.method() === 'DELETE') {
+        requests.deleted.push({ href, etag: request.headers()['if-match'] });
+        messages.splice(messages.indexOf(message), 1);
+        return route.fulfill({ status: 204 });
+      }
       const body = request.postDataJSON();
       requests.edits.push({ href, etag: request.headers()['if-match'], body });
-      message.unread = body[0].value;
+      if (body[0].path === '/saved') message.saved = body[0].value;
+      else message.unread = body[0].value;
       return route.fulfill({ headers: { ETag: etag }, json: message });
     });
   }
@@ -545,6 +558,86 @@ test('Messages uses a PIN only when the controller advertises a required PIN', a
   expect(requests.opened).toEqual([{ pin: '0123' }]);
   await panel.getByRole('button', { name: 'Close mailbox', exact: true }).press('Enter');
   await expect.poll(() => requests.closed).toHaveLength(1);
+});
+
+test('Messages moves saved audio without marking it read and confirms deletion', async ({ page }) => {
+  const { requests, messages } = await installVoiceFixture(page);
+  const [first, second] = messages.map(message => message._links.self.href);
+  const panel = await openMailbox(page);
+  const inbox = panel.getByRole('table', { name: 'Inbox', exact: true });
+  const saved = panel.getByRole('table', { name: 'Saved messages', exact: true });
+  const actions = table => table.getByRole('button', { name: /^Actions for message received/ });
+  const menu = page.getByRole('menu', { name: /^Actions for message received/ });
+  await actions(inbox).first().press('Enter');
+  await menu.getByRole('menuitem', { name: 'Save message', exact: true }).press('Enter');
+  await expect(saved.getByRole('cell', { name: 'Unread', exact: true })).toHaveCount(1);
+  expect(requests.edits).toEqual([{ href: first, etag: '"message-revision"',
+    body: [{ op: 'replace', path: '/saved', value: true }] }]);
+
+  const dialog = page.getByRole('dialog', { name: 'Delete message', exact: true });
+  async function remove(table, choices) {
+    for (const choice of choices) {
+      await actions(table).first().press('Enter');
+      await expect(menu.getByRole('menuitem', { name: 'Save message', exact: true })).toHaveCount(table === saved ? 0 : 1);
+      await menu.getByRole('menuitem', { name: 'Delete message', exact: true }).press('Enter');
+      await dialog.getByRole('button', { name: choice, exact: true }).press('Enter');
+      await expect(dialog).toHaveCount(0);
+    }
+  }
+  await remove(saved, ['Cancel']);
+  expect(requests.deleted).toEqual([]);
+  await remove(saved, ['Delete message']);
+  await expect(saved).toHaveCount(0);
+  await remove(inbox, ['Delete message']);
+  await expect(inbox).toHaveCount(0);
+  await expect(panel.getByText('No voice messages', { exact: true })).toBeVisible();
+  expect(requests.deleted).toEqual([
+    { href: first, etag: '"message-revision"' }, { href: second, etag: '"message-revision"' },
+  ]);
+});
+
+test('Messages can retry when a successful server reply lacks a session link', async ({ page }) => {
+  const { requests } = await installVoiceFixture(page);
+  let invalid = true;
+  await page.route('**' + mount + '/voice-messaging/sessions/', route => {
+    if (route.request().method() !== 'POST' || !invalid) return route.fallback();
+    invalid = false;
+    return route.fulfill({ status: 201, json: {} });
+  });
+  await page.goto('/');
+  const panel = await openNavigationPage(page, 'Messages');
+  await expect(panel.getByRole('alert')).toBeVisible();
+  expect(requests.opened).toEqual([]);
+  await panel.getByRole('button', { name: 'Try again', exact: true }).press('Enter');
+  await expect(panel.getByRole('button', { name: 'Close mailbox', exact: true })).toBeVisible();
+  await expect(panel.getByRole('table', { name: 'Inbox', exact: true })).toBeVisible();
+  expect(requests.opened).toEqual([{}]);
+});
+
+test('leaving Messages during session creation closes the late session', async ({ page }) => {
+  const { requests } = await installVoiceFixture(page);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route('**' + mount + '/voice-messaging/sessions/', async route => {
+    if (route.request().method() === 'POST') {
+      started.resolve();
+      await release.promise;
+    }
+    return route.fallback();
+  });
+  try {
+    await page.goto('/');
+    const panel = await openNavigationPage(page, 'Messages');
+    await expect(panel.getByText('Loading', { exact: true })).toBeVisible();
+    await started.promise;
+    await page.getByRole('main').getByRole('button', { name: 'Back', exact: true }).press('Enter');
+    await expect(page.getByRole('banner')).toBeVisible();
+    release.resolve();
+    await expect.poll(() => requests.closed).toHaveLength(1);
+    expect(requests.opened).toEqual([{}]);
+  } finally {
+    release.resolve();
+  }
 });
 
 test('Messages clears a genuine audio failure when the same player can play again', async ({ page }) => {

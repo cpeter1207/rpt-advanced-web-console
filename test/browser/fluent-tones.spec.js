@@ -425,6 +425,15 @@ test('a Message Part can use the General speech level while keeping its other sp
 });
 
 test('Message Parts replaces a saved sound file that cannot be decoded', async ({ page }) => {
+  await page.addInitScript(() => {
+    const read = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = function () {
+      if (this.name !== 'previous.wav') return read.call(this);
+      return new Promise(resolve => {
+        globalThis.finishPreviousSoundRead = async () => resolve(await read.call(this));
+      });
+    };
+  });
   const collection = site + 'telemetry/messages/';
   const key = 'net-recording';
   const calls = await editableResource(page, {
@@ -441,10 +450,18 @@ test('Message Parts replaces a saved sound file that cannot be decoded', async (
   const error = panel.getByRole('alert').filter({ hasText: 'Choose a readable sound file.' });
   await expect(error).toBeVisible();
   await expect(panel.getByLabel('Audio preview', { exact: true })).toHaveCount(0);
-  await panel.getByLabel('Upload sound file', { exact: true })
-    .setInputFiles({ name: 'net.wav', mimeType: 'audio/wav', buffer: wav });
+  const upload = panel.getByLabel('Upload sound file', { exact: true });
+  const previous = Buffer.from(wav);
+  previous.writeInt16LE(1000, 44);
+  await upload.setInputFiles({ name: 'previous.wav', mimeType: 'audio/wav', buffer: previous });
+  await page.waitForFunction(() => typeof globalThis.finishPreviousSoundRead === 'function');
+  await upload.setInputFiles({ name: 'net.wav', mimeType: 'audio/wav', buffer: wav });
   await expect(panel.getByLabel('Audio preview', { exact: true })).toHaveAttribute('src', /^blob:/);
   await expect(error).toHaveCount(0);
+  await page.evaluate(async () => {
+    await globalThis.finishPreviousSoundRead();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+  });
   await panel.getByRole('button', { name: 'Save', exact: true }).press('Enter');
   await expect.poll(() => calls).toEqual([{ etag: '"named-draft"', body: [
     { op: 'replace', path: '/configuration/file_contents', value: wav.toString('base64') },

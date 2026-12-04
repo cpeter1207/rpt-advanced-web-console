@@ -844,11 +844,9 @@ export function ConfigurationTasks({ api, entry, owner, scope, site, portResourc
           task={editor} api={api} entry={entry} owner={editor.owner ?? owner} scope={editor.scope ?? scope} t={t} label={label}
           portResources={portResources} site={site} rigModel={rigModel}
           Heading={choice.collapsible || editor.key === 'telemetry-settings' ? null : undefined}
-          onSaved={(receipt, method) => {
-            if (editor.key === 'control') setRigVersion(version => version + 1);
-            return onSaved(receipt, method);
-          }} active={active} part={active && editor.key === selected ? part : undefined} onParts={onParts}
-          onReadback={editor.key === 'metadata' ? updateOwner : editor.key === 'ports' ? onMetadataReadback : undefined}
+          onSaved={onSaved} active={active} part={active && editor.key === selected ? part : undefined} onParts={onParts}
+          onReadback={editor.key === 'metadata' ? updateOwner : editor.key === 'ports' ? onMetadataReadback
+            : editor.key === 'control' ? () => setRigVersion(version => version + 1) : undefined}
           hideRemoval={editor.key === 'metadata' && (editor.scope ?? scope) !== 'site'
             && (singlePort || !accessCapability(entry, 'port_management'))}
           onMembersReadback={editor.key === 'ports' ? onPortsReadback : undefined} />;

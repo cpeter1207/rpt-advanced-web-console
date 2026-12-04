@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from './runner.js';
-import { installFixture, port } from './fixture.js';
+import { installFixture, openConfigurationTask, port } from './fixture.js';
 
 const { $defs } = JSON.parse(readFileSync(new URL('../../contracts/repeater-management.schema.json', import.meta.url), 'utf8'));
 const { radio, scanList, memory, memoryOffset, memoryCtcss } = $defs;
@@ -74,7 +74,7 @@ async function rigFixture(page, selectedPort = false, { readOnlyMemories = false
   }
   await installFixture(page, { resources });
   const calls = [];
-  for (const key of ['radio', 'power', 'memories', 'scan-lists']) {
+  for (const key of ['radio', 'power', 'memories', 'scan-lists', ...(selectedPort ? ['control'] : [])]) {
     const target = owner + key + '/';
     await page.route('**' + target, route => {
       if (route.request().method() === 'PATCH') {
@@ -252,6 +252,37 @@ test('moving a memory down does not reclaim focus after the operator moves away'
   ] }]);
 });
 
+
+test('saving Rig Control refreshes the next settings screen without live status', async ({ page }) => {
+  const calls = await rigFixture(page, true);
+  const models = ['RIG_MODEL_SA818U', 'RIG_MODEL_IC9700'];
+  await page.route('**/api/v1/rig-control/options/', route => route.fulfill({ json: { backends: { hamlib: {
+    devices: ['/dev/ttyUSB0'], models, serial_models: models,
+    model_capabilities: {
+      RIG_MODEL_SA818U: { frequency: true, mode: false, modes: ['FM'], power: false, scan: false },
+      RIG_MODEL_IC9700: { frequency: true, mode: true, modes: ['FM', 'USB'], power: true, scan: true },
+    },
+  } } } }));
+  await page.goto('/?view=configuration&task=scanning&port=' + port);
+  await expect(page.getByText('This rig does not support scanning.', { exact: true })).toBeVisible();
+
+  const control = await openConfigurationTask(page, 'Radio & Audio', 'Rig Control');
+  const model = control.getByRole('combobox', { name: 'Model', exact: true });
+  await expect(model.locator('option:checked')).toHaveText('NiceRF SA818-U (UHF)');
+  await model.selectOption({ label: 'Icom IC-9700' });
+  const save = control.getByRole('button', { name: 'Save', exact: true });
+  await save.press('Enter');
+  await expect.poll(() => calls).toEqual([{ key: 'control', patch: [
+    { op: 'replace', path: '/configuration/hamlib/model', value: 'RIG_MODEL_IC9700' },
+  ] }]);
+  await expect(save).toBeDisabled();
+  await expect(model).toBeEnabled();
+  await expect(model.locator('option:checked')).toHaveText('Icom IC-9700');
+
+  const scanning = await openConfigurationTask(page, 'Radio & Audio', 'Scanning');
+  await expect(scanning.getByRole('button', { name: 'Add scan list', exact: true })).toBeVisible();
+  await expect(scanning.getByText('This rig does not support scanning.', { exact: true })).toHaveCount(0);
+});
 
 test('a fixed FM rig keeps programmable frequency and tones and hides unsupported settings', async ({ page }) => {
   const calls = await rigFixture(page, true);

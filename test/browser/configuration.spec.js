@@ -454,22 +454,32 @@ test('General Settings filters installed voices by provider and saves one teleme
   await expect(voice.locator('option:checked')).toHaveText('SLT');
 });
 
-test('an inaccessible speech catalog leaves other telemetry settings editable', async ({ page }) => {
-  const calls = await installAuthoring(page, { generalTelemetry: true, speechVoices: installedSpeechVoices });
-  await page.route('**' + speechVoicesPath, route => route.fulfill({ status: 403, json: { error: 'forbidden' } }));
-  await page.goto('/?view=configuration');
-  const main = page.getByRole('main');
-  const provider = main.getByRole('combobox', { name: 'Text-to-speech provider', exact: true });
-  await expect(main.getByRole('alert').filter({ hasText: 'Could not load installed voices.' })).toBeVisible();
-  await expect(provider).toBeDisabled();
-  const level = main.getByRole('spinbutton', { name: 'Speech level (dB)', exact: true });
-  await level.fill('-3');
-  await main.getByRole('button', { name: 'Save', exact: true }).press('Enter');
-  await expect(main.getByText(/Active revision.*fixture-2/).first()).toBeVisible();
-  expect(calls).toEqual([expect.objectContaining({ method: 'PATCH', pathname: telemetryPath, body: [
-    { op: 'replace', path: '/configuration/speech/level_db', value: -3 },
-  ] })]);
-});
+for (const readable of [true, false]) {
+  test((readable ? 'an empty' : 'an inaccessible') + ' speech catalog leaves other telemetry settings editable', async ({ page }) => {
+    const calls = await installAuthoring(page, { generalTelemetry: true, speechVoices: installedSpeechVoices });
+    await page.route('**' + speechVoicesPath, route => readable
+      ? route.fulfill({ json: { _links: { self: link(speechVoicesPath) }, upload_supported: false } })
+      : route.fulfill({ status: 403, json: { error: 'forbidden' } }));
+    const catalog = page.waitForResponse(response => new URL(response.url()).pathname === speechVoicesPath);
+    await page.goto('/?view=configuration');
+    await catalog;
+    const main = page.getByRole('main');
+    const provider = main.getByRole('combobox', { name: 'Text-to-speech provider', exact: true });
+    const error = main.getByRole('alert').filter({ hasText: 'Could not load installed voices.' });
+    if (readable) {
+      await expect(error).toHaveCount(0);
+      await expect(provider.locator('option:checked')).toHaveText('Current controller voice');
+    } else await expect(error).toBeVisible();
+    await expect(provider).toBeDisabled();
+    const level = main.getByRole('spinbutton', { name: 'Speech level (dB)', exact: true });
+    await level.fill('-3');
+    await main.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+    await expect(main.getByText(/Active revision.*fixture-2/).first()).toBeVisible();
+    expect(calls).toEqual([expect.objectContaining({ method: 'PATCH', pathname: telemetryPath, body: [
+      { op: 'replace', path: '/configuration/speech/level_db', value: -3 },
+    ] })]);
+  });
+}
 
 test('General Settings uploads paired voice files in conditional chunks and removes the managed model', async ({ page }) => {
   const configurationCalls = await installAuthoring(page, {

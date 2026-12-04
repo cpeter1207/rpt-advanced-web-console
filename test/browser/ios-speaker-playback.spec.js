@@ -391,6 +391,12 @@ for (const unavailable of ["failBridgeConnection", "denyBridgePlayback"]) {
     })))).toEqual([{ state: "closed", retired: "ended", preserved: "live" }])
     await allowPlayback(page, audio)
     await expect(audio).toHaveJSProperty("sinkId", "speaker")
+
+    const stopped = page.waitForResponse(response =>
+      response.request().method() === "DELETE" && new URL(response.url()).pathname === member)
+    await disconnect(page).press("Enter")
+    await stopped
+    await expect(audio).toHaveJSProperty("srcObject", null)
   })
 }
 

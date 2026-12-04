@@ -768,6 +768,15 @@ test('clearing the optional end time keeps a new schedule start-only', async ({ 
   await expect(draft.getByRole('button', { name: /Override/ })).toHaveCount(0);
   await expect(draft.getByRole('textbox', { name: 'Name', exact: true })).toHaveJSProperty('required', true);
   const end = await openEnd(draft);
+  await frequency(end).selectOption({ label: 'Monthly' });
+  await expect(end.getByRole('spinbutton', { name: 'Day of the month', exact: true })).toHaveJSProperty('required', false);
+  await frequency(end).selectOption({ label: 'Once' });
+  await expect(end.getByLabel('Date', { exact: true })).toHaveJSProperty('required', false);
+  await frequency(end).selectOption({ label: 'Selected weekdays' });
+  await expect(end.getByRole('group', { name: 'Days of the week', exact: true })).toBeVisible();
+  await expect(end.getByText('Select at least one day.', { exact: true })).toHaveCount(0);
+  expect(calls).toHaveLength(0);
+
   const endTime = await customTime(end, 'End time');
   const endMacro = end.getByRole('textbox', { name: 'End macro', exact: true });
   await expect(endTime).toHaveValue('');

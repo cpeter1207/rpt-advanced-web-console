@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadSnapshot, selectStatusUrl, statusSelection, statusStream } from '../src/status/wire.js';
-import { meterQuality, meterStages, physicalAudioReading, playbackLevels } from '../src/status/levels.js';
+import { meterQuality, meterStages, physicalAudioReading, playbackLevels, readingAge } from '../src/status/levels.js';
 
 const origin = 'https://console.example';
 const port = '361c602c-7664-4600-990d-6bd6cae4b32c';
@@ -113,6 +113,23 @@ test('loads only a whole selected cut and discards pages of an expired cut', asy
   assert.equal(responses.length, 0);
 });
 
+test('default status requests use a fresh same-origin HAL snapshot without following sign-in redirects', async (t) => {
+  const first = new URL('/api/v1/status/snapshot/', origin);
+  const radio = { physical_ptt: false };
+  const fetcher = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url.href, first.href);
+    assert.equal(options.credentials, 'same-origin');
+    assert.equal(options.mode, 'same-origin');
+    assert.equal(options.redirect, 'manual');
+    assert.equal(options.cache, 'no-store');
+    assert.equal(options.headers.Accept, 'application/hal+json');
+    return Response.json(page({ ports: { [port]: { radio } } }));
+  });
+  const cut = await loadSnapshot(first, selection);
+  assert.deepEqual(cut.status.ports[port].radio, radio);
+  assert.equal(fetcher.mock.callCount(), 1);
+});
+
 test('rejects a mixed cut or an off-origin continuation', async () => {
   for (const invalid of [
     Response.json(page({}, { page_index: 1, boot_id: 'another' })),
@@ -203,6 +220,24 @@ test('meter stages follow measurement references and label quiet or expired data
   assert.equal(meterQuality({ quality: 'fault' }, 30, false), 'fault');
   assert.equal(meterQuality({ quality: 'warming' }, 30, false), 'warming');
   assert.equal(meterQuality(null, 30, false), 'unavailable');
+});
+
+test('incomplete graph descriptions keep mono taps without trusting old readings or clock-free age', () => {
+  const stage = { id: 'bypassed', measurement_ref: { chain_id: 'rx', stage_id: 'input' } };
+  const graph = { chain_id: 'alias', graph_generation: '28', stages: [stage] };
+  const model = {
+    graphs: { alias: graph, pending: { chain_id: 'pending', graph_generation: '2' } },
+    meters: { 'rx:input:mono': reading },
+  };
+  assert.deepEqual(meterStages(model), [
+    { graph, stage, signal: 'mono', sourceGraph: graph, reading, key: 'alias:bypassed:mono' },
+  ]);
+  model.meters['rx:input:mono'] = { ...reading, graph_generation: '27' };
+  assert.equal(meterStages(model)[0].reading, undefined);
+  assert.equal(readingAge(page({}), reading, 400), null);
+  const cut = { ...page({}), clock: { monotonicMs: 1600n, at: 400 } };
+  assert.equal(readingAge(cut, { ...reading, monotonic_ms: 'invalid' }, 400), null);
+  assert.equal(meterQuality({ ...reading, quality: undefined }, null, false), 'unavailable');
 });
 
 test('playout defers raw levels until delivery and keeps honest fallback readings', () => {
@@ -360,6 +395,20 @@ test('an unknown registration removal advances the cursor and an unknown upsert 
     const stream = connect();
     assert.throws(() => stream(eventFrame({ subject, data: { generation: 3 } }), 401), /needs a fresh snapshot/);
   });
+});
+
+test('the site identity can arrive on a selected stream after an empty site snapshot', () => {
+  const selected = { ...selection, site: true };
+  const radio = { physical_ptt: true };
+  const stream = statusStream(selected);
+  stream(snapshotFrame({ ports: { [port]: { radio } } }, { selection: selected }), 400);
+  const identity = { id: 'site', generation: '1', name: 'Trial site' };
+  const { cut } = stream(eventFrame({
+    scope: { site: true }, subject: { type: 'site', id: 'site', generation: '1' },
+    kind: 'site.changed', data: identity,
+  }), 401);
+  assert.deepEqual(cut.status.site, { identity });
+  assert.deepEqual(cut.status.ports, { [port]: { radio } });
 });
 
 test('ended links and detached calls retire only their own audio lanes', () => {

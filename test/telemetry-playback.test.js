@@ -19,6 +19,8 @@ test('selects only the most recent public audio playing on the selected port', (
   const activity = status({
     first: playing('9'),
     active,
+    older: playing('8'),
+    unstamped: playing(undefined),
     queued: playing('20', { phase: 'queued' }),
     private: playing('30', { audience: 'originating_peer' }),
     unrecognized: playing('40', { audience: 'private' }),
@@ -31,4 +33,9 @@ test('selects only the most recent public audio playing on the selected port', (
   assert.equal(currentPlayback({ ...activity, phase: 'stale' }, portId), undefined);
   assert.equal(currentPlayback({ ...activity, pausedAt: 0 }, portId), undefined);
   assert.equal(currentPlayback(status({}), portId), undefined);
+});
+
+test('shows a playing message without a sample position when there is no timed playback', () => {
+  const active = playing(undefined, { display_text: 'Controller ready' });
+  assert.equal(currentPlayback(status({ active }), portId), active);
 });

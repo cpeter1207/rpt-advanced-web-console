@@ -575,6 +575,28 @@ test('hiding the console cancels a pending unread count and viewing it again ref
   }
 });
 
+test('Messages stops unread polling when the signed-in session expires', async ({ page }) => {
+  const { requests } = await installVoiceFixture(page, { withBadge: true });
+  const collection = mount + '/voice-messaging/sessions/';
+  await page.clock.install();
+  await page.goto('/');
+  const menu = page.getByRole('navigation', { name: 'Menu' });
+  await expect(menu.getByRole('button', { name: /Messages.*2.*unread messages/u })).toBeVisible();
+  let denied = 0;
+  await page.route('**' + collection, route => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    denied++;
+    return route.fulfill({ status: 401, json: { error: 'unauthorized' } });
+  });
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(menu.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+  await expect(menu.getByRole('button', { name: /Messages/ })).toHaveCount(0);
+  await page.clock.fastForward(61_000);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  expect(denied).toBe(1);
+  expect(requests.opened).toEqual([]);
+});
+
 test('Messages marks a message read only after completed playback and closes the private session', async ({ page }) => {
   const { requests, messages } = await installVoiceFixture(page);
   const panel = await openMailbox(page);
@@ -624,14 +646,29 @@ test('Messages marks a message read only after completed playback and closes the
 
 test('Messages uses a PIN only when the controller advertises a required PIN', async ({ page }) => {
   const { requests } = await installVoiceFixture(page, { legacyPin: true });
+  const collection = mount + '/voice-messaging/sessions/';
+  await page.route('**' + collection, route => {
+    const request = route.request();
+    if (request.method() === 'POST' && request.postDataJSON().pin === '9999') {
+      return route.fulfill({ status: 403, json: { error: 'forbidden' } });
+    }
+    return route.fallback();
+  });
   await page.goto('/');
   const panel = await openNavigationPage(page, 'Messages');
   const pin = panel.getByLabel('Mailbox PIN', { exact: true });
   await expect(pin).toHaveAttribute('type', 'password');
   expect(requests.opened).toEqual([]);
+  await pin.fill('9999');
+  await panel.getByRole('button', { name: 'Open mailbox', exact: true }).press('Enter');
+  const refused = panel.getByRole('alert');
+  await expect(refused).toBeVisible();
+  await expect(pin).toHaveValue('');
+  await expect(panel).not.toContainText('9999');
   await pin.fill('0123');
   await panel.getByRole('button', { name: 'Open mailbox', exact: true }).press('Enter');
   await expect(panel.getByRole('button', { name: 'Close mailbox', exact: true })).toBeVisible();
+  await expect(refused).toHaveCount(0);
   expect(requests.opened).toEqual([{ pin: '0123' }]);
   await panel.getByRole('button', { name: 'Close mailbox', exact: true }).press('Enter');
   await expect.poll(() => requests.closed).toHaveLength(1);
@@ -640,6 +677,14 @@ test('Messages uses a PIN only when the controller advertises a required PIN', a
 test('Messages moves saved audio without marking it read and confirms deletion', async ({ page }) => {
   const { requests, messages } = await installVoiceFixture(page);
   const [first, second] = messages.map(message => message._links.self.href);
+  let rejectSave = true;
+  await page.route('**' + first, route => {
+    if (route.request().method() === 'PATCH' && rejectSave) {
+      rejectSave = false;
+      return route.fulfill({ status: 412, json: { error: 'precondition_failed' } });
+    }
+    return route.fallback();
+  });
   const panel = await openMailbox(page);
   const inbox = panel.getByRole('table', { name: 'Inbox', exact: true });
   const saved = panel.getByRole('table', { name: 'Saved messages', exact: true });
@@ -647,7 +692,14 @@ test('Messages moves saved audio without marking it read and confirms deletion',
   const menu = page.getByRole('menu', { name: /^Actions for message received/ });
   await actions(inbox).first().press('Enter');
   await menu.getByRole('menuitem', { name: 'Save message', exact: true }).press('Enter');
+  await expect(panel.getByRole('alert')).toBeVisible();
+  await expect(inbox.getByRole('cell', { name: 'Unread', exact: true })).toHaveCount(2);
+  await expect(saved).toHaveCount(0);
+  expect(requests.edits).toHaveLength(0);
+  await actions(inbox).first().press('Enter');
+  await menu.getByRole('menuitem', { name: 'Save message', exact: true }).press('Enter');
   await expect(saved.getByRole('cell', { name: 'Unread', exact: true })).toHaveCount(1);
+  await expect(panel.getByRole('alert')).toHaveCount(0);
   expect(requests.edits).toEqual([{ href: first, etag: '"message-revision"',
     body: [{ op: 'replace', path: '/saved', value: true }] }]);
 

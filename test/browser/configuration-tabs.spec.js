@@ -150,6 +150,15 @@ test('global Settings opens application, security and site configuration in one 
   await expect(sidebar).toHaveCount(0);
   expect((await editor.boundingBox()).width).toBeGreaterThan(expandedEditor.width);
 
+  // A selection can arrive before the queued native toggle event is delivered.
+  const disclosure = categories.locator('..');
+  await disclosure.evaluate(details => {
+    details.querySelector('summary').click();
+    details.querySelector('button[aria-current="page"]').click();
+  });
+  await expect(disclosure).toHaveJSProperty('open', false);
+  await expect(main.getByRole('heading', { name: 'Application Settings', level: 1 })).toBeFocused();
+
   await main.getByRole('searchbox', { name: 'Search settings' }).fill('General Settings');
   await main.getByRole('region', { name: 'Search results' })
     .getByRole('button', { name: /^General Settings/ }).press('Enter');

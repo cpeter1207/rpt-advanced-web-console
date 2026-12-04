@@ -66,6 +66,7 @@ export function SettingsWorkspace({ api, entry, owner, site, scope, sections: me
   currentScope = scope, task, part, select, back, visible, children }) {
   const layout = useRef(null);
   const controls = useRef(null);
+  const categoryDisclosure = useRef(null);
   const wasVisible = useRef(false);
   const [compact, setCompact] = useState(() => window.innerWidth < sidebarMinimum);
   const [categoriesOpen, setCategoriesOpen] = useState(true);
@@ -83,6 +84,8 @@ export function SettingsWorkspace({ api, entry, owner, site, scope, sections: me
     wasVisible.current = visible;
   }, [visible]);
   const selectSetting = target => {
+    // Close immediately even if the native open event is still queued.
+    categoryDisclosure.current.open = false;
     setCategoriesOpen(false);
     select(target);
   };
@@ -108,7 +111,7 @@ export function SettingsWorkspace({ api, entry, owner, site, scope, sections: me
             {search}
           </div>
           <div className="port-settings-grid">
-            <details className="port-settings-disclosure" open={categoriesOpen}
+            <details className="port-settings-disclosure" ref={categoryDisclosure} open={categoriesOpen}
               onToggle={event => setCategoriesOpen(event.currentTarget.open)}>
               <summary>{t('config-workspace-categories')}</summary>
               {categories}

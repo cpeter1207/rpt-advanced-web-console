@@ -4,8 +4,9 @@ import { allStarLinkFixture } from './allstarlink-fixture.js';
 
 test('a static AllStarLink node can override codecs or inherit them from the site', async ({ page }) => {
   const original = { host: 'first.example.org', port: 4569, source: '192.0.2.8' };
+  const sibling = { host: 'second.example.org', port: 4570, source: '2001:db8::7', codecs: ['slin16'] };
   const { editor, writes } = await allStarLinkFixture(page, {
-    configuration: { callsign: 'N0CALL', node_number: 123457, static_nodes: { '0741': original } },
+    configuration: { callsign: 'N0CALL', node_number: 123457, static_nodes: { '0741': original, '0742': sibling } },
     staticNodeCodecs: { type: 'array', minItems: 1, uniqueItems: true, items: { anyOf: [
       { type: 'string', enum: ['opus', 'slin', 'slin16'] },
       { type: 'string', pattern: '^slin@[1-9][0-9]{0,4}$' },
@@ -39,6 +40,17 @@ test('a static AllStarLink node can override codecs or inherit them from the sit
   await expect(codecs.getByRole('button', { name: /Remove.*48,000/ })).toBeDisabled();
   await picker.selectOption({ label: 'Opus' });
   await add.press('Enter');
+  const up = codecs.getByRole('button', { name: /^Move .*Opus.* up$/ });
+  const down = codecs.getByRole('button', { name: /^Move .*Opus.* down$/ });
+  await up.press('Enter');
+  await expect(codecs.getByRole('listitem').first()).toContainText('Opus');
+  await expect(up).toBeDisabled();
+  await expect(down).toBeFocused();
+  await down.press('Enter');
+  await expect(codecs.getByRole('listitem').last()).toContainText('Opus');
+  await expect(down).toBeDisabled();
+  await expect(up).toBeFocused();
+  await expect(editor.getByRole('group', { name: /Static node.*0742/ }).getByLabel('Host')).toHaveValue(sibling.host);
   await save.press('Enter');
   await expect.poll(() => writes).toEqual([{ method: 'PATCH', patch: [
     { op: 'add', path: '/configuration/static_nodes/0741/codecs', value: ['slin@48000', 'opus'] },

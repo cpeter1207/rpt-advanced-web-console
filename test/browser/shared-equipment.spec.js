@@ -52,7 +52,7 @@ test('Station Equipment keeps port context while opening the shared input collec
   await expect.poll(() => requests).toEqual([input, portAlarms]);
 });
 
-test('Device Settings lists discovered and disconnected devices and opens device-specific editors', async ({ page }) => {
+async function installDeviceSettings(page) {
   const devices = site + 'devices/';
   const serial = devices + 'adecd507-027c-4d8c-9fc7-a4e5c3ad3de6/';
   const parallelMember = devices + 'f470ecc7-ebe4-4598-abb2-72efa089bbc1/';
@@ -94,6 +94,11 @@ test('Device Settings lists discovered and disconnected devices and opens device
     return route.fulfill({ headers: { ETag: '"device-' + (writes.length + 1) + '"' }, json: { discovered,
       _links: { self: link(devices), item: [link(serial), ...(writes.length ? [link(parallelMember)] : [])] } } });
   });
+  return { devices, parallelMember, writes };
+}
+
+test('Device Settings lists discovered and disconnected devices and opens device-specific editors', async ({ page }) => {
+  const { parallelMember, writes } = await installDeviceSettings(page);
   await page.goto('/?view=configuration&task=devices');
   const panel = page.getByRole('main').locator('.workspace-page');
   const table = panel.getByRole('table', { name: 'Device Settings' });
@@ -134,6 +139,40 @@ test('Device Settings lists discovered and disconnected devices and opens device
 
   await parallelButton.press('Enter');
   await expect(dialog.getByRole('spinbutton', { name: 'Base address', exact: true })).toHaveValue('632');
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  expect(writes).toHaveLength(1);
+});
+
+test('Device Settings retains known devices when discovery fails after creating settings', async ({ page }) => {
+  const { devices, writes } = await installDeviceSettings(page);
+  let recovered = false;
+  await page.route('**' + devices, route => {
+    if (!recovered && writes.length && route.request().method() === 'GET') {
+      return route.fulfill({ status: 503, json: { error: 'unavailable' } });
+    }
+    return route.fallback();
+  });
+  await page.goto('/?view=configuration&task=devices');
+  const panel = page.getByRole('main').locator('.workspace-page');
+  const table = panel.getByRole('table', { name: 'Device Settings' });
+  const parallel = table.getByRole('row').filter({ hasText: 'Parallel port 0' });
+  const configure = parallel.getByRole('button', { name: homeActionName('Parallel port 0', 'Configure') });
+  await configure.press('Enter');
+  const dialog = page.getByRole('dialog');
+  const address = dialog.getByRole('spinbutton', { name: 'Base address', exact: true });
+  await address.fill('632');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  const error = panel.getByRole('alert').filter({ hasText: 'The controller request failed.' });
+  await expect(error).toBeVisible();
+  await expect(parallel).toBeVisible();
+  await expect(table.getByRole('row').filter({ hasText: '/dev/ttyUSB0' })).toContainText('Unavailable');
+  expect(writes).toHaveLength(1);
+
+  recovered = true;
+  await page.reload();
+  await configure.press('Enter');
+  await expect(address).toHaveValue('632');
   await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
   expect(writes).toHaveLength(1);
 });

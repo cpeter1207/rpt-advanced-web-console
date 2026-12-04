@@ -268,6 +268,28 @@ test('saving an inherited sensor creates a sparse port override and removing it 
   expect(new URL(page.url()).searchParams.get('port')).toBe(port);
 });
 
+test('a port can remove its own sensor when inherited projections are forbidden', async ({ page }) => {
+  const { writes, createOverride } = await installEquipment(page);
+  createOverride({ label: name, precision: 2 });
+  await page.route('**' + effective(portSensors), route =>
+    route.fulfill({ status: 403, json: { error: 'forbidden' } }));
+  await page.goto('/?view=configuration&port=' + port);
+  const list = await openConfigurationTask(page, 'Equipment', 'Sensors');
+  const roster = list.getByRole('combobox', { name: 'Select a member', exact: true });
+  await expect(roster.getByRole('option')).toHaveText([name]);
+  await expect(list.getByText('Inherited settings could not be refreshed.')).toHaveCount(0);
+
+  const dialog = await openSensor(page, list, name);
+  await expect(dialog.getByRole('spinbutton', { name: 'Precision', exact: true })).toHaveValue('2');
+  await dialog.getByRole('button', { name: 'Remove resource', exact: true }).press('Enter');
+  await dialog.getByRole('button', { name: 'Confirm resource removal', exact: true }).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(roster).toHaveCount(0);
+  expect(writes).toEqual([{ method: 'DELETE', pathname: portMember, match: '"member-2"',
+    contentType: undefined, body: null }]);
+  expect(new URL(page.url()).searchParams.get('port')).toBe(port);
+});
+
 test('closing an inherited sensor editor writes nothing and a sibling save refreshes the validator', async ({ page }) => {
   const { writes } = await installEquipment(page);
   await page.goto('/?view=configuration&port=' + port);

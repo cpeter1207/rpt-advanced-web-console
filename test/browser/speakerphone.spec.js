@@ -13,17 +13,17 @@ const routes = page => page.evaluate(() => window.speakerFixture.routes)
 const captureCount = page => page.evaluate(() => window.radioFixture.state().microphoneRequests)
 const savedChoice = page => page.evaluate(key => localStorage.getItem(key), preference)
 
-async function installHandset(page, { saved = null, gated = false, headsetAvailable = gated, denied = null } = {}) {
+async function installHandset(page, { saved = null, gated = false, headsetAvailable = gated, headsetLabel = "USB headset", denied = null } = {}) {
   await installRadio(page)
-  await page.addInitScript(({ preference, saved, gated, headsetAvailable, denied }) => {
+  await page.addInitScript(({ preference, saved, gated, headsetAvailable, headsetLabel, denied }) => {
     if (saved !== null && !sessionStorage.getItem("speaker-fixture-seeded")) {
       localStorage.setItem(preference, saved)
       sessionStorage.setItem("speaker-fixture-seeded", "true")
     }
     const receiver = { deviceId: "receiver", groupId: "earpiece", label: "Receiver", kind: "audiooutput" }
     const speaker = { deviceId: "speaker", groupId: "loudspeaker", label: "Speaker", kind: "audiooutput" }
-    const headset = { deviceId: "headset", groupId: "usb", label: "USB headset", kind: "audiooutput" }
-    const fixture = { permitted: !gated, defaultOutput: "receiver", routes: [], enumerations: 0, headsetAvailable, denied }
+    const headset = { deviceId: "headset", groupId: "usb", kind: "audiooutput" }
+    const fixture = { permitted: !gated, defaultOutput: "receiver", routes: [], enumerations: 0, headsetAvailable, headsetLabel, denied }
     window.speakerFixture = fixture
     Object.defineProperty(navigator.mediaDevices, "enumerateDevices", {
       value: async () => {
@@ -32,7 +32,7 @@ async function installHandset(page, { saved = null, gated = false, headsetAvaila
         const current = fixture.defaultOutput === "speaker" ? speaker : receiver
         return [
           { ...current, deviceId: "default", label: "Default - " + current.label },
-          receiver, speaker, ...(fixture.headsetAvailable ? [headset] : []),
+          receiver, speaker, ...(fixture.headsetAvailable ? [{ ...headset, label: fixture.headsetLabel }] : []),
         ]
       },
     })
@@ -44,7 +44,7 @@ async function installHandset(page, { saved = null, gated = false, headsetAvaila
         Object.defineProperty(this, "sinkId", { configurable: true, value: id })
       },
     })
-  }, { preference, saved, gated, headsetAvailable, denied })
+  }, { preference, saved, gated, headsetAvailable, headsetLabel, denied })
 }
 
 async function updateDevices(page, defaultOutput, changes = {}) {
@@ -94,6 +94,30 @@ test("Home automatically routes a permission-revealed handset to its speaker and
   await expect(sink(page)).toHaveJSProperty("sinkId", "speaker")
   expect(await savedChoice(page)).toBeNull()
   expect(await routes(page)).toEqual(["speaker", "receiver", "speaker"])
+  expect(await captureCount(page)).toBe(1)
+})
+
+test("an unnamed speaker remains selected when the browser reveals its name", async ({ page }) => {
+  await installHandset(page, { headsetAvailable: true, headsetLabel: "" })
+  await page.goto("/")
+  test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
+  await connectHome(page)
+  await expect(sink(page)).toHaveJSProperty("sinkId", "speaker")
+  await openNavigationPage(page, "Settings", "Application Settings")
+  const selection = output(page)
+  const selected = selection.locator("option:checked")
+  const unnamed = /^Speaker \u2068?3\u2069?$/u
+  await expect(selection.getByRole("option", { name: unnamed })).toHaveCount(1)
+  await selection.selectOption("headset")
+  await expect(selected).toHaveText(unnamed)
+  await expect(sink(page)).toHaveJSProperty("sinkId", "headset")
+  expect(await savedChoice(page)).toBe("headset")
+
+  await updateDevices(page, "receiver", { headsetLabel: "USB headset" })
+  await expect(selected).toHaveText("USB headset")
+  await expect(sink(page)).toHaveJSProperty("sinkId", "headset")
+  expect(await routes(page)).toEqual(["speaker", "headset"])
+  expect(await savedChoice(page)).toBe("headset")
   expect(await captureCount(page)).toBe(1)
 })
 

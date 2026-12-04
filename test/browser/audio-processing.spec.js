@@ -212,6 +212,13 @@ test('moving a processing stage to the end keeps focus on its remaining move con
   const limiter = chain.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'Multiband limiter', exact: true }) });
   const down = limiter.getByRole('button', { name: /^Move down/ });
   const up = limiter.getByRole('button', { name: /^Move up/ });
+  const gain = chain.getByRole('spinbutton', { name: 'Input gain (dB)', exact: true });
+  await gain.focus();
+  // Assistive activation can invoke the action without focusing its button.
+  await down.evaluate(button => button.click());
+  await expect(down).toBeDisabled();
+  await expect(gain).toBeFocused();
+  await up.press('Enter');
   await down.press('Enter');
   await expect(down).toBeDisabled();
   await expect(up).toBeFocused();

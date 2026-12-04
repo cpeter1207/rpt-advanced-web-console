@@ -429,6 +429,37 @@ test('event editors select named macros and reuse a configured warning message a
   ]);
 });
 
+test('a denied warning macro write leaves the event draft and its prior warning intact', async ({ page }) => {
+  const macros = site + 'command/macros/';
+  const messages = site + 'telemetry/messages/';
+  const refs = {
+    [macros]: { _links: { item: [link(macros + 'existing/')] } },
+    [macros + 'existing/']: { key: 'existing', configuration: { actions: [{ action: 'pause' }] } },
+    [messages]: { _links: { item: [link(messages + 'notice/')] } },
+    [messages + 'notice/']: { key: 'notice', configuration: { content: 'The net is about to begin.' } },
+  };
+  const calls = await scheduledEvent(page, {
+    start: { at: 'every day at 19:00 in America/Chicago', macro: 'existing',
+      warnings: [{ at: 'every day at 18:55 in America/Chicago', macro: 'existing' }] },
+  }, undefined, refs, { [macros]: nestedCreate('macro', $defs.commandMacro) });
+  await page.route('**' + macros, route => route.request().method() === 'POST'
+    ? route.fulfill({ status: 403, json: { error: 'forbidden' } }) : route.fallback());
+  const dialog = eventDialog(page);
+  const start = startBoundary(dialog);
+  const startTime = start.getByLabel('Start time', { exact: true });
+  await startTime.fill('19:05');
+  const warning = start.getByRole('combobox', { name: 'Warning message', exact: true });
+  await warning.selectOption({ label: 'notice' });
+  await expect(start.getByRole('alert')).toHaveText('The event reference could not be updated.');
+  await expect(warning.locator('option:checked')).toHaveText(/existing/);
+  await expect(startTime).toHaveValue('19:05');
+  expect(calls).toHaveLength(0);
+  await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls[0]?.body).toEqual([
+    { op: 'replace', path: '/start/at', value: 'every day at 19:05 in America/Chicago' },
+  ]);
+});
+
 for (const existing of [false, true]) {
   test(existing ? 'event warning reuses the macro added since the editor opened'
     : 'event warning creates a separate macro when the proposed name is taken', async ({ page }) => {

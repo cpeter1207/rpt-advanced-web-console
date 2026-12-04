@@ -7,7 +7,7 @@ const { radio, scanList, memory, memoryOffset, memoryCtcss } = $defs;
 const link = href => ({ href });
 const object = properties => ({ type: 'object', properties });
 
-async function rigFixture(page, selectedPort = false, { readOnlyMemories = false,
+async function rigFixture(page, selectedPort = false, { readOnlyMemories = false, readOnlyScans = false,
   rig = { model: 'RIG_MODEL_SA818U', modes: ['FM'], mode: false, name: 'SA818 port' } } = {}) {
   const api = '/api/v1/';
   const site = api + 'configuration/site/';
@@ -60,7 +60,8 @@ async function rigFixture(page, selectedPort = false, { readOnlyMemories = false
     const effectivePath = target.replace('/configuration/', '/effective/');
     const meta = { configuration_revision: 'rig-initial' };
     links['rpt:' + key] = link(target);
-    paths[target] = { get: {}, ...(!(readOnlyMemories && key === 'memories') && { patch: {
+    const readOnly = (readOnlyMemories && key === 'memories') || (readOnlyScans && key === 'scan-lists');
+    paths[target] = { get: {}, ...(!readOnly && { patch: {
       parameters: [{ in: 'header', name: 'If-Match', required: true }],
       requestBody: { content: { 'application/json-patch+json': { schema: { type: 'array' } } } },
     } }) };
@@ -303,6 +304,29 @@ test('read-only memories display signed offsets and offer viewing without write 
   await dialog.getByRole('button', { name: 'Close', exact: true }).press('Enter');
   await expect(dialog).toHaveCount(0);
   await expect(view).toBeFocused();
+  expect(calls).toHaveLength(0);
+});
+
+test('read-only scan lists allow viewing without claiming write access', async ({ page }) => {
+  const calls = await rigFixture(page, false, { readOnlyScans: true });
+  await page.goto('/?view=configuration&task=scanning');
+  const panel = page.getByRole('main');
+  const lists = disclosure(panel, 'Scan lists');
+  const table = lists.getByRole('table', { name: 'Scan Lists', exact: true });
+  await expect(lists.getByRole('button', { name: 'Add scan list', exact: true })).toHaveCount(0);
+  const row = table.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'local', exact: true }) });
+  const actions = row.getByRole('button', { name: /^Actions for .*local/ });
+  await actions.press('Enter');
+  await expect(table.getByRole('menuitem', { name: 'Remove', exact: true })).toBeDisabled();
+  await table.getByRole('menuitem', { name: 'View', exact: true }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: /^View .*local/ });
+  const name = dialog.getByRole('textbox', { name: 'Scan list name', exact: true });
+  await expect(name).toHaveValue('local');
+  await expect(name).not.toBeEditable();
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Close', exact: true }).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(actions).toBeFocused();
   expect(calls).toHaveLength(0);
 });
 

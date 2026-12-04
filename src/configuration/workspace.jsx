@@ -63,11 +63,12 @@ function stationFirst(sections, t) {
 
 /** Keep navigation and the editor in place when changing settings pages. */
 export function SettingsWorkspace({ api, entry, owner, site, scope, sections: menu, parts, t, label,
-  currentScope = scope, task, part, select, back, children }) {
+  currentScope = scope, task, part, select, back, visible, children }) {
   const layout = useRef(null);
   const controls = useRef(null);
-  const categoryDisclosure = useRef(null);
+  const wasVisible = useRef(false);
   const [compact, setCompact] = useState(() => window.innerWidth < sidebarMinimum);
+  const [categoriesOpen, setCategoriesOpen] = useState(true);
   const sections = stationFirst(menu, t);
   useLayoutEffect(() => {
     const element = layout.current;
@@ -77,14 +78,21 @@ export function SettingsWorkspace({ api, entry, owner, site, scope, sections: me
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
+  useLayoutEffect(() => {
+    if (visible && !wasVisible.current) setCategoriesOpen(true);
+    wasVisible.current = visible;
+  }, [visible]);
+  const selectSetting = target => {
+    setCategoriesOpen(false);
+    select(target);
+  };
 
   return <div ref={layout} className="port-settings-workspace" data-compact={compact || undefined}>
-    <SettingsSearch {...{ api, entry, owner, site, scope, sections, parts, t, label, select }}>
+    <SettingsSearch {...{ api, entry, owner, site, scope, sections, parts, t, label }} select={selectSetting}>
       {({ search, results, clear }) => {
         const choose = target => {
-          if (compact && categoryDisclosure.current) categoryDisclosure.current.open = false;
           clear();
-          select(target);
+          selectSetting(target);
         };
         const goBack = () => {
           if (results != null) {
@@ -100,10 +108,11 @@ export function SettingsWorkspace({ api, entry, owner, site, scope, sections: me
             {search}
           </div>
           <div className="port-settings-grid">
-            {compact || scope === 'site' ? <details className="port-settings-disclosure" ref={categoryDisclosure} open={!compact}>
+            <details className="port-settings-disclosure" open={categoriesOpen}
+              onToggle={event => setCategoriesOpen(event.currentTarget.open)}>
               <summary>{t('config-workspace-categories')}</summary>
               {categories}
-            </details> : categories}
+            </details>
             <div className="port-settings-content">
               {results}
               <div hidden={results != null}>{children}</div>

@@ -318,14 +318,13 @@ test('keyboard navigation reaches compact site Settings without exposing port ac
   const nav = page.getByRole('banner').getByRole('navigation');
   const settings = nav.getByRole('button', { name: 'Settings', exact: true });
   await settings.press('Enter');
-  const disclosure = page.locator('summary').filter({ hasText: /^Settings categories$/ });
-  await disclosure.press('Enter');
   const categories = page.getByRole('navigation', { name: 'Settings categories' });
   await expect(categories.getByRole('heading', { name: 'Station', exact: true })).toBeVisible();
   await expect(categories.getByRole('heading', { name: 'Links and Phone Patch', exact: true })).toHaveCount(0);
   await expect(categories.getByRole('button', { name: 'Accounts', exact: true })).toHaveCount(0);
   await categories.getByRole('button', { name: 'General Settings', exact: true }).press('Enter');
   await expect(page.getByRole('heading', { name: 'General Settings', exact: true, level: 1 })).toBeFocused();
+  await expect(categories).toHaveCount(0);
 });
 
 for (const width of [360, 1280]) {
@@ -345,8 +344,6 @@ for (const width of [360, 1280]) {
     await expect(nav.getByRole('link')).toHaveCount(0);
     await openPortConfiguration(page);
 
-    const disclosure = page.locator('summary').filter({ hasText: /^Settings categories$/ });
-    if (width === 360) await disclosure.press('Enter');
     const categories = page.getByRole('navigation', { name: 'Settings categories' });
     await expect(categories.getByRole('heading', { name: 'Links and Phone Patch', exact: true })).toHaveCount(1);
     await expect(categories.getByRole('button', { name: 'Connections', exact: true })).toHaveCount(0);
@@ -354,6 +351,7 @@ for (const width of [360, 1280]) {
     await expect(accountPage).toHaveCount(1);
     await accountPage.press('Enter');
     await expect(page.getByRole('heading', { name: /Accounts$/, level: 1 })).toBeFocused();
+    await expect(categories).toHaveCount(0);
     await expect(page).toHaveURL(new RegExp('task=accounts&port=' + port + '$'));
   });
 }

@@ -510,6 +510,7 @@ function Console() {
             <Suspense fallback={<p>{t("console-loading")}</p>}>
               <SettingsWorkspace key={workspaceScope} api={api} entry={entry} owner={workspaceOwner} site={resources.site}
                 scope={workspaceScope} currentScope={siteWorkspaceView ? "site" : settings?.scope}
+                visible={configuring || siteWorkspaceView}
                 sections={siteSections} parts={settingsParts[workspaceScope] ?? {}}
                 task={siteWorkspaceView ? view : settings?.task} part={siteWorkspaceView ? undefined : settings?.part}
                 t={t} label={label} back={() => move({ view: "overview", scope: "site" })}

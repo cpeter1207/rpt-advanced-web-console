@@ -78,6 +78,9 @@ async function checkSettingsSearch(page, singlePort) {
   await search.fill('output gain');
   await foundOutput.press('Enter');
   await expect(search).toHaveValue('');
+  await expect(sidebar).toHaveCount(0);
+  const disclosure = page.locator('summary').filter({ hasText: /^Settings categories$/ });
+  await disclosure.press('Enter');
   await expect(sidebar.getByRole('button', { name: 'TX audio', exact: true })).toHaveAttribute('aria-current', 'page');
   await expect(results).toHaveCount(0);
   expect(new URL(page.url()).searchParams.get('port')).toBe(port);
@@ -87,6 +90,8 @@ async function checkSettingsSearch(page, singlePort) {
     await accountRead;
     await expect(page.getByRole('heading', { name: /Accounts$/, level: 1 })).toBeVisible();
     expect(new URL(page.url()).searchParams.get('port')).toBe(port);
+    await expect(sidebar).toHaveCount(0);
+    await disclosure.press('Enter');
     await expect(sidebar.getByRole('heading', { name: 'Application', exact: true })).toBeVisible();
   }
 }

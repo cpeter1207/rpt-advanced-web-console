@@ -175,8 +175,6 @@ test("Settings contains Application Settings and conditionally exposes Users and
   const side = page.getByRole("navigation", { name: "Settings categories", exact: true });
   await expect(page.getByRole("heading", { name: "Application Settings", level: 1 })).toBeFocused();
   await expect(page).toHaveURL(/view=preferences$/);
-  await expect(side).toHaveCount(0);
-  await page.locator(".port-settings-workspace summary").press("Enter");
   await expect(side.getByRole("button", { name: "Application Settings", exact: true })).toBeVisible();
   await expect(side.getByRole("heading", { name: "Security", exact: true })).toHaveCount(0);
 

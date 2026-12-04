@@ -76,11 +76,10 @@ for (const width of [320, 1280]) {
     await expect(main.getByRole('searchbox')).toBeVisible();
     const workspace = main.locator('.port-settings-workspace');
     const navigation = workspace.getByRole('navigation', { name: 'Settings categories', exact: true });
-    if (width === 320) {
-      await expect(workspace.locator('summary').filter({ hasText: /^Settings categories$/ })).toBeVisible();
-      await expect(navigation).toHaveCount(0);
-    } else {
-      await expect(navigation).toBeVisible();
+    const disclosure = workspace.locator('summary').filter({ hasText: /^Settings categories$/ });
+    await expect(navigation).toBeVisible();
+    await expect(disclosure).toBeVisible();
+    if (width === 1280) {
       const side = await navigation.boundingBox();
       const content = await workspace.locator('.port-settings-content').boundingBox();
       expect(side.x + side.width).toBeLessThan(content.x);
@@ -92,13 +91,17 @@ for (const width of [320, 1280]) {
     await expect.poll(() => requested).toContain(rx);
     await expect(back).toBeVisible();
     await expect(main.getByRole('searchbox')).toBeVisible();
-    if (width === 1280) {
-      await expect(navigation.getByRole('button', { name: 'RX audio', exact: true })).toHaveAttribute('aria-current', 'page');
-    }
+    await expect(navigation).toHaveCount(0);
+    await disclosure.press('Enter');
+    await expect(disclosure).toBeFocused();
+    await expect(navigation.getByRole('button', { name: 'RX audio', exact: true })).toHaveAttribute('aria-current', 'page');
+    await disclosure.press('Enter');
     await back.press('Enter');
     await expect(home).toBeFocused();
     expect(new URL(page.url()).searchParams.has('port')).toBe(false);
     await expect(page.getByRole('group', { name: 'Hilltop port', exact: true })).toBeVisible();
+    await enterPortSettings(page, 'Hilltop port');
+    await expect(navigation).toBeVisible();
   });
 }
 
@@ -162,12 +165,15 @@ test('global Settings opens application, security and site configuration in one 
   for (const name of ['Users and API Keys', 'Roles', 'User Groups', 'General Settings']) {
     await sidebar.getByRole('button', { name, exact: true }).press('Enter');
     await expect(main.getByRole('heading', { name, exact: true, level: 1 })).toBeFocused();
+    await expect(sidebar).toHaveCount(0);
+    await categories.press('Enter');
     await expect(sidebar.getByRole('button', { name, exact: true })).toHaveAttribute('aria-current', 'page');
   }
   await expect(page).toHaveTitle('General Settings | Hilltop repeater');
   await main.getByRole('searchbox', { name: 'Search settings' }).fill('microphone');
   await main.getByRole('region', { name: 'Search results' }).getByRole('button', { name: /^Microphone/ }).press('Enter');
   await expect(main.getByRole('heading', { name: 'Application Settings', level: 1 })).toBeFocused();
+  await expect(sidebar).toHaveCount(0);
   await main.getByRole('button', { name: 'Back', exact: true }).press('Enter');
   await expect(homeHeading(page)).toBeFocused();
   await enterPortSettings(page, 'Hilltop port');

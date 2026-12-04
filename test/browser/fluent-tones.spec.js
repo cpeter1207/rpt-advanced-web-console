@@ -255,9 +255,12 @@ test('a named Morse message rejects 24000 Hz and saves the highest valid frequen
 test('Message Parts previews a selected WAV locally and saves exact bytes in place of the legacy file', async ({ page }) => {
   const collection = site + 'telemetry/messages/';
   const target = collection + '71243aed-cc06-435b-9c90-18a53528de52/';
+  const schema = { ...$defs.message, properties: {
+    ...$defs.message.properties, file_contents: { ...$defs.message.properties.file_contents, maxLength: 1200 },
+  } };
   const calls = await editableResource(page, {
     name: 'message', rel: 'rpt:messages', collection, target, key: 'net-recording',
-    schema: $defs.message, definitions: messageDefinitions, configuration: { file: 'legacy.wav', morse: { text: 'NET' } },
+    schema, definitions: messageDefinitions, configuration: { file: 'legacy.wav', morse: { text: 'NET' } },
   });
   const wav = shortWav();
 
@@ -269,12 +272,20 @@ test('Message Parts previews a selected WAV locally and saves exact bytes in pla
   const sound = messageSection(panel, 'Sound file');
   await expect(sound.locator('..')).toHaveJSProperty('open', false);
   await sound.press('Enter');
-  await panel.getByLabel('Upload sound file', { exact: true }).setInputFiles({
-    name: 'welcoming.wav', mimeType: 'audio/wav', buffer: wav,
-  });
+  const upload = panel.getByLabel('Upload sound file', { exact: true });
+  const file = buffer => ({ name: 'welcoming.wav', mimeType: 'audio/wav', buffer });
+  const alert = sound.locator('..').getByRole('alert');
+  await upload.setInputFiles(file(Buffer.alloc(0)));
+  await expect(alert).toHaveText('Choose a readable sound file.');
+  await upload.setInputFiles(file(Buffer.alloc(2048)));
+  await expect(alert).toHaveText('The sound file is too large.');
+  await upload.setInputFiles(file(Buffer.from('invalid audio data')));
+  await expect(alert).toHaveText('This browser could not play the audio.');
+  await upload.setInputFiles(file(wav));
   const audio = panel.getByLabel('Audio preview', { exact: true });
   await expect(audio).toHaveAttribute('src', /^blob:/);
   await expect.poll(() => audio.evaluate(player => player.duration)).toBeCloseTo(0.05);
+  await expect(alert).toHaveCount(0);
   expect(calls).toHaveLength(0);
 
   await panel.getByRole('button', { name: 'Save', exact: true }).press('Enter');

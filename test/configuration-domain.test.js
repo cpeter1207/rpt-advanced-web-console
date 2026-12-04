@@ -19,6 +19,8 @@ const { DeviceTable, EquipmentSourceFields, PortAccessChoices, deviceDefaults, d
   await app.ssrLoadModule('/src/configuration/equipment.jsx');
 const { Feedback, editorData, scopeResource } = await app.ssrLoadModule('/src/configuration/resource.jsx');
 const { ProfileFields } = await app.ssrLoadModule('/src/configuration/fields.jsx');
+const { ConfigurationCollectionTable, collectionColumns } = await app.ssrLoadModule('/src/configuration/collection-table.jsx');
+const { accountCreationDefaults } = await app.ssrLoadModule('/src/configuration/protocol-accounts.jsx');
 const { readScheduleTime, writeScheduleTime } = await app.ssrLoadModule('/src/configuration/schedule-builder.jsx');
 const localized = key => key;
 const render = (Component, props) => renderToStaticMarkup(createElement(Component, { ...props, t: localized }));
@@ -92,6 +94,56 @@ test('device defaults and available settings match the selected device domain', 
   assert.equal(serialFields(['configuration', 'base_address']), false);
   assert.equal(serialFields(['metadata', 'baud']), false);
   assert.equal(deviceSettingsField('unrecognized')(['configuration', 'baud']), undefined);
+});
+
+test('account creation omits hidden fields and defaults only settings advertised by that controller', () => {
+  const fromProfile = properties => ({ properties: { configuration: { properties } } });
+  const echoSchema = fromProfile({
+    jitter: { properties: {
+      target_ms: { default: 80 },
+      calculated_ms: { readOnly: true, default: 40 },
+      password: { writeOnly: true, default: 'must-stay-hidden' },
+      maximum_ms: { type: 'integer' },
+    } },
+    transport: { properties: { mtu: { type: 'integer' } } },
+  });
+  const draft = { configuration: { callsign: 'N0CALL' } };
+  assert.deepEqual(accountCreationDefaults('echolink', echoSchema, draft), {
+    configuration: { callsign: 'N0CALL', jitter: { target_ms: 80 } },
+  });
+  assert.deepEqual(accountCreationDefaults('echolink', {}, draft), draft);
+  assert.deepEqual(accountCreationDefaults('phone-patch', fromProfile({ provider: { properties: {
+    protocol: { type: 'string' },
+  } } }), { configuration: { provider: { server: 'pbx.test' } } }), {
+    configuration: { provider: { protocol: 'sip', server: 'pbx.test' } },
+  });
+  assert.deepEqual(accountCreationDefaults('phone-patch', fromProfile({}), { configuration: {} }),
+    { configuration: { provider: {} } });
+  assert.deepEqual(draft, { configuration: { callsign: 'N0CALL' } });
+});
+
+test('collection rows summarize tones, recordings and millisecond timing with readable labels', () => {
+  const renderRows = (columns, values) => render(ConfigurationCollectionTable, {
+    title: 'Settings', columns, label: () => undefined, canRemove: () => false,
+    rows: values.map((summary, index) => ({ key: 'fixture-' + index, title: 'Item ' + (index + 1), summary })),
+  });
+  const toneRows = renderRows(collectionColumns.courtesies, [
+    { file_contents: 'fixture-encoded-audio', input: 'link', remote_node: 524951 },
+    { tone: { sequence: '600 + 900' }, input: 'local' },
+    { morse: { text: 'P' }, input: 'phone-patch' },
+  ]);
+  assert.match(toneRows, /<td>link · 524951<\/td><td>config-message-section-sound<\/td>/u);
+  assert.match(toneRows, /<td>local<\/td><td>600 \+ 900<\/td>/u);
+  assert.match(toneRows, /<td>phone-patch<\/td><td>P<\/td>/u);
+  assert.doesNotMatch(toneRows, /fixture-encoded-audio/u);
+  const announcement = renderRows(collectionColumns.announcements, [
+    { file: 'announcement-4a9fd23b-4f4a-4ef6-9d48-d85153d950b0.opus', timing: { interval_ms: 2500 } },
+  ]);
+  const formatMs = new Intl.NumberFormat(undefined, { style: 'unit', unit: 'millisecond' });
+  assert(announcement.includes('<td>config-message-section-sound</td><td>' + formatMs.format(2500) + '</td>'));
+  assert.doesNotMatch(announcement, /4a9fd23b/u);
+  assert.match(renderRows(collectionColumns.macros, [{ actions: undefined }]), /<td>—<\/td>/u);
+  assert.match(renderRows(['members'], [{ members: undefined }]), /<td>—<\/td>/u);
 });
 
 test('equipment source selectors preserve existing pins and omit unavailable or incompatible devices', () => {

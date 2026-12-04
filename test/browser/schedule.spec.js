@@ -592,6 +592,69 @@ for (const existing of [false, true]) {
   });
 }
 
+test('a warning message added in the event editor is linked through a new macro', async ({ page }) => {
+  const macros = site + 'command/macros/';
+  const messages = site + 'telemetry/messages/';
+  const message = messages + 'fresh-warning/';
+  const macro = macros + 'warning-fresh-warning/';
+  const name = 'Net opening reminder';
+  const content = 'The net is about to begin.';
+  const action = { action: 'message', message: '{ fresh-warning }', destination: 'local' };
+  const calls = await scheduledEvent(page, {
+    start: { at: 'every day at 19:00 in America/Chicago', macro: 'existing',
+      warnings: [{ at: 'every day at 18:55 in America/Chicago', macro: 'existing' }] },
+  }, undefined, {
+    [macros]: { _links: { item: [] } },
+    [messages]: { _links: { item: [] } },
+  }, { [macros]: nestedCreate('macro', $defs.commandMacro), [messages]: nestedCreate('message', $defs.message) });
+  const writes = [];
+  for (const [collection, target, key, configuration] of [
+    [messages, message, 'fresh-warning', { name, content }],
+    [macros, macro, 'warning-fresh-warning', { actions: [action] }],
+  ]) {
+    let created = false;
+    await page.route('**' + target, route => route.fulfill({ json: { key, configuration } }));
+    await page.route('**' + collection, route => {
+      const request = route.request();
+      if (request.method() === 'POST') {
+        writes.push({ collection, etag: request.headers()['if-match'], body: request.postDataJSON() });
+        created = true;
+        return route.fulfill({ status: 202, headers: { Location: target }, json: { desired_revision: key } });
+      }
+      return route.fulfill({ headers: { ETag: '"reference-roster"' },
+        json: { _links: { item: created ? [link(target)] : [] } } });
+    });
+  }
+
+  const event = eventDialog(page);
+  const start = startBoundary(event);
+  const time = await customTime(start, 'Start time');
+  const editedTime = 'every day at 19:15 in America/Chicago';
+  await time.fill(editedTime);
+  await start.getByRole('button', { name: 'Add message', exact: true }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Add message', exact: true });
+  await dialog.getByRole('textbox', { name: 'Message ID', exact: true }).fill('fresh-warning');
+  await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
+  await dialog.getByRole('textbox', { name: 'Message text', exact: true }).fill(content);
+  await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  const warning = start.getByRole('combobox', { name: 'Warning message', exact: true });
+  await expect(warning).toHaveValue('item:fresh-warning');
+  await expect(time).toHaveValue(editedTime);
+  expect(calls).toHaveLength(0);
+  expect(writes).toEqual([
+    { collection: messages, etag: '"nested-draft"', body: { key: 'fresh-warning', configuration: { name, content } } },
+    { collection: macros, etag: '"reference-roster"',
+      body: { key: 'warning-fresh-warning', configuration: { actions: [action] } } },
+  ]);
+
+  await event.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls[0]?.body).toEqual([
+    { op: 'replace', path: '/start/at', value: editedTime },
+    { op: 'replace', path: '/start/warnings/0/macro', value: 'warning-fresh-warning' },
+  ]);
+});
+
 for (const readKey of [true, false]) {
   test(readKey ? 'a macro added in the event editor is selected without losing unsaved timing'
     : 'a missing key in a saved macro leaves the event draft available without replaying creation', async ({ page }) => {

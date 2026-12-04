@@ -2269,6 +2269,73 @@ for (const group of [
   });
 }
 
+test('EchoLink peer mute follows controller status and stays scoped to that peer', async ({ page }) => {
+  const { operations, statusReady, updateLink } = await installPortManagement(page, undefined, {
+    connectionStatus: true, phoneAccount: false,
+  });
+  await page.goto('/?view=configuration&task=accounts&port=' + portId);
+  await statusReady;
+  await chooseAccountAction(page, 'EchoLink', 'Connections');
+  const dialog = page.getByRole('dialog', { name: /EchoLink.*Connections/ });
+  const row = dialog.getByRole('row').filter({ has: page.getByRole('rowheader', { name: echoNode, exact: true }) });
+  const menu = row.getByRole('button', { name: homeActionName(echoNode, 'Actions for') });
+
+  await menu.press('Enter');
+  await menuItem(page, 'Mute').press('Enter');
+  await expect.poll(() => operations.length).toBe(1);
+  await expect(dialog.getByText(/Completed/i)).toBeVisible();
+  await expect(row.getByRole('cell', { name: 'Muted', exact: true })).toHaveCount(0);
+  updateLink(accountId, { type: 'echolink', node: echoNode, state: 'connected', permanent: false, muted: true, active: false });
+  await expect(row.getByRole('cell', { name: 'Muted', exact: true })).toBeVisible();
+
+  await menu.press('Enter');
+  await menuItem(page, 'Unmute').press('Enter');
+  await expect.poll(() => operations.length).toBe(2);
+  expect(operations.map(({ create, body }) => ({ create, body }))).toEqual(Array.from({ length: 2 }, () => ({
+    create: '*', body: { submitted: true, targets: [portId], expected_active_revision: 'fixture-1',
+      action: { action: 'rx_mute_toggle', target: 'peer', parameter: echoParameter(echoNode) } },
+  })));
+});
+
+test('a rejected permanent group save retains the number and can save to a permitted group', async ({ page }) => {
+  const { groupWrites, operations } = await installPortManagement(page, undefined, {
+    connectionStatus: true, phoneAccount: false, permanentGroups: true,
+  });
+  const groups = portPath + 'permanent-groups/';
+  const local = groups + '2b733568-8a34-4d4f-a5a4-f572b4431e82/';
+  const deniedWrites = [];
+  await page.route('**' + local, route => {
+    const request = route.request();
+    if (request.method() !== 'PATCH') return route.fallback();
+    deniedWrites.push(request.postDataJSON());
+    return route.fulfill({ status: 403, contentType: 'application/hal+json', json: { error: 'forbidden' } });
+  });
+  await page.goto('/?view=configuration&task=accounts&port=' + portId);
+  await chooseAccountAction(page, 'EchoLink', 'Connect Permanent Link');
+  const dialog = page.getByRole('dialog', { name: /Connect Permanent Link/i });
+  const group = dialog.getByRole('combobox', { name: 'Link Group', exact: true });
+  const number = dialog.getByRole('textbox', { name: 'Node number', exact: true });
+  const submit = dialog.getByRole('button', { name: 'Connect Permanent Link', exact: true });
+  await group.selectOption({ label: 'Local crew' });
+  await number.fill('5712');
+  await submit.press('Enter');
+  await expect(dialog.getByRole('alert')).toContainText('The controller denied this request.');
+  expect(deniedWrites).toEqual([[{ op: 'add', path: '/configuration/remote_node', value: ['55555', '55554', '3005712'] }]]);
+  expect(groupWrites).toHaveLength(0);
+  await expect(number).toHaveValue('5712');
+  await expect(group).toHaveValue('local-crew');
+  await expect(submit).toBeEnabled();
+
+  await group.selectOption({ label: 'Site net' });
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await submit.press('Enter');
+  await expect(dialog.getByText(/Active revision.*fixture-2/)).toBeVisible();
+  expect(groupWrites).toEqual([{ method: 'POST', path: groups, etag: '"fixture-group-list-1"', body: {
+    key: 'site-net', configuration: { group_name: 'Site net', remote_node: ['55557', '55556', '3005712'] },
+  } }]);
+  expect(operations).toHaveLength(0);
+});
+
 test('link row actions refuse to disconnect after an owner change until reviewed again', async ({ page }) => {
   const { operations, updateOwner } = await installPortManagement(page, undefined, { phoneAccount: false, connectionStatus: true });
   await page.goto('/?view=configuration&task=accounts&port=' + portId);

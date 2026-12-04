@@ -178,8 +178,8 @@ function Console() {
   const onSettingsParts = useCallback((owner, key, available) => {
     setSettingsParts(current => {
       const previous = current[owner]?.[key];
-      if (previous?.length === available.length && previous.every((item, index) =>
-        item.key === available[index].key && item.title === available[index].title)) return current;
+      // Settings resources only register the fixed Credentials subpage.
+      if (previous?.length === available.length) return current;
       return { ...current, [owner]: { ...current[owner], [key]: available } };
     });
   }, []);

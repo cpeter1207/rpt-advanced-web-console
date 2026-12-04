@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { expect, test } from './runner.js';
-import { homeHeading, homeActionName, installFixture, openHomePortActions, openNavigationPage } from './fixture.js';
+import { enterPortSettings, homeHeading, homeActionName, installFixture, openHomePortActions, openNavigationPage } from './fixture.js';
 import { installRadio } from './radio-fixture.js';
 
 test('the site header sticks while scrolling Home and hides in Settings', async ({ page }) => {
@@ -66,4 +67,71 @@ test('Messages is a standalone screen with a Back button', async ({ page }) => {
   await main.getByRole('button', { name: 'Back', exact: true }).press('Enter');
   await expect(homeHeading(page)).toBeFocused();
   await expect(page.getByRole('banner')).toBeVisible();
+});
+
+test('site DTMF Credentials remain available after visiting port settings', async ({ page }) => {
+  const { $defs } = JSON.parse(readFileSync(new URL('../../contracts/repeater-management.schema.json', import.meta.url), 'utf8'));
+  const api = '/api/v1';
+  const site = api + '/configuration/site/';
+  const command = site + 'command/settings/';
+  const credentials = command + 'credentials/';
+  const openapi = api + '/openapi.json';
+  const link = href => ({ href });
+  const definition = (profile, node, definitions = {}) => {
+    const profileUrl = api + '/profiles/' + profile + '/';
+    const schema = api + '/schemas/' + profile + '/';
+    return {
+      [profileUrl]: { profile, _links: { describedby: link(schema) } },
+      [schema]: { type: 'object', properties: { configuration: node }, $defs: definitions },
+    };
+  };
+  const options = { type: 'object', properties: { terminator: $defs.commandSettings.properties.terminator } };
+  const { lock_hash } = $defs.commandSettings.properties.admin.properties;
+  const admin = { type: 'object', properties: { admin: { type: 'object', properties: { lock_hash } } } };
+  await installFixture(page, { resources: {
+    [api + '/']: { _links: { 'rpt:site': link(site), 'rpt:ports': link(api + '/configuration/ports/'),
+      'rpt:status': link(api + '/status/'), describedby: link(openapi) } },
+    [openapi]: { servers: [{ url: api }], paths: {
+      [credentials.slice(api.length)]: { get: {}, patch: {
+        parameters: [{ name: 'If-Match', in: 'header', required: true }],
+        requestBody: { content: { 'application/json-patch+json': { schema: { type: 'array' } } } },
+      } },
+    } },
+    [site]: { configuration: { name: 'River County Radio' }, _links: { 'rpt:command': link(command) } },
+    [command]: { configuration: { terminator: '#' }, _links: {
+      self: link(command), profile: link(api + '/profiles/command/'), 'rpt:credentials': link(credentials),
+    } },
+    ...definition('command', options, { dtmfTerminator: $defs.dtmfTerminator }),
+    ...definition('command-credentials', admin),
+  } });
+  await page.route('**' + credentials, route => {
+    expect(route.request().method()).toBe('GET');
+    return route.fulfill({ headers: { ETag: '"command-credentials-1"' }, json: {
+      meta: { credentials: { lock_configured: true }, secrets_state: 'ready' },
+      _links: { self: link(credentials), profile: link(api + '/profiles/command-credentials/') },
+    } });
+  });
+  const heading = page.getByRole('main').getByRole('heading', { level: 1 });
+  const lock = page.getByRole('combobox', { name: /Change.*DTMF lock credential hash/ });
+  const categories = page.getByRole('navigation', { name: 'Settings categories', exact: true });
+  const credentialsButton = categories.getByRole('button', { name: 'Credentials', exact: true });
+  const checkSiteCredentials = async () => {
+    await openNavigationPage(page, 'Settings', 'DTMF Commands');
+    await openNavigationPage(page, 'Station', 'DTMF Commands', 'Credentials');
+    await expect(heading).toHaveText(/DTMF Commands.*Credentials/);
+    await expect(lock).toHaveValue('omit');
+    await expect(page).not.toHaveURL(/port=/);
+    await page.locator('summary').filter({ hasText: /^Settings categories$/ }).press('Enter');
+    await expect(credentialsButton).toHaveAttribute('aria-current', 'page');
+  };
+
+  await page.goto('/');
+  await checkSiteCredentials();
+  await openNavigationPage(page, 'Home');
+  await enterPortSettings(page);
+  await expect(heading).toHaveText('General Settings');
+  await expect(lock).toHaveCount(0);
+  await expect(credentialsButton).toHaveCount(0);
+  await openNavigationPage(page, 'Home');
+  await checkSiteCredentials();
 });

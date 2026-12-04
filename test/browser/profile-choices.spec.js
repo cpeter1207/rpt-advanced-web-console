@@ -746,7 +746,17 @@ test('frequency limit ranges require ordered MHz endpoints for the conditional w
   await expect(upper).toHaveValue('144');
   expect(calls).toHaveLength(0);
 
+  await upper.fill('');
   await lower.fill('144.000001');
+  await save.click();
+  const missingUpper = panel.getByRole('alert').getByRole('button', { name: 'Upper frequency (MHz)', exact: true });
+  await missingUpper.press('Enter');
+  await expect(upper).toBeFocused();
+  await expect(upper).toHaveAccessibleDescription('Provide a value for this field.');
+  await expect(lower).toHaveValue('144.000001');
+  expect(calls).toHaveLength(0);
+
+  await upper.fill('144');
   await save.click();
   const error = panel.getByRole('alert').getByRole('button', { name: 'Upper frequency (MHz)', exact: true });
   await expect(error).toBeVisible();

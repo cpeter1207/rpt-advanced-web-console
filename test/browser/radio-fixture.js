@@ -74,7 +74,7 @@ export async function installRadio(page, {
     })
     const play = HTMLMediaElement.prototype.play
     HTMLMediaElement.prototype.play = function () {
-      if (!blocked) {
+      if (!this.muted && !blocked) {
         blocked = true
         return Promise.reject(new DOMException("Fixture autoplay policy", "NotAllowedError"))
       }

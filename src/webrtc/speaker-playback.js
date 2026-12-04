@@ -16,7 +16,9 @@ export function useSpeakerPlayback(input, gain) {
     const bridge = active.current
     if (!bridge) return
     active.current = null
-    const { input, context, source, level, stream, update } = bridge
+    const { input, receiver, context, source, level, stream, update } = bridge
+    receiver.pause()
+    receiver.srcObject = null
     context.removeEventListener("statechange", update)
     source.disconnect()
     level.disconnect()
@@ -27,8 +29,12 @@ export function useSpeakerPlayback(input, gain) {
 
   useEffect(() => {
     if (!input || !supported) return
-    let context, source, level, destination
+    let receiver, context, source, level, destination
     try {
+      // Some browsers only deliver remote PCM while an element plays that track.
+      receiver = new Audio()
+      receiver.muted = true
+      receiver.srcObject = input
       context = new AudioContext()
       source = context.createMediaStreamSource(input)
       level = context.createGain()
@@ -37,22 +43,28 @@ export function useSpeakerPlayback(input, gain) {
       destination.channelCount = 1
       source.connect(level).connect(destination)
     } catch {
+      if (receiver) receiver.srcObject = null
       for (const track of destination?.stream.getTracks() ?? []) track.stop()
       if (context) void context.close().catch(() => {})
       setOutput({ input })
       return
     }
 
-    const bridge = { input, context, source, level, stream: destination.stream, update }
+    const bridge = { input, receiver, context, source, level, stream: destination.stream, update }
     function update() {
       if (active.current !== bridge) return
       const running = context.state === "running"
       setOutput({ input, bridge: running ? bridge : null, waiting: !running && context.state !== "closed" })
     }
     active.current = bridge
-    context.addEventListener("statechange", update)
-    update()
-    resume()
+    void receiver.play().then(() => {
+      if (active.current !== bridge) return
+      context.addEventListener("statechange", update)
+      update()
+      resume()
+    }, () => {
+      if (active.current === bridge) stop()
+    })
     return stop
   }, [input, resume, stop, supported])
 

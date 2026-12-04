@@ -862,11 +862,12 @@ test('Messages requests microphone access only on Record and sends completed pri
   expect(attempts).toHaveLength(0);
   await expect(panel.getByRole('status')).toHaveCount(0);
 
-  const previousChunks = await page.evaluate(() => window.voiceFixtureCapture.chunks);
+  const previousSignalChunks = await page.evaluate(() => window.voiceFixtureCapture.signalChunks);
   await panel.getByRole('button', { name: 'Leave a message', exact: true }).press('Enter');
   await dialog.getByLabel('Destination mailbox number').fill('0052');
   await dialog.getByRole('button', { name: 'Record', exact: true }).press('Enter');
-  await expect.poll(() => page.evaluate(() => window.voiceFixtureCapture.chunks)).toBeGreaterThan(previousChunks + 3);
+  await expect.poll(() => page.evaluate(() => window.voiceFixtureCapture.signalChunks))
+    .toBeGreaterThan(previousSignalChunks + 1);
   await dialog.getByRole('button', { name: 'Stop recording', exact: true }).press('Enter');
   expect(await page.evaluate(() => window.voiceFixtureCapture.track.readyState)).toBe('ended');
   await expect(send).toBeEnabled();

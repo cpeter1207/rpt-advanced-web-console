@@ -188,7 +188,12 @@ test('a named Message Part edits its display name and inserts a variable at the 
   ] }]);
 });
 
-test('a localized Message Part shows its warning patterns and saves only the edited form', async ({ page }) => {
+const updatedWarningSpeech = 'The All Nodes Net will conclude in { $time-remaining }.';
+for (const edit of [
+  { name: 'replaces only the edited form', text: updatedWarningSpeech,
+    operation: { op: 'replace', value: updatedWarningSpeech } },
+  { name: 'clears the speech override while keeping the text and Morse forms', text: '', operation: { op: 'remove' } },
+]) test('a localized Message Part ' + edit.name, async ({ page }) => {
   await page.addInitScript(() => Object.defineProperty(navigator, 'languages', { value: ['fr-FR', 'en-US'] }));
   const collection = site + 'telemetry/messages/';
   const key = 'warn_end_all_nodes_net';
@@ -223,12 +228,11 @@ test('a localized Message Part shows its warning patterns and saves only the edi
   const speech = panel.getByRole('textbox', { name: 'Speech text', exact: true });
   await expect(speech).toHaveValue(forms.tts);
   await expect(panel.getByRole('textbox', { name: 'Morse text', exact: true })).toHaveValue(forms.morse);
-  const updated = 'The All Nodes Net will conclude in { $time-remaining }.';
-  await speech.fill(updated);
+  await speech.fill(edit.text);
   await expect.poll(() => calls.length).toBe(0);
   await panel.getByRole('button', { name: 'Save', exact: true }).press('Enter');
   await expect.poll(() => calls).toEqual([{ etag: '"named-draft"', body: [
-    { op: 'replace', path: '/configuration/locales/en-US/tts', value: updated },
+    { ...edit.operation, path: '/configuration/locales/en-US/tts' },
   ] }]);
 });
 

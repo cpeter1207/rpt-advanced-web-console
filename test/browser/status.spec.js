@@ -1512,6 +1512,54 @@ test("a replacement port restores its unchanged equipment from a complete status
   await expect(page).toHaveURL(portUrl());
 });
 
+test("compact site status discovers a newly added port and reads its complete status", async ({ page }) => {
+  const status = "/api/v1/status/";
+  const streams = [];
+  const selections = [];
+  let added = false;
+  let cut;
+  await installFixture(page, {
+    resources: {
+      [status]: { _links: { "rpt:status-all-ports": { href: status + "snapshot/?all_ports=true" } } },
+    },
+    statusSnapshot: (selection, snapshot) => {
+      selections.push(selection);
+      snapshot.status = { site: { ...snapshot.status.site, resources: cpuResources(added ? 38 : 24) } };
+      if (added) snapshot.status.ports = { [port]: { identity: { id: port, generation: "1" },
+        radio_signals: { physical_transmit: { quality: "valid", physical_ptt: false } } } };
+      snapshot._links["rpt:status-stream"] = { href: streamHref };
+      snapshot.state_cursor = added ? "2" : "1";
+      cut = snapshot;
+      return snapshot;
+    },
+  });
+  await page.route("**" + portCollection, route => route.fulfill({ json: {
+    configuration: { members: added ? [port] : [] },
+    _links: { item: added ? [{ href: portCollection + port + "/" }] : [] },
+  } }));
+  await page.routeWebSocket("**" + streamHref + "**", socket => {
+    streams.push(socket);
+    socket.send(JSON.stringify({ boot_id: cut.boot_id, type: "snapshot", seq: "1", data: cut }));
+  });
+  await page.goto("/");
+  await expect(cpuReading(page)).toHaveText(/24.*%/);
+  await expect(portCard(page)).toHaveCount(0);
+  await expect.poll(() => streams.length).toBe(1);
+
+  added = true;
+  sendStatusEvent(streams[0], {
+    scope: { port_id: port }, subject: { type: "port", id: port, generation: "1" },
+    operation: "upsert", kind: "port.added", data: { id: port, generation: "1", state: "active" },
+  });
+  await expect(portCard(page)).toBeVisible();
+  await expect(cpuReading(page)).toHaveText(/38.*%/);
+  await expect.poll(() => streams.length).toBe(2);
+  await portCard(page).getByRole("button", { name: "2 m repeater", exact: true }).press("Enter");
+  await expect(portCard(page).getByRole("row", { name: "PTT Off", exact: true })).toBeVisible();
+  expect(selections).toHaveLength(2);
+  for (const selection of selections) expect(selection).toMatchObject({ all_ports: true, ports: [] });
+});
+
 test("refreshing paused site Overview discovers a new port and keeps the current snapshot until Resume", async ({ page }) => {
   let snapshotCpu = 15;
   const { streams } = await liveStatus(page, source => source === "stream" ? 61 : snapshotCpu);

@@ -995,12 +995,39 @@ test('enabling a legacy blank DTMF mapping opens its editor without submitting a
   const dialog = page.getByRole('dialog', { name: 'Edit Command', exact: true });
   const digits = dialog.getByRole('textbox', { name: 'Command', exact: true });
   await expect(digits).toHaveValue('');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect(dialog.getByRole('alert')).toHaveText('Enter the DTMF digits for this command.');
   await digits.fill('*123');
   await dialog.getByRole('button', { name: 'Discard', exact: true }).press('Enter');
   await expect(dialog).toHaveCount(0);
   await expect(accountMenu(fixture.table, 'legacy')).toBeFocused();
   await expect(fixture.row('legacy')).toContainText('Disabled');
   expect(fixture.writes).toHaveLength(0);
+});
+
+test('adding a DTMF command validates its trimmed name before submitting changes', async ({ page }) => {
+  const fixture = await installDtmfCommands(page, { net: { action: 'link_status', command: '*791', protected: false } });
+  await fixture.panel.getByRole('button', { name: 'Add Command', exact: true }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Add Command', exact: true });
+  const name = dialog.getByRole('textbox', { name: 'Command name', exact: true });
+  const save = dialog.getByRole('button', { name: 'Save', exact: true });
+  const alert = dialog.getByRole('alert');
+  await name.fill('  net  ');
+  await dialog.getByRole('combobox', { name: 'Action', exact: true }).selectOption('link_status');
+  await dialog.getByRole('textbox', { name: 'Command', exact: true }).fill('*792');
+  for (const [entered, error] of [
+    ['  net  ', 'A command already has this name.'],
+    ['n'.repeat(128), 'Use a command name of up to'],
+    ['   ', 'Enter a command name.'],
+  ]) {
+    await name.fill(entered);
+    await save.press('Enter');
+    await expect(alert).toContainText(error);
+  }
+  expect(fixture.writes).toHaveLength(0);
+  await dialog.getByRole('button', { name: 'Discard', exact: true }).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(fixture.row('net')).toContainText('*791');
 });
 
 test('CTCSS presets respect the active profile while custom tones and DCS keep their wire values', async ({ page }) => {

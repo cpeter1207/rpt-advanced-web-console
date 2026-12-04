@@ -371,6 +371,41 @@ test('Choosing a rig model default overrides an inherited connection setting', a
   ]);
 });
 
+test('moving a network rig to a serial device requires a compatible model before saving', async ({ page }) => {
+  const serial = '/dev/ttyUSB2';
+  const calls = await profileFixture(page, {
+    name: 'control', section: 'control', onPort: true, properties: $defs.radio.properties.control.properties,
+    configuration: { enabled: true, backend: 'hamlib',
+      hamlib: { model: 'RIG_MODEL_DUMMY', device: 'radio.local:4532' } },
+    rigChoices: {
+      models: ['RIG_MODEL_DUMMY', 'RIG_MODEL_IC7300'], serial_models: ['RIG_MODEL_IC7300'],
+      devices: [serial],
+    },
+  });
+  await page.goto('/?view=configuration&port=' + port);
+  const panel = await openConfigurationTask(page, 'Radio & Audio', 'Rig Control');
+  const device = panel.getByRole('combobox', { name: 'Device', exact: true });
+  const model = panel.getByRole('combobox', { name: 'Model', exact: true });
+  const save = panel.getByRole('button', { name: 'Save', exact: true });
+  await expect(model.locator('option:checked')).toHaveText(/dummy/i);
+  await expect(device.locator('option:checked')).toHaveText(/radio\.local:4532/);
+
+  await device.selectOption({ label: serial });
+  await expect(model).toHaveValue('');
+  await expect(model.locator('option:not([value=""])')).toHaveText(['Icom IC-7300']);
+  await save.press('Enter');
+  await expect(model).toHaveAttribute('aria-invalid', 'true');
+  expect(calls).toHaveLength(0);
+
+  await model.selectOption({ label: 'Icom IC-7300' });
+  await expect(model).not.toHaveAttribute('aria-invalid', 'true');
+  await save.press('Enter');
+  await expect.poll(() => calls).toEqual([{ etag: '"profile-draft"', body: [
+    { op: 'replace', path: '/configuration/hamlib/device', value: serial },
+    { op: 'replace', path: '/configuration/hamlib/model', value: 'RIG_MODEL_IC7300' },
+  ] }]);
+});
+
 test('Rig Control sorts compatible models by display name and saves both in one draft', async ({ page }) => {
   const rigChoices = { backends: {
     hamlib: { models: ['RIG_MODEL_TMV71', 'RIG_MODEL_IC7300', 'RIG_MODEL_DUMMY', 'RIG_MODEL_NEW_SERIAL',

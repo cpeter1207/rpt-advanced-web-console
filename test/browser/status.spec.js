@@ -1466,7 +1466,10 @@ test("a replacement port restores its unchanged equipment from a complete status
   const alarmId = "9bcc48db-e0db-4e21-8e39-b1474ae1602e";
   let generation = "12";
   let cut;
+  let holdRoster = false;
   const streams = [];
+  const checkingRoster = Promise.withResolvers();
+  const releaseRoster = Promise.withResolvers();
   await installFixture(page, {
     resources: { [portCollection]: { configuration: { members: [port] }, _links: {
       item: [{ href: portCollection + port + "/" }],
@@ -1486,6 +1489,14 @@ test("a replacement port restores its unchanged equipment from a complete status
     streams.push(socket);
     socket.send(JSON.stringify({ boot_id: cut.boot_id, type: "snapshot", seq: "1", data: cut }));
   });
+  await page.route("**" + portCollection, async route => {
+    if (!holdRoster) return route.fallback();
+    holdRoster = false;
+    checkingRoster.resolve();
+    await releaseRoster.promise;
+    return route.fulfill({ headers: { ETag: '"old-roster"' },
+      json: { configuration: { members: [] }, _links: { item: [] } } });
+  });
 
   await page.goto("/?view=diagnostics&port=" + port);
   const main = page.getByRole("main");
@@ -1495,18 +1506,34 @@ test("a replacement port restores its unchanged equipment from a complete status
   await expect(main.getByText("Live status connected.", { exact: true })).toBeVisible();
   const pause = main.getByRole("button", { name: "Pause status updates" });
   await pause.focus();
-  sendStatusEvent(streams[0], {
-    scope: { port_id: port }, subject: { type: "port", id: port, generation },
-    operation: "remove", kind: "port.removed", data: { id: port, reason: "retired" },
+  holdRoster = true;
+  try {
+    sendStatusEvent(streams[0], {
+      scope: { port_id: port }, subject: { type: "port", id: port, generation },
+      operation: "remove", kind: "port.removed", data: { id: port, reason: "retired" },
+    });
+    await expect(alarm).toHaveCount(0);
+    await checkingRoster.promise;
+    generation = "13";
+    sendStatusEvent(streams[0], {
+      seq: "3", state_cursor: "3", scope: { port_id: port }, subject: { type: "port", id: port, generation },
+      operation: "upsert", kind: "port.added", data: { id: port, key: "two-meters", generation, state: "active" },
+    });
+    // The native publisher sends no equipment.changed for an unchanged alarm.
+    await expect(active).toBeVisible();
+    await expect.poll(() => streams.length).toBe(2);
+    const oldRoster = page.waitForResponse(response => response.headers().etag === '"old-roster"');
+    releaseRoster.resolve();
+    await (await oldRoster).finished();
+  } finally {
+    releaseRoster.resolve();
+  }
+  sendStatusEvent(streams[1], {
+    state_cursor: "4", scope: { port_id: port }, subject: { type: "equipment", id: alarmId },
+    operation: "upsert", kind: "equipment.changed",
+    data: { key: "Cabinet alarm", active: false, acknowledged: false, unsafe: false, reset_ready: false },
   });
-  await expect(alarm).toHaveCount(0);
-  generation = "13";
-  sendStatusEvent(streams[0], {
-    seq: "3", state_cursor: "3", scope: { port_id: port }, subject: { type: "port", id: port, generation },
-    operation: "upsert", kind: "port.added", data: { id: port, key: "two-meters", generation, state: "active" },
-  });
-  // The native publisher sends no equipment.changed for an unchanged alarm.
-  await expect(active).toBeVisible();
+  await expect(alarm.getByRole("row", { name: "Active No", exact: true })).toBeVisible();
   await expect(main.getByText("Live status connected.", { exact: true })).toBeVisible();
   await expect(pause).toBeFocused();
   await expect(page).toHaveURL(portUrl());

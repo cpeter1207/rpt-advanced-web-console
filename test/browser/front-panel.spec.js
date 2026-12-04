@@ -403,6 +403,20 @@ test("the front panel distinguishes unavailable observations from clear or off",
   await expect(ptt.getByRole("cell")).toHaveText("Unavailable");
 });
 
+test("a present signal without a held peak does not report the clipping lamp as clear", async ({ page }) => {
+  await installFixture(page, { statusSnapshot: (selection, snapshot) => {
+    addFrontPanelStatus(selection, snapshot);
+    const meter = snapshot.status.ports[port]?.meters["local_tx:link_mix_input:mono"];
+    if (meter) meter.peak_hold_dbfs = null;
+    return snapshot;
+  } });
+  await page.goto("/?port=" + port);
+  const receive = page.getByRole("region", { name: "Front panel", exact: true })
+    .getByRole("table", { name: "Receive meters", exact: true });
+  const link = receive.getByRole("row").filter({ has: page.getByRole("rowheader", { name: "Link", exact: true }) });
+  await expect(link.getByRole("cell")).toHaveText([/-26.*dBFS/, "Unavailable", "Unavailable"]);
+});
+
 test("the front panel retains a clipped peak during silence and clears it on the next reported window", async ({ page, browserName }) => {
   const streamHref = "/api/v1/status/stream/";
   const programmeKey = "local_tx:programme:mono";

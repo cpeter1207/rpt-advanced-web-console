@@ -270,6 +270,87 @@ test('an advanced schedule survives an unrelated event edit verbatim', async ({ 
   ] }]);
 });
 
+test('the calendar builder preserves recurring intervals and one-date warnings when edited', async ({ page }) => {
+  const calls = await scheduledEvent(page, {
+    start: { at: 'every 2 months on the 11th at 09:05 in UTC', macro: 'open', warnings: [
+      { at: 'on 2027-01-04 at 08:15', macro: 'notice' },
+      { at: 'every 2 weeks on tuesday, thursday at 08:00 in UTC', macro: 'notice' },
+    ] },
+    end: { at: 'every 2 days at 22:05', macro: 'close' },
+  });
+  const dialog = eventDialog(page);
+  const start = startBoundary(dialog);
+  await expect(frequency(start)).toHaveValue('monthly');
+  await expect(start.getByRole('spinbutton', { name: 'Months between occurrences', exact: true })).toHaveValue('2');
+  const day = start.getByRole('spinbutton', { name: 'Day of the month', exact: true });
+  await expect(day).toHaveValue('11');
+  await day.fill('31');
+
+  const warnings = start.getByRole('group', { name: 'Warnings', exact: true });
+  const once = warnings.getByRole('listitem').nth(0);
+  const weekly = warnings.getByRole('listitem').nth(1);
+  await expect(frequency(once)).toHaveValue('once');
+  const date = once.getByLabel('Date', { exact: true });
+  await expect(date).toHaveValue('2027-01-04');
+  await date.fill('2027-01-05');
+  await expect(frequency(weekly)).toHaveValue('weekly');
+  await expect(weekly.getByRole('checkbox', { name: 'Tuesday', exact: true })).toBeChecked();
+  await expect(weekly.getByRole('checkbox', { name: 'Thursday', exact: true })).toBeChecked();
+  const weeks = weekly.getByRole('spinbutton', { name: 'Weeks between occurrences', exact: true });
+  await expect(weeks).toHaveValue('2');
+  await weeks.fill('3');
+
+  const end = await openEnd(dialog);
+  const days = end.getByRole('spinbutton', { name: 'Days between occurrences', exact: true });
+  await expect(days).toHaveValue('2');
+  await days.fill('3');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls[0]?.body).toEqual([
+    { op: 'replace', path: '/end/at', value: 'every 3 days at 22:05' },
+    { op: 'replace', path: '/start/at', value: 'every 2 months on the 31st at 09:05 in UTC' },
+    { op: 'replace', path: '/start/warnings/0/at', value: 'on 2027-01-05 at 08:15' },
+    { op: 'replace', path: '/start/warnings/1/at', value: 'every 3 weeks on tuesday, thursday at 08:00 in UTC' },
+  ]);
+});
+
+test('calendar inputs reject incomplete recurrences and preserve a zone the browser cannot list', async ({ page }) => {
+  await page.addInitScript(() => { Intl.supportedValuesOf = undefined; });
+  const calls = await scheduledEvent(page, {
+    start: { at: 'every weekday at 8:15 in America/Chicago', macro: 'open',
+      warnings: [{ at: 'every 5 minutes', macro: 'notice' }] },
+  });
+  const dialog = eventDialog(page);
+  const start = startBoundary(dialog);
+  const startTime = start.getByLabel('Start time', { exact: true });
+  const zone = start.getByRole('combobox', { name: 'Time zone', exact: true });
+  const save = dialog.getByRole('button', { name: 'Save', exact: true });
+  await expect(startTime).toHaveValue('08:15');
+  await expect(zone).toHaveValue('America/Chicago');
+  await expect(start.getByRole('textbox', { name: 'Start warning time', exact: true })).toHaveValue('every 5 minutes');
+
+  await frequency(start).selectOption({ label: 'Selected weekdays' });
+  await expect(start.getByText('Select at least one day.', { exact: true })).toBeVisible();
+  await save.press('Enter');
+  expect(calls).toHaveLength(0);
+  await frequency(start).selectOption({ label: 'Monthly' });
+  const interval = start.getByRole('spinbutton', { name: 'Months between occurrences', exact: true });
+  await interval.fill('0');
+  await save.press('Enter');
+  await expect(interval).toHaveAttribute('aria-invalid', 'true');
+  await interval.fill('1');
+  const day = start.getByRole('spinbutton', { name: 'Day of the month', exact: true });
+  await day.fill('32');
+  await save.press('Enter');
+  await expect(day).toHaveAttribute('aria-invalid', 'true');
+  expect(calls).toHaveLength(0);
+  await day.fill('12');
+
+  await save.press('Enter');
+  await expect.poll(() => calls[0]?.body).toEqual([
+    { op: 'replace', path: '/start/at', value: 'every month on the 12th at 08:15 in America/Chicago' },
+  ]);
+});
+
 test('event editors select named macros and reuse a configured warning message action', async ({ page }) => {
   const macros = site + 'command/macros/';
   const messages = site + 'telemetry/messages/';

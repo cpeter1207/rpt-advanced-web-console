@@ -11,7 +11,7 @@ const collection = origin + collectionPath;
 const base = '"saved"';
 const settings = value => ({ base_etag: base, configuration: { input_gain_db: value } });
 
-function fixture(context, fault) {
+function fixture(context, fault, readFault) {
   context.mock.timers.enable({ apis: ['setTimeout'] });
   const writes = [];
   const notices = [];
@@ -35,6 +35,8 @@ function fixture(context, fault) {
     assert.match(path.slice(collectionPath.length), /^[0-9a-f-]{36}\/$/u);
     if (method === 'GET') {
       reads.push(path);
+      const overridden = await readFault?.(reads.length);
+      if (overridden) return overridden;
       return member ? reply(200, { phase: member.phase ?? 'applied' }, member.etag) : reply(404, { error: 'not_found' });
     }
     const write = {
@@ -283,3 +285,147 @@ test('a superseded acknowledgment provides the next edit validator without publi
   assert.deepEqual(writes.map(write => [write.match, write.body]), [[null, settings(-4)], ['"preview-1"', settings(-6)]]);
   assert.deepEqual(notices, ['config-preview-active']);
 });
+
+test('clearing an edit retires its in-flight apply and skips an older queued edit', async context => {
+  const gate = Promise.withResolvers();
+  const { handle, writes, notices, tick } = fixture(context, (_, count) => {
+    if (count === 1) return gate.promise;
+  });
+  handle.update(settings(-4));
+  await tick(250);
+  handle.update(settings(-6));
+  await tick(250);
+
+  const retired = handle.update();
+  gate.resolve();
+  await retired;
+  assert.deepEqual(writes.map(write => [write.method, write.match, write.body]), [
+    ['PUT', null, settings(-4)], ['DELETE', '"preview-1"', undefined],
+  ]);
+  assert.deepEqual(notices, [null]);
+});
+
+test('a newer edit supersedes an apply still recovering its missed acknowledgment', async context => {
+  const gate = Promise.withResolvers();
+  const { handle, writes, reads, notices, tick } = fixture(context, (_, count, accept) => {
+    if (count === 1) {
+      accept();
+      throw new Error('lost acknowledgment');
+    }
+  }, () => gate.promise);
+  handle.update(settings(-4));
+  await tick(250);
+  handle.update(settings(-6));
+  await tick(250);
+  assert.deepEqual(reads, [writes[0].path]);
+  handle.update(settings(-8));
+  await tick(250);
+
+  gate.resolve();
+  await tick(0);
+  assert.deepEqual(writes.map(write => [write.match, write.body]), [[null, settings(-4)], ['"preview-1"', settings(-8)]]);
+  assert.deepEqual(notices, ['config-preview-failed', 'config-preview-active']);
+});
+
+for (const malformed of ['lease duration', 'validator']) {
+  test(`a missing or invalid ${malformed} never renews the preview and still permits restoration`, async context => {
+    const { handle, writes, notices, tick } = fixture(context, (_, count, accept) => {
+      if (count !== 1) return;
+      accept();
+      const invalidLease = malformed === 'lease duration';
+      return new Response(JSON.stringify({ phase: 'applied', lease_seconds: invalidLease ? 0 : 60 }), {
+        status: 200, headers: invalidLease ? { ETag: '"preview-1"' } : {},
+      });
+    });
+    handle.update(settings(-4));
+    await tick(250);
+    await tick(30000);
+    assert.deepEqual(notices, ['config-preview-failed']);
+    assert.equal(writes.length, 1);
+
+    await handle.clear();
+    assert.deepEqual(writes.map(write => [write.method, write.match]), [['PUT', null], ['DELETE', '"preview-1"']]);
+    assert.equal(notices.at(-1), null);
+  });
+}
+
+for (const invalidDraft of [false, true]) {
+  test(invalidDraft ? 'a new valid edit waits until invalid draft restoration finishes'
+    : 'a new edit waits for Discard and skips the superseded restoration notice', async context => {
+    const gate = Promise.withResolvers();
+    const { handle, writes, notices, tick, setValid } = fixture(context, write => {
+      if (write.method === 'DELETE') return gate.promise;
+    });
+    handle.update(settings(-4));
+    await tick(250);
+    if (invalidDraft) {
+      setValid(false);
+      handle.update(settings(-6));
+      await tick(250);
+      setValid(true);
+    } else {
+      void handle.clear();
+      await tick(0);
+    }
+    handle.update(settings(-8));
+    await tick(250);
+    assert.deepEqual(writes.map(write => write.method), ['PUT', 'DELETE']);
+
+    gate.resolve();
+    await tick(0);
+    assert.deepEqual(writes.map(write => [write.method, write.match, write.none]), [
+      ['PUT', null, '*'], ['DELETE', '"preview-1"', null], ['PUT', null, '*'],
+    ]);
+    assert.deepEqual(notices, ['config-preview-active', 'config-preview-active']);
+  });
+}
+
+test('a delayed failed apply cannot warn about a superseded edit', async context => {
+  const gate = Promise.withResolvers();
+  const { handle, writes, reads, notices, tick } = fixture(context, async (_, count) => {
+    if (count === 1) {
+      await gate.promise;
+      throw new Error('the original apply did not reach the controller');
+    }
+  });
+  handle.update(settings(-4));
+  await tick(250);
+  handle.update(settings(-6));
+  await tick(250);
+
+  gate.resolve();
+  await tick(0);
+  assert.deepEqual(reads, [writes[0].path]);
+  assert.deepEqual(writes.map(write => [write.none, write.body]), [['*', settings(-4)], ['*', settings(-6)]]);
+  assert.deepEqual(notices, ['config-preview-active']);
+});
+
+for (const rejected of [false, true]) {
+  test(rejected ? 'a later edit waits for failed Save restoration without obsolete notices'
+    : 'a later edit waits for Save and creates a new preview without obsolete notices', async context => {
+    const gate = Promise.withResolvers();
+    const { handle, writes, notices, tick, expireMember } = fixture(context);
+    handle.update(settings(-4));
+    await tick(250);
+    const error = new Error('settings service unavailable');
+    const saved = handle.save(async () => {
+      await gate.promise;
+      if (rejected) throw error;
+      expireMember();
+      return { status: 202 };
+    });
+    const outcome = rejected ? assert.rejects(saved, failure => failure === error)
+      : assert.doesNotReject(saved);
+    handle.update(settings(-6));
+    await tick(250);
+    assert.equal(writes.length, 1);
+
+    gate.resolve();
+    await outcome;
+    await tick(0);
+    assert.deepEqual(writes.map(write => [write.method, write.match, write.none]), [
+      ['PUT', null, '*'], ...(rejected ? [['DELETE', '"preview-1"', null]] : []), ['PUT', null, '*'],
+    ]);
+    assert.deepEqual(notices, ['config-preview-active', 'config-preview-active']);
+  });
+}

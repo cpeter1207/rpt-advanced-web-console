@@ -1058,7 +1058,8 @@ test("listening renews authorization once per interval on the same ICE generatio
   let now = 0
   t.mock.method(performance, "now", () => now)
   t.mock.timers.enable({ apis: ["setInterval"] })
-  const { owner, peer, writes, microphones } = fixture()
+  const { owner, peer, writes, microphones, hold } = fixture()
+  const firstRenewal = Promise.withResolvers()
   const poll = async at => {
     now = at
     t.mock.timers.tick(150)
@@ -1070,16 +1071,23 @@ test("listening renews authorization once per interval on the same ICE generatio
     await poll(150)
     peer.channels.control.receive({ type: "ready", binding: "binding", ice_generation: "1" })
     assert.equal(owner.view().phase, "connected")
+    hold(firstRenewal.promise)
     await poll(30_000)
     assert.equal(renewals().length, 1)
-    await poll(59_999)
+    await poll(30_150)
+    await poll(30_300)
     assert.equal(renewals().length, 1)
-    await poll(60_000)
+    firstRenewal.resolve()
+    await new Promise(setImmediate)
+    await poll(60_299)
+    assert.equal(renewals().length, 1)
+    await poll(60_300)
     assert.deepEqual(renewals().map(({ target, method, body }) => [target, method, body.ice_generation]),
       [["/session/", "PUT", "1"], ["/session/", "PUT", "1"]])
     assert.equal(owner.view().phase, "connected")
     assert.equal(microphones(), 0)
   } finally {
+    firstRenewal.resolve()
     owner.close()
   }
 })

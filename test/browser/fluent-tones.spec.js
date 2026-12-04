@@ -1141,8 +1141,9 @@ test('Add Command precedes DTMF rows ordered by keypad symbols and prefix', asyn
   expect(fixture.writes).toHaveLength(0);
 });
 
-test('enabling a legacy blank DTMF mapping opens its editor without submitting a write', async ({ page }) => {
-  const fixture = await installDtmfCommands(page, { legacy: { action: 'link_status', command: '', protected: false } });
+test('a legacy mapping without digits requires a binding before it can be enabled', async ({ page }) => {
+  const fixture = await installDtmfCommands(page, { legacy: { action: 'link_status', protected: false } });
+  await expect(fixture.row('legacy')).toContainText(/Unavailable.*Disabled/);
   await chooseDtmfAction(page, fixture.row('legacy'), 'Enable');
   const dialog = page.getByRole('dialog', { name: 'Edit Command', exact: true });
   const digits = dialog.getByRole('textbox', { name: 'Command', exact: true });

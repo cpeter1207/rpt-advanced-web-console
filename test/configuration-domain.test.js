@@ -516,6 +516,24 @@ test('a scheduled event displays Start before End even when the schema advertise
   assert.match(editor, /<details[^>]* open=""><summary>start<\/summary>.*<details[^>]*><summary>end<\/summary>/u);
 });
 
+test('message bindings distinguish exact equipment names from public runtime fields', () => {
+  const properties = { bindings: { type: 'object', additionalProperties: {
+    oneOf: [{ enum: ['node.name', 'time'] }, { pattern: '^(?:sensor|input):[^\\s\\[\\]:]{1,63}$' }],
+  } } };
+  const content = profileFields(properties, { bindings: { station: 'node.name', door: 'input:door-switch',
+    temperature: 'sensor:room-temperature', unsupported: 42 } }, { profile: 'message' });
+  assert.match(content, /<option value="node.name" selected="">node.name<\/option>/u);
+  assert.match(content, /<option value="input:" selected="">config-message-variable-input<\/option>/u);
+  assert.match(content, /<option value="sensor:" selected="">config-message-variable-sensor<\/option>/u);
+  assert.match(content, /value="door-switch"/u);
+  assert.match(content, /value="room-temperature"/u);
+  assert.doesNotMatch(content, /value="42"/u);
+  const simple = profileFields({ bindings: { type: 'object', additionalProperties: { type: 'string', enum: ['time'] } } },
+    { bindings: { clock: 'time' } }, { profile: 'message' });
+  assert.match(simple, /<option value="time" selected="">time<\/option>/u);
+  assert.doesNotMatch(simple, /sensor:|input:/u);
+});
+
 test('the calendar model preserves controller startup and custom expressions and exposes saved weekday aliases', () => {
   assert.equal(readScheduleTime('').time, '');
   assert.equal(readScheduleTime('controller_start').rule, 'controller_start');

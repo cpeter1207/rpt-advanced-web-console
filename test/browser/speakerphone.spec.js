@@ -39,6 +39,7 @@ async function installHandset(page, { saved = null, gated = false, headsetAvaila
     Object.defineProperty(HTMLMediaElement.prototype, "setSinkId", {
       value: async function (id) {
         fixture.routes.push(id)
+        if (fixture.pendingRoute?.id === id) await fixture.pendingRoute.promise
         if (fixture.denied === id) throw new DOMException("Output permission denied", "NotAllowedError")
         Object.defineProperty(this, "sinkId", { configurable: true, value: id })
       },
@@ -168,5 +169,35 @@ test("a listed but permission-denied saved speaker retains its preference and is
   await updateDevices(page, "receiver", { denied: null })
   await expect(sink(page)).toHaveJSProperty("sinkId", "headset", { timeout: 2500 })
   expect(await savedChoice(page)).toBe("headset")
+  expect(await captureCount(page)).toBe(1)
+})
+
+test("a saved speaker removed while its route is opening falls back and is restored on replug", async ({ page }) => {
+  await installHandset(page, { saved: "headset", gated: true })
+  await page.goto("/")
+  test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
+  await connectHome(page)
+  await page.evaluate(() => {
+    window.speakerFixture.pendingRoute = { id: "headset", ...Promise.withResolvers() }
+  })
+  await updateDevices(page, "receiver")
+  await expect.poll(() => routes(page)).toEqual(["headset"])
+
+  await updateDevices(page, "receiver", { headsetAvailable: false })
+  await page.evaluate(() => {
+    const { pendingRoute } = window.speakerFixture
+    window.speakerFixture.pendingRoute = null
+    pendingRoute.reject(new DOMException("Output disconnected", "NotFoundError"))
+  })
+  await expect(sink(page)).toHaveJSProperty("sinkId", "speaker")
+  expect(await routes(page)).toEqual(["headset", "", "speaker"])
+  expect(await savedChoice(page)).toBe("headset")
+  await openNavigationPage(page, "Settings", "Application Settings")
+  const selected = output(page).locator("option:checked")
+  await expect(selected).toHaveText("Automatic")
+
+  await updateDevices(page, "receiver", { headsetAvailable: true })
+  await expect(sink(page)).toHaveJSProperty("sinkId", "headset")
+  await expect(selected).toHaveText("USB headset")
   expect(await captureCount(page)).toBe(1)
 })

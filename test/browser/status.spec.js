@@ -769,6 +769,40 @@ test("a selected port reconnects after a retirement with an unavailable roster",
   await expect(page).toHaveURL(portUrl());
 });
 
+test("a successor keeps its selected port when the previous owner's roster read finishes late", async ({ page }) => {
+  const { streams } = await liveStatus(page);
+  const live = page.getByText("Live status connected.", { exact: true });
+  await page.goto("/?view=diagnostics&port=" + port);
+  await expect(live).toBeVisible();
+
+  const checked = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route("**" + portCollection, async route => {
+    checked.resolve();
+    await release.promise;
+    await route.fulfill({ json: { configuration: { members: [] }, _links: { item: [] } } });
+  }, { times: 1 });
+  const event = { scope: { port_id: port }, subject: { type: "port", id: port } };
+  sendStatusEvent(streams[0], { ...event, operation: "remove", kind: "port.removed", data: {} });
+  await checked.promise;
+
+  sendStatusEvent(streams[0], {
+    ...event, seq: "3", state_cursor: "3", subject: { ...event.subject, generation: "2" },
+    operation: "upsert", kind: "port.added", data: { id: port, generation: "2" },
+  });
+  await expect.poll(() => streams.length).toBe(2);
+  await expect(diagnosticCpuReading(page)).toHaveText(/56.*%/);
+  const returned = page.waitForResponse(response => new URL(response.url()).pathname === portCollection);
+  release.resolve();
+  await (await returned).finished();
+
+  await page.getByRole("button", { name: "Pause status updates" }).press("Space");
+  await expect(page.getByRole("button", { name: "Resume status updates" })).toBeFocused();
+  await expect(page).toHaveURL(portUrl());
+  await page.getByRole("button", { name: "Resume status updates" }).press("Space");
+  await expect(live).toBeVisible();
+});
+
 test("a selected port survives a snapshot 404 while it is still configured", async ({ page }) => {
   const { streams } = await liveStatus(page);
   let missing = true;
@@ -863,6 +897,29 @@ test("a malformed stream frame preserves the last status cut until reconnection"
   await expect.poll(() => streams.length).toBe(2);
   await expect(page.getByRole("alert").filter({ hasText: "Status feed interrupted" })).toHaveCount(0);
   await expect(diagnosticCpuReading(page)).toHaveText(/24.*%/);
+});
+
+test("a non-expiry policy close preserves the session and the frozen stale readings", async ({ page }) => {
+  const { streams } = await liveStatus(page);
+  await page.goto("/?view=diagnostics&port=" + port);
+  await expect(diagnosticCpuReading(page)).toHaveText(/12.*%/);
+  await expect.poll(() => streams.length).toBe(1);
+  const now = new Date();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(new Date(now.getTime() + 1_000));
+  await streams[0].close({ code: 1008, reason: "subscription_changed" });
+  await expect(page.getByRole("alert")).toContainText("Status feed interrupted");
+  await page.getByRole("button", { name: "Pause status updates" }).press("Space");
+  const resume = page.getByRole("button", { name: "Resume status updates" });
+  await expect(resume).toBeFocused();
+  await page.clock.runFor(1_500);
+  await expect.poll(() => streams.length).toBe(2);
+  await expect(page.getByRole("button", { name: "Sign in", exact: true })).toHaveCount(0);
+  await expect(diagnosticCpuReading(page)).toHaveText(/12.*%/);
+
+  await resume.press("Space");
+  await expect(diagnosticCpuReading(page)).toHaveText(/56.*%/);
+  await expect(page).toHaveURL(portUrl());
 });
 
 test("a scoped status denial leaves authorized console navigation available", async ({ page }) => {
@@ -1271,4 +1328,27 @@ test("refreshing paused site Overview discovers a new port and keeps the current
   await expect(main.getByRole("button", { name: "Pause status updates" })).toBeFocused();
   expect(rosterReads).toBe(2);
   expect(writes).toEqual([]);
+});
+
+test("Home refreshes its paused status when the configured-port roster is temporarily unavailable", async ({ page }) => {
+  const { streams, revise } = await liveStatus(page);
+  await page.goto("/");
+  await expect.poll(() => streams.length).toBe(1);
+  await expect(cpuReading(page)).toHaveText(/12.*%/);
+  await expect(portCard(page)).toBeVisible();
+  await page.getByRole("button", { name: "Pause status updates" }).press("Space");
+
+  await page.route("**" + portCollection, route => route.fulfill({
+    status: 503, json: { error: "unavailable" },
+  }));
+  revise(43);
+  await page.getByRole("button", { name: "Refresh status" }).press("Space");
+  await expect(page.getByText("Status snapshot refreshed.", { exact: true })).toBeVisible();
+  await expect(cpuReading(page)).toHaveText(/43.*%/);
+  await expect(portCard(page)).toBeVisible();
+  await expect.poll(() => streams.length).toBe(2);
+
+  await page.getByRole("button", { name: "Resume status updates" }).press("Space");
+  await expect(cpuReading(page)).toHaveText(/56.*%/);
+  await expect(portCard(page)).toBeVisible();
 });

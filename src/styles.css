@@ -448,7 +448,7 @@ summary {
 .section-nav ul:not(.nav-popup) { list-style: none; padding: 0; margin: 0; }
 .section-nav li { min-inline-size: 0; }
 .nav-menu-button { gap: .6em; text-align: start; }
-.nav-menu-button::after, .nav-popup :is([aria-haspopup="menu"], .nav-menu-collapse)::after {
+.nav-menu-button::after {
   content: "";
   flex: none;
   inline-size: .38em;
@@ -457,11 +457,7 @@ summary {
   border-block-end: 2px solid;
   transform: rotate(45deg);
 }
-.nav-popup [aria-haspopup="menu"]::after { transform: rotate(-45deg); }
-:dir(rtl) .nav-popup [aria-haspopup="menu"]::after { transform: rotate(45deg); }
-.nav-menu-button[aria-expanded="true"]::after,
-.nav-popup [aria-haspopup="menu"][aria-expanded="true"]::after,
-.nav-popup .nav-menu-collapse::after { transform: rotate(225deg); }
+.nav-menu-button[aria-expanded="true"]::after { transform: rotate(225deg); }
 .nav-popup {
   list-style: none;
   margin: 0;
@@ -501,7 +497,6 @@ summary {
   color: var(--on-primary-container);
 }
 .nav-popup [role="menuitem"]:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
-.nav-popup .nav-menu-collapse { border-block-end-color: var(--line); }
 .page-list { display: flex; flex-wrap: wrap; gap: .2rem .55rem; }
 .pane-size { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
 .workspace { display: grid; gap: 1rem; min-inline-size: 0; }

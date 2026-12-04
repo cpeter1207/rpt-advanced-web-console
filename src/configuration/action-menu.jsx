@@ -60,7 +60,7 @@ function ActionPopup({ title, items, t }) {
         event.preventDefault();
         setOpen(event.key === 'ArrowUp' ? 'last' : 'first');
       }}><ControlIcon name="more" />{t('config-account-actions')}</button>
-    {open && <PopupMenu id={id} depth={0} frame={{ anchor: button.current, item: { title, items } }}
+    {open && <PopupMenu id={id} frame={{ anchor: button.current, item: { title, items } }}
       onKeyDown={keys}>{item => <li key={item.key} role="none">
         <button type="button" role="menuitem" tabIndex={-1} aria-disabled={item.disabled || undefined}
           aria-haspopup={item.dialog ? 'dialog' : undefined} onClick={() => {

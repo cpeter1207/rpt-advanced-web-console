@@ -1429,6 +1429,35 @@ test('create and remove a port through the advertised collection and member', as
   expect(calls[1]).toMatchObject({ method: 'DELETE', pathname: portPath, etag: '"fixture-2"' });
 });
 
+test('refreshing the roster after port creation never replays the accepted write', async ({ page }) => {
+  const calls = await installAuthoring(page);
+  let rosterAvailable = false;
+  await page.route('**' + portsPath, route => {
+    if (route.request().method() === 'GET' && calls.some(call => call.method === 'POST') && !rosterAvailable) {
+      return route.fulfill({ status: 503, contentType: 'application/hal+json', json: { error: 'unavailable' } });
+    }
+    return route.fallback();
+  });
+  await page.goto('/');
+  const add = page.getByRole('button', { name: 'Add Port', exact: true });
+  await add.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Add port', exact: true });
+  await dialog.getByRole('textbox', { name: 'Key', exact: true }).fill('two-meters');
+  await dialog.getByRole('textbox', { name: 'Port display name', exact: true }).fill('Two meter repeater');
+  await dialog.getByRole('button', { name: 'Create member', exact: true }).press('Enter');
+  await expect(dialog.getByRole('alert')).toContainText('The controller request failed.');
+  await expect(dialog.getByRole('button', { name: 'Create member', exact: true })).toHaveCount(0);
+  expect(calls).toEqual([{ method: 'POST', pathname: portsPath, etag: '"fixture-1"',
+    body: { key: 'two-meters', configuration: { name: 'Two meter repeater', inherit_from: 'site' } } }]);
+
+  rosterAvailable = true;
+  await dialog.getByRole('button', { name: 'Read current settings', exact: true }).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('group', { name: 'Two meter repeater', exact: true })).toBeVisible();
+  await expect(add).toBeFocused();
+  expect(calls).toHaveLength(1);
+});
+
 test('setup creates the single real port only after validated input and keeps its panel open', async ({ page }) => {
   const calls = await installAuthoring(page, { multiport: false });
   await page.goto('/');

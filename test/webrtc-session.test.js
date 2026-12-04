@@ -713,20 +713,25 @@ test("microphone capture requests a duplex audio session and restores playback a
 })
 
 test("a browser may refuse the audio-session preference without denying capture", async (t) => {
-  const { owner, peer } = fixture()
-  t.after(() => { owner.close(); peer.channels.control?.finishClosing() })
-  const choices = []
-  owner.browser.window.navigator = { audioSession: {
-    get type() { return "auto" },
-    set type(value) { choices.push(value); throw new DOMException("Fixture preference denied", "NotAllowedError") },
-  } }
+  for (const refusal of ["exception", "unchanged route"]) await t.test(refusal, async (t) => {
+    const { owner, peer } = fixture()
+    t.after(() => { owner.close(); peer.channels.control?.finishClosing() })
+    const choices = []
+    owner.browser.window.navigator = { audioSession: {
+      get type() { return "auto" },
+      set type(value) {
+        choices.push(value)
+        if (refusal === "exception") throw new DOMException("Fixture preference denied", "NotAllowedError")
+      },
+    } }
 
-  await owner.connect("transceive")
-  await until(() => peer.remoteDescription)
-  peer.channels.control.receive({ type: "ready", binding: "binding", ice_generation: "1" })
-  await until(() => owner.view().canTalk)
-  owner.close()
-  assert.deepEqual(choices, ["play-and-record"])
+    await owner.connect("transceive")
+    await until(() => peer.remoteDescription)
+    peer.channels.control.receive({ type: "ready", binding: "binding", ice_generation: "1" })
+    await until(() => owner.view().canTalk)
+    owner.close()
+    assert.deepEqual(choices, ["play-and-record"])
+  })
 })
 
 test("disconnect preserves a newer audio-session choice made outside the radio", async (t) => {

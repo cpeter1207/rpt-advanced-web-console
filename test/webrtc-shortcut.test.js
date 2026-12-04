@@ -101,6 +101,10 @@ test("shortcut preferences distinguish plus, invalid keys, and clearing a saved 
   assert.equal(shortcutFromKey({ key: "k", getModifierState: name => name === "AltGraph" }), null)
   assert.equal(shortcutFromKey({ key: "!invalid" }), null)
   assert.equal(shortcutFromKey({ key: "Enter" }), null)
+  for (const obsolete of ["Shift+Control+K", "Alt+Enter"]) {
+    storeShortcut(obsolete)
+    assert.equal(loadShortcut(), "Control+Space")
+  }
   storeShortcut("Alt+K")
   storeShortcut(null)
   assert.equal(loadShortcut(), "Control+Space")

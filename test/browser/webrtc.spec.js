@@ -1283,6 +1283,14 @@ test("Radio applies an unlisted speaker from the operating system picker and ret
     routed: window.speakerPicker.routes,
     microphoneRequests: window.radioFixture.state().microphoneRequests,
   }))).toEqual({ pickerCalls: 2, routed: ["picked-output"], microphoneRequests: 0 })
+
+  await openPortConfiguration(page)
+  await radioButton(page, "Connect").click()
+  await expect(radioButton(page, "Push to Talk")).toBeEnabled()
+  await expect(audio).toHaveJSProperty("sinkId", "picked-output")
+  await page.evaluate(() => navigator.mediaDevices.dispatchEvent(new Event("devicechange")))
+  await expect(audio).toHaveJSProperty("sinkId", "")
+  expect(await page.evaluate(() => localStorage.getItem("rpt-console-speaker"))).toBe("picked-output")
 })
 
 test("recorded Space does not replace the focused shortcut button's ordinary activation", async ({ page }) => {

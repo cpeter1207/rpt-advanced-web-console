@@ -30,7 +30,8 @@ export function watchAudioDevices(media, update) {
     const visible = devices.filter(device =>
       (device.kind === "audioinput" || device.kind === "audiooutput") &&
       device.deviceId && device.deviceId !== "default")
-    update(visible, devices.find(device => device.kind === "audiooutput" && device.deviceId === "default"), prepare)
+    update(visible, devices.find(device => device.kind === "audiooutput" && device.deviceId === "default"),
+      prepare, priority && !prepare)
     if (refreshPending) {
       refreshPending = false
       void refresh()

@@ -20,7 +20,7 @@ export function useRadioDevices(audio, microphoneState, onSpeakerChange) {
   const [failed, setFailed] = useState(false)
   const [busy, setBusy] = useState(false)
   const switching = useRef(false)
-  const refreshPending = useRef(false)
+  const refreshPending = useRef(null)
   const watcher = useRef(null)
 
   const apply = useCallback(async (device, manual) => {
@@ -41,7 +41,7 @@ export function useRadioDevices(audio, microphoneState, onSpeakerChange) {
         writePreference(speakerPreference, selected.deviceId)
         choice.current = selected
         setSpeaker(selected)
-        refreshPending.current = true
+        refreshPending.current ??= false
       } else if (choice.current?.deviceId === selected.deviceId) {
         setSpeaker(choice.current)
       }
@@ -61,15 +61,16 @@ export function useRadioDevices(audio, microphoneState, onSpeakerChange) {
     } finally {
       switching.current = false
       setBusy(false)
-      if (refreshPending.current) {
-        refreshPending.current = false
-        watcher.current?.refresh()
+      const deviceChanged = refreshPending.current
+      if (deviceChanged !== null) {
+        refreshPending.current = null
+        watcher.current?.refresh(false, deviceChanged)
       }
     }
   }, [audio, media, onSpeakerChange])
 
   useEffect(() => {
-    const observation = watchAudioDevices(media, (visible, defaultOutput, prepare) => {
+    const observation = watchAudioDevices(media, (visible, defaultOutput, prepare, deviceChanged) => {
       setCatalog(previous => ({
         devices: visible, defaultOutput,
         // Before access is granted, browsers can hide every microphone ID.
@@ -78,19 +79,22 @@ export function useRadioDevices(audio, microphoneState, onSpeakerChange) {
       const element = audio.current
       if (!element?.setSinkId || (!prepare && !element.srcObject)) return
       if (switching.current) {
-        refreshPending.current = true
+        refreshPending.current = Boolean(refreshPending.current || deviceChanged)
         return
       }
       const outputs = visible.filter(device => device.kind === "audiooutput")
       const preferred = choice.current?.deviceId
       const selected = outputs.find(output => output.deviceId === preferred)
+      const active = element.sinkId ?? ""
+      // A native picker can route a speaker the catalog does not expose yet.
+      if (preferred && active === preferred && !selected && !deviceChanged) return
       const device = selected ?? (preferred === "" ? systemDefault : speakerphone(outputs, defaultOutput) ?? systemDefault)
       if (!selected && preferred !== "") {
         setSpeaker(null)
-      } else if ((element.sinkId ?? "") === device.deviceId) {
+      } else if (active === device.deviceId) {
         setSpeaker(choice.current)
       }
-      if ((element.sinkId ?? "") !== device.deviceId) void apply(device, false)
+      if (active !== device.deviceId) void apply(device, false)
     })
     watcher.current = observation
     return () => {

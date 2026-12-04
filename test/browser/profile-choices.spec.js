@@ -664,11 +664,18 @@ test('frequency limit ranges require ordered MHz endpoints for the conditional w
   await expect(upper).toHaveAccessibleDescription('Enter a number within the allowed range.');
   expect(calls).toHaveLength(0);
 
+  await upper.clear();
+  await lower.fill('144.000003');
+  await save.click();
+  await expect(upper).toHaveValue('');
+  await expect(upper).toHaveAccessibleDescription('Provide a value for this field.');
+  expect(calls).toHaveLength(0);
+
   await upper.fill('145.000002');
   expect(calls).toHaveLength(0);
-  await panel.getByRole('button', { name: 'Save', exact: true }).click();
+  await save.click();
   await expect.poll(() => calls).toEqual([{ etag: '"profile-draft"', body: [
-    { op: 'add', path: '/configuration/tx_ranges_mhz/0', value: [144.000001, 145.000002] },
+    { op: 'add', path: '/configuration/tx_ranges_mhz/0', value: [144.000003, 145.000002] },
   ] }]);
 });
 

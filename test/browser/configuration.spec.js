@@ -3180,6 +3180,25 @@ test('the first port starts from the advertised simplex profile and can use SA81
     body: { key: 'field-radio', configuration: { name: 'Field radio', inherit_from: 'site', factory_profile: 'sa818-simplex' } } }]);
 });
 
+test('Add Port can leave the controller to choose the factory profile', async ({ page }) => {
+  const calls = await installAuthoring(page, { multiport: true, factoryProfiles: true });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Add Port', exact: true }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Add port', exact: true });
+  const profile = dialog.getByRole('combobox', { name: 'Radio setup profile', exact: true });
+  await expect(profile.locator('option:checked')).toHaveText('Simplex');
+  await profile.selectOption({ label: 'Repeater' });
+  await expect(profile.locator('option:checked')).toHaveText('Repeater');
+  await profile.selectOption({ label: 'Choose an option' });
+  await expect(profile).toHaveValue('');
+  await dialog.getByRole('textbox', { name: 'Key', exact: true }).fill('field-radio');
+  await dialog.getByRole('textbox', { name: 'Port display name', exact: true }).fill('Field radio');
+  await dialog.getByRole('button', { name: 'Create member', exact: true }).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  expect(calls).toEqual([{ method: 'POST', pathname: portsPath, etag: '"fixture-1"',
+    body: { key: 'field-radio', configuration: { name: 'Field radio', inherit_from: 'site' } } }]);
+});
+
 test('site reset stages advertised factory defaults on an existing site', async ({ page }) => {
   const calls = await installAuthoring(page, { generalRadio: true, factoryRadio: { duplex_mode: 'full' } });
   await page.goto('/?view=configuration');

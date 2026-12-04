@@ -496,6 +496,47 @@ test('a denied warning macro write leaves the event draft and its prior warning 
   ]);
 });
 
+test('discarding an event cancels its pending warning selection and leaves the original warning', async ({ page }) => {
+  const macros = site + 'command/macros/';
+  const messages = site + 'telemetry/messages/';
+  const existing = macros + 'existing/';
+  const notice = messages + 'notice/';
+  const calls = await scheduledEvent(page, {
+    start: { at: 'every day at 19:00 in America/Chicago', macro: 'existing',
+      warnings: [{ at: 'every day at 18:55 in America/Chicago', macro: 'existing' }] },
+  }, undefined, {
+    [macros]: { _links: { item: [link(existing)] } },
+    [existing]: { key: 'existing', configuration: { actions: [{ action: 'pause' }] } },
+    [messages]: { _links: { item: [link(notice)] } },
+    [notice]: { key: 'notice', configuration: { content: 'The net is about to begin.' } },
+  }, { [macros]: nestedCreate('macro', $defs.commandMacro) });
+  const arrived = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route('**' + macros, async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    arrived.resolve(route.request());
+    await release.promise;
+    return route.abort();
+  });
+  const warning = eventDialog(page).getByRole('combobox', { name: 'Warning message', exact: true });
+
+  try {
+    await warning.selectOption({ label: 'notice' });
+    const request = await arrived.promise;
+    const canceled = page.waitForEvent('requestfailed', candidate => candidate === request);
+    await expect(warning).toBeDisabled();
+    await discardScheduledDraft(page, calls);
+    await canceled;
+  } finally {
+    release.resolve();
+  }
+
+  await expect(warning).toBeEnabled();
+  await expect(warning.locator('option:checked')).toHaveText(/existing/u);
+  await expect(eventDialog(page).getByRole('alert')).toHaveCount(0);
+  expect(calls).toHaveLength(0);
+});
+
 for (const existing of [false, true]) {
   test(existing ? 'event warning reuses the macro added since the editor opened'
     : 'event warning creates a separate macro when the proposed name is taken', async ({ page }) => {

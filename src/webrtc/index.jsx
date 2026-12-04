@@ -10,6 +10,13 @@ const idle = { phase: "idle", talk: "idle", microphone: "idle" }
 const live = new Set(["connecting", "connected", "restarting", "lost"])
 const phaseWarnings = new Set(["lost", "restarting", "unavailable", "denied", "unauthorized"])
 const microphoneFailures = new Set(["denied", "unavailable", "ended"])
+const receiveVolumePreference = "rpt-console-speaker-volume"
+const transmitVolumePreference = "rpt-console-transmit-speaker-volume"
+
+function loadVolume(preference, defaultLevel) {
+  const saved = readPreference(preference)
+  return /^(?:100|[1-9]?[0-9])$/.test(saved ?? "") ? Number(saved) : defaultLevel
+}
 
 /** Interactive browser audio and PTT for the currently selected HAL port. */
 export function RadioConnection({ ref, api, entry, scope, portName, sessionsHref, t, onMedia, onUnauthorized, getIceServers, preferencesHost, minimized, onToggleMinimized,
@@ -29,15 +36,15 @@ export function RadioConnection({ ref, api, entry, scope, portName, sessionsHref
   const [toggleTalk, setToggleTalk] = useState(loadToggleTalk)
   const [state, setState] = useState(idle)
   const [playbackIssue, setPlaybackIssue] = useState(null)
-  const [volume, setVolume] = useState(() => {
-    const saved = readPreference("rpt-console-speaker-volume")
-    return saved != null && /^(?:100|[1-9]?[0-9])$/.test(saved) ? Number(saved) : 100
-  })
+  const [receiveVolume, setReceiveVolume] = useState(() => loadVolume(receiveVolumePreference, 100))
+  const [transmitVolume, setTransmitVolume] = useState(() => loadVolume(transmitVolumePreference, 10))
   const [microphoneId, setMicrophoneId] = useState(() => readPreference("rpt-console-microphone") || "")
 
   const resetPlayout = useCallback(() => owner.current?.timeline.resetSamples(), [])
   const routing = useRadioDevices(audio, state.microphone, resetPlayout)
-  const gain = volume / 100
+  // The grant starts the media handshake. Keep the transmit level through the release fade.
+  const transmitting = state.talk === "granted" || state.talk === "leased"
+  const gain = (transmitting ? transmitVolume : receiveVolume) / 100
   const speakerPlayback = useSpeakerPlayback(state.stream, gain)
   const retryHandsetSpeaker = routing.retryHandsetSpeaker
   const bridged = speakerPlayback.bridge
@@ -178,7 +185,7 @@ export function RadioConnection({ ref, api, entry, scope, portName, sessionsHref
   const microphoneText = t("radio-microphone-" + state.microphone)
   const talkWarning = state.talk === "expired"
   const talkText = t("radio-talk-" + state.talk)
-  const stop = ["requested", "granted", "leased"].includes(state.talk)
+  const stop = state.talk === "requested" || transmitting
   const talkConnected = !state.closed && state.phase === "connected"
   const talkEnabled = talkConnected && (stop || state.canTalk)
   const captureSupported = typeof globalThis.navigator?.mediaDevices?.getUserMedia === "function"
@@ -224,14 +231,19 @@ export function RadioConnection({ ref, api, entry, scope, portName, sessionsHref
           writePreference("rpt-console-microphone", id)
           void owner.current?.selectMicrophone(id)
         }} />}
-        <p><label>{t("radio-volume")}
-          <input className="audio-level-control" ref={volumeControl} type="range" min="0" max="100" step="1" value={volume}
-            aria-valuetext={t("radio-volume-value", { volume })}
-            onChange={event => {
-              setVolume(Number(event.target.value))
-              writePreference("rpt-console-speaker-volume", event.target.value)
-            }} />
-        </label></p>
+        {[
+          { label: "radio-volume", preference: receiveVolumePreference, volume: receiveVolume, setVolume: setReceiveVolume, ref: volumeControl },
+          { label: "radio-transmit-volume", preference: transmitVolumePreference, volume: transmitVolume, setVolume: setTransmitVolume },
+        ].map(({ label, preference, volume, setVolume, ref }) => (
+          <p key={preference}><label>{t(label)}
+            <input className="audio-level-control" ref={ref} type="range" min="0" max="100" step="1" value={volume}
+              aria-valuetext={t("radio-volume-value", { volume })}
+              onChange={event => {
+                setVolume(Number(event.target.value))
+                writePreference(preference, event.target.value)
+              }} />
+          </label></p>
+        ))}
       </>, preferencesHost)}
       <div role="status">{state.stream && playbackIssue && <p>{t(playbackIssue === "blocked"
         ? "radio-autoplay-blocked" : "radio-playback-failed")}</p>}</div>
@@ -271,7 +283,6 @@ export function RadioConnection({ ref, api, entry, scope, portName, sessionsHref
         <div role="application" className={compact ? "radio-footer-ptt" : undefined} aria-label={t("radio-ptt-keys")}><button ref={talkControl} type="button" className="radio-talk-control"
           disabled={!talkConnected} aria-disabled={!talkEnabled} data-engaged={stop || undefined}
           aria-pressed={toggleTalk ? stop && hold.owns("toggle") : undefined}
-          aria-keyshortcuts={talkEnabled && !recordingShortcut && shortcut ? shortcut : undefined}
           onPointerDown={event => {
             if (toggleTalk || event.button !== 0 || !event.isPrimary ||
                 !hold.start("pointer", event.pointerId)) return

@@ -204,21 +204,22 @@ test("PTT ramps the outgoing audio over one frame and sends RTP only while keyed
     source.connect(probe)
     await context.resume()
     const samples = new Float32Array(probe.fftSize)
-    window.pttReceiving = () => {
+    window.pttReceivePeak = () => {
+      if (element.srcObject !== stream || element.paused || !stream.getAudioTracks()[0]?.enabled) return 0
       probe.getFloatTimeDomainData(samples)
-      return element.srcObject === stream && !element.paused &&
-        stream.getAudioTracks()[0]?.enabled && samples.some(sample => Math.abs(sample) > 0.01)
+      return Math.max(...samples.map(Math.abs))
     }
   })
   expect(await page.evaluate(() => window.pttPlaybackBridged)).toBe(true)
-  const receiving = () => page.waitForFunction(() => window.pttReceiving())
+  const receivePeak = () => page.evaluate(() => window.pttReceivePeak())
   const packets = () => page.evaluate(() => window.radioFixture.audioRtpPackets())
   async function afterReceiveWindow(before) {
     // Incoming audio RTP supplies a live observation window without counting RTCP or ICE.
     await expect.poll(async () => (await packets()).received).toBeGreaterThanOrEqual(before.received + 10)
     return packets()
   }
-  await receiving()
+  await expect.poll(receivePeak).toBeGreaterThan(0.01)
+  const receiveLevel = await receivePeak()
   const beforeTalk = await packets()
   expect(beforeTalk.transmitted).toBe(0)
   expect((await afterReceiveWindow(beforeTalk)).transmitted).toBe(0)
@@ -240,7 +241,7 @@ test("PTT ramps the outgoing audio over one frame and sends RTP only while keyed
   const heldStart = await packets()
   const heldEnd = await afterReceiveWindow(heldStart)
   expect(heldEnd.transmitted).toBeGreaterThan(heldStart.transmitted)
-  await receiving()
+  await expect.poll(async () => (await receivePeak()) / receiveLevel).toBeCloseTo(0.1, 1)
   // Release after the worklet has rendered the rise, not just after it was scheduled.
   const renderedLatestRamp = () => {
     const envelope = window.pttEnvelope.at(-1)
@@ -260,7 +261,7 @@ test("PTT ramps the outgoing audio over one frame and sends RTP only while keyed
   const drained = await afterReceiveWindow(await packets())
   expect(drained.transmitted).toBeGreaterThanOrEqual(heldEnd.transmitted)
   expect((await afterReceiveWindow(drained)).transmitted).toBe(drained.transmitted)
-  await receiving()
+  await expect.poll(async () => (await receivePeak()) / receiveLevel).toBeCloseTo(1, 0)
   const [rising, falling] = await page.evaluate(() => {
     const sampleAt = time => {
       for (const { currentFrame, sampleRate, samples } of window.pttSamples) {
@@ -286,7 +287,9 @@ test("keyboard playback volume changes the receive waveform without native volum
     Object.defineProperty(HTMLMediaElement.prototype, "volume", {
       configurable: true, get: () => 1, set() {},
     })
-    localStorage.setItem("rpt-console-speaker-volume", "25")
+    if (localStorage.getItem("rpt-console-speaker-volume") === null) {
+      localStorage.setItem("rpt-console-speaker-volume", "25")
+    }
     const createGain = AudioContext.prototype.createGain
     window.speakerGainAtConnect = new Map()
     AudioContext.prototype.createGain = function () {
@@ -313,9 +316,11 @@ test("keyboard playback volume changes the receive waveform without native volum
   await openRadioPreferences(page)
   await playWhenBlocked(page)
 
-  const volume = page.getByRole("slider", { name: "Speaker volume", exact: true })
+  const volume = page.getByRole("slider", { name: "Receive speaker volume", exact: true })
+  const transmitVolume = page.getByRole("slider", { name: "Transmit speaker volume", exact: true })
   await expect(volume).toBeFocused()
   await expect(volume).toHaveValue("25")
+  await expect(transmitVolume).toHaveValue("10")
   const audio = connection.locator("audio")
   await audio.evaluate(async element => {
     const context = new AudioContext()
@@ -352,6 +357,12 @@ test("keyboard playback volume changes the receive waveform without native volum
   expect(await page.evaluate(() => window.radioFixture.state())).toMatchObject({
     offeredDirection: "transceive", microphoneRequests: 1, microphoneEnabled: false, requests: [],
   })
+  await transmitVolume.press("ArrowRight")
+  await expect(transmitVolume).toHaveValue("11")
+  await expect(volume).toHaveValue("1")
+  await page.goto("/?view=preferences")
+  await expect(transmitVolume).toHaveValue("11")
+  await expect(volume).toHaveValue("1")
   expect(configurationWrites).toEqual([])
 })
 
@@ -1064,7 +1075,8 @@ test("Radio uses the recorded PTT shortcut and cancels a held request when the w
   await expect(page.getByText(/^Push-to-talk shortcut is \u2068?Alt\+K\u2069?\.$/u)).toBeVisible()
   await openPortConfiguration(page)
   await radio.getByRole("button", { name: "Connect", exact: true }).click()
-  await expect(talk).toHaveAttribute("aria-keyshortcuts", "Alt+K")
+  await expect(talk).toBeEnabled()
+  await expect(talk).not.toHaveAttribute("aria-keyshortcuts", /./)
   await talk.focus()
   await page.keyboard.press("Control+Space")
   expect((await state()).requests).toHaveLength(0)
@@ -1092,7 +1104,8 @@ test("disabling a held shortcut releases talk and keeps the native button availa
   const state = () => page.evaluate(() => window.radioFixture.state())
   await radio.getByRole("button", { name: "Connect", exact: true }).click()
   await openRadioPreferences(page)
-  await expect(talk).toHaveAttribute("aria-keyshortcuts", "Control+Space")
+  await expect(talk).toBeEnabled()
+  await expect(talk).not.toHaveAttribute("aria-keyshortcuts", /./)
 
   await talk.focus()
   await page.keyboard.down("Control")

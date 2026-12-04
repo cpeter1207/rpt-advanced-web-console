@@ -435,7 +435,7 @@ function Console() {
   const siteLinks = siteCodecSettings ? { ...linkSection, choices: [siteCodecSettings] } : null;
   const siteSections = workspaceScope === "site" ? [
     { family: "application", title: t("config-workspace-application"), choices: [siteChoice("preferences", [
-      "radio-change-shortcut", "radio-toggle-ptt", "radio-device-input", "radio-device-output", "radio-volume",
+      "radio-change-shortcut", "radio-toggle-ptt", "radio-device-input", "radio-device-output", "radio-volume", "radio-transmit-volume",
     ])] },
     ...(accessViews.length ? [{ family: "security", title: t("config-workspace-security"), choices: accessViews.map(view => siteChoice(view)) }] : []),
     ...workspaceSections.filter(({ family }) => ["general", "automation", "equipment"].includes(family))

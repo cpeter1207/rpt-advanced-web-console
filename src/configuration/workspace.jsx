@@ -63,7 +63,7 @@ function stationFirst(sections, t) {
 
 /** Keep navigation and the editor in place when changing settings pages. */
 export function SettingsWorkspace({ api, entry, owner, site, scope, sections: menu, parts, t, label,
-  currentScope = scope, task, part, select, back, visible, children }) {
+  currentScope, task, part, select, back, visible, children }) {
   const layout = useRef(null);
   const controls = useRef(null);
   const categoryDisclosure = useRef(null);

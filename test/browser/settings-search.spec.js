@@ -101,3 +101,22 @@ test('port settings search updates as you type and identifies each page',
 
 test('single-port Site Settings searches and opens the real radio and link editors',
   ({ page }) => checkSettingsSearch(page, true));
+
+test('Application Settings remain searchable when the controller advertises no settings resources', async ({ page }) => {
+  await installFixture(page, { resources: { '/api/v1/': { _links: {} } } });
+  await page.goto('/');
+  await openNavigationPage(page, 'Settings');
+  const categories = page.getByRole('navigation', { name: 'Settings categories', exact: true });
+  await expect(categories.getByRole('heading', { level: 2 })).toHaveText(['Application']);
+  await expect(categories.getByRole('button', { name: 'Application Settings', exact: true })).toHaveAttribute('aria-current', 'page');
+  const search = page.getByRole('searchbox', { name: 'Search settings', exact: true });
+  await search.fill('Receive speaker volume');
+  const results = page.getByRole('region', { name: 'Search results', exact: true });
+  const volume = results.getByRole('button', { name: /Receive speaker volume/ });
+  await expect(volume).toContainText(/Application.*Application Settings/);
+  await volume.press('Enter');
+  await expect(search).toHaveValue('');
+  await expect(categories).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Application Settings', level: 1 })).toBeFocused();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});

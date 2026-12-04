@@ -42,9 +42,7 @@ function schemasFor(items) {
   })));
 }
 
-async function readSchema(api, entry, editor, signal) {
-  const url = editor.href ?? editor.resource?.url;
-  if (!url) return undefined;
+async function readSchema(api, entry, editor, url, signal) {
   const declared = await api.requestSchema(entry, url, editor.member ? 'POST' : 'PUT', { signal });
   if (declared) return declared;
   if (editor.member) return undefined;
@@ -77,8 +75,9 @@ async function readSchemas(api, entry, owner, site, scope, sources, menu, label,
     signal.throwIfAborted();
     const batch = await Promise.allSettled(settings.slice(offset, offset + 5).map(async source => {
       const { editor } = source;
-      const key = (editor.member ? 'post ' : 'put ') + (editor.href ?? editor.resource.url);
-      if (!cached.has(key)) cached.set(key, readSchema(api, entry, editor, signal));
+      const url = editor.href || editor.resource.url;
+      const key = (editor.member ? 'post ' : 'put ') + url;
+      if (!cached.has(key)) cached.set(key, readSchema(api, entry, editor, url, signal));
       return { ...source, schema: await cached.get(key) };
     }));
     for (const item of batch) {

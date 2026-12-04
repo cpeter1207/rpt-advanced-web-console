@@ -53,10 +53,27 @@ test('a static AllStarLink node can override codecs or inherit them from the sit
   await expect(codecs.getByRole('listitem').last()).toContainText('Opus');
   await expect(down).toBeDisabled();
   await expect(up).toBeFocused();
+  for (const [frequency, count] of [['8000', 2], ['16000', 3]]) {
+    await picker.selectOption({ label: 'Signed linear PCM (custom rate)' });
+    await rate.fill(frequency);
+    await rate.press('ArrowLeft');
+    await expect(codecs.getByRole('listitem')).toHaveCount(count);
+    await rate.press('Enter');
+    await expect(codecs.getByRole('listitem')).toHaveCount(count + 1);
+
+    await picker.selectOption({ label: 'Signed linear PCM (custom rate)' });
+    await rate.fill(frequency);
+    await expect(add).toBeDisabled();
+    await rate.press('Enter');
+    await expect(codecs.getByRole('listitem')).toHaveCount(count + 1);
+  }
+  await codecs.getByRole('button', { name: /^Remove .*Opus/ }).press('Enter');
+  await expect(picker).toBeFocused();
+  await expect(codecs.getByRole('listitem')).toHaveCount(3);
   await expect(editor.getByRole('group', { name: /Static node.*0742/ }).getByLabel('Host')).toHaveValue(sibling.host);
   await save.press('Enter');
   await expect.poll(() => writes).toEqual([{ method: 'PATCH', patch: [
-    { op: 'add', path: '/configuration/static_nodes/0741/codecs', value: ['slin@48000', 'opus'] },
+    { op: 'add', path: '/configuration/static_nodes/0741/codecs', value: ['slin@48000', 'slin', 'slin16'] },
   ] }]);
 
   await expect(editor.getByRole('textbox', { name: 'Callsign', exact: true })).toBeEditable();

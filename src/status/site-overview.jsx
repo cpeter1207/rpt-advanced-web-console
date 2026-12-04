@@ -98,7 +98,7 @@ function SitePortCard({ resource, radioPortId, onPortAction, multiport, canManag
   </div>;
 }
 
-export function SiteOverview({ status, portResources = [], radioPortId, onPortAction, multiport = true, canManagePorts = true, ...localization }) {
+export function SiteOverview({ status, portResources, radioPortId, onPortAction, multiport, canManagePorts, ...localization }) {
   const display = useDisplay(localization);
   const { locale, t } = localization;
   const { cut } = status;

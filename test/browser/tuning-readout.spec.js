@@ -46,7 +46,7 @@ test("port audio and signaling editors use the selected port's existing live sta
         radio_signals: { source: { quality: "valid" } },
         graphs: { local_rx: {
           chain_id: "local_rx", graph_generation: "1",
-          stages: [{ id: "provider_output", signals: ["mono"], state: "active" }],
+          stages: ["device_input", "provider_output"].map(id => ({ id, signals: ["mono"], state: "active" })),
         } },
         meters: { "local_rx:provider_output:mono": reading },
       });
@@ -66,17 +66,35 @@ test("port audio and signaling editors use the selected port's existing live sta
     boot_id: cut.boot_id, type: "meters", seq: "2", data: [{ ...reading, monotonic_ms: "20", rms_dbfs: -12 }],
   }));
   await expect(output).toContainText(/-12.*dBFS/);
-  const monotonic_ms = String(BigInt(cut.monotonic_ms) + 1n);
+  function observePhysicalAudio(seq, offset, rx_input, rx_input_rail_samples) {
+    const monotonic_ms = String(BigInt(cut.monotonic_ms) + offset);
+    sockets[0].send(JSON.stringify({
+      boot_id: cut.boot_id, type: "event", seq, state_cursor: String(BigInt(cut.state_cursor) + offset),
+      monotonic_ms, kind: "radio.changed", operation: "upsert", scope: { port_id: port },
+      subject: { type: "radio", id: port },
+      data: { ...cut.status.ports[port].radio, physical_audio: {
+        quality: "valid", monotonic_ms, rx_input, rx_input_rail_samples,
+        rx_output: { peak: 1, rms: 0.5 }, rx_output_rail_samples: "2",
+      } },
+    }));
+  }
+  const inputCells = input.getByRole("cell");
+  const outputCells = output.getByRole("cell");
+  const clipping = [/-6.*dBFS/, /Last block.*0.*dBFS/, "Clipping"];
+  observePhysicalAudio("3", 1n, { peak: 1, rms: 0.5 }, "2");
+  await expect(inputCells).toHaveText(clipping);
+  await expect(outputCells).toHaveText([/-12.*dBFS/, /-7.*dBFS/, "Clear"]);
+
   sockets[0].send(JSON.stringify({
-    boot_id: cut.boot_id, type: "event", seq: "3", state_cursor: String(BigInt(cut.state_cursor) + 1n),
-    monotonic_ms, kind: "radio.changed", operation: "upsert", scope: { port_id: port },
-    subject: { type: "radio", id: port },
-    data: { ...cut.status.ports[port].radio, physical_audio: {
-      quality: "valid", monotonic_ms, rx_input: { peak: 1, rms: 0.5 }, rx_input_rail_samples: "2",
-    } },
+    boot_id: cut.boot_id, type: "meters", seq: "4", data: [
+      { ...reading, monotonic_ms: "30", rms_dbfs: -11 },
+      { ...reading, stage_id: "device_input", monotonic_ms: "30", rms_dbfs: -24, peak_hold_dbfs: null },
+    ],
   }));
-  await expect(input.getByRole("cell")).toHaveText([/-6.*dBFS/, /Last block.*0.*dBFS/, "Clipping"]);
-  await expect(output).toContainText(/-12.*dBFS/);
+  await expect(outputCells).toHaveText([/-11.*dBFS/, /-7.*dBFS/, "Clear"]);
+  await expect(inputCells).toHaveText(clipping);
+  observePhysicalAudio("5", 2n, { peak: 0, rms: 0 }, "0");
+  await expect(inputCells).toHaveText(["Silent", /Last block.*Silent/, "Clear"]);
   await openNavigationPage(page, "Radio", "Receive", "RX signaling");
   const lamps = main.getByRole("region", { name: "Signals", exact: true });
   await expect(lamps.getByRole("row").filter({ has: page.getByRole("rowheader", { name: "COS", exact: true }) }))

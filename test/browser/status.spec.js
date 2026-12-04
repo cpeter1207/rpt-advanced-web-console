@@ -1231,6 +1231,37 @@ test("diagnostics names registrations from port accounts and recovers account la
   await expect(page.getByRole("table", { name: /EchoLink.*W1EX-R/ })
     .getByRole("rowheader", { name: "Registered", exact: true })).toBeVisible();
   await expect(page.getByRole("table", { name: "EchoLink", exact: true })).toHaveCount(0);
+
+  const pending = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const settled = Promise.withResolvers();
+  let reads = 0;
+  await page.route("**" + memberHref(ids.echoPrimary), async (route) => {
+    if (++reads === 1) {
+      pending.resolve();
+      await release.promise;
+      try {
+        await route.fulfill({ json: { id: ids.echoPrimary, configuration: { name: "Superseded dispatch" } } });
+      } finally {
+        settled.resolve();
+      }
+      return;
+    }
+    await route.fulfill({ json: { id: ids.echoPrimary, configuration: { name: "New dispatch" } } });
+  });
+  const refresh = page.getByRole("button", { name: "Refresh status" });
+  try {
+    await refresh.press("Space");
+    await pending.promise;
+    await expect(refresh).toBeEnabled();
+    await refresh.press("Space");
+    await expect(page.getByRole("table", { name: /EchoLink.*New dispatch/ })).toBeVisible();
+  } finally {
+    release.resolve();
+  }
+  await settled.promise;
+  await expect(page.getByRole("table", { name: /EchoLink.*New dispatch/ })).toBeVisible();
+  await expect(page.getByRole("table", { name: /EchoLink.*Superseded dispatch/ })).toHaveCount(0);
   for (const id of Object.values(ids)) await expect(page.getByRole("main")).not.toContainText(id);
 });
 

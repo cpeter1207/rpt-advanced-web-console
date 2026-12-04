@@ -1029,9 +1029,10 @@ test("diagnostics names registrations from port accounts and recovers account la
     statusSnapshot: (selection, snapshot) => {
       if (selection.ports.includes(port)) Object.assign(snapshot.status.ports[port], {
         link_registrations: { registrations: {
-          [ids.echoSecondary]: registration, [ids.asl]: registration, [ids.echoPrimary]: registration,
+          [ids.echoSecondary]: { state: "unavailable", registered: false },
+          [ids.asl]: registration, [ids.echoPrimary]: registration,
         } },
-        phone_patch: { registrations: { [ids.phone]: registration } },
+        phone_patch: { registrations: {} },
       });
       return snapshot;
     },
@@ -1052,6 +1053,12 @@ test("diagnostics names registrations from port accounts and recovers account la
     await expect(observed.getByRole("columnheader")).toHaveText(["Registration detail", "Value"]);
     await expect(observed.getByRole("rowheader", { name: "Registered", exact: true })).toBeVisible();
   }
+  const failed = page.getByRole("table", { name: "EchoLink", exact: true });
+  await expect(failed.getByRole("cell", { name: "Not registered", exact: true })).toBeVisible();
+  await expect(failed.getByRole("rowheader", { name: "Reason", exact: true })).toBeVisible();
+  const missing = page.getByRole("table", { name: "Phone patch", exact: true });
+  await expect(missing.getByRole("row").filter({ has: page.getByRole("rowheader", { name: "Registered", exact: true }) })
+    .getByRole("cell", { name: "Unavailable", exact: true })).toBeVisible();
 
   metadataUnavailable = false;
   await page.getByRole("button", { name: "Refresh status" }).press("Space");

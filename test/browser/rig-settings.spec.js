@@ -319,6 +319,30 @@ test('a fixed FM rig keeps programmable frequency and tones and hides unsupporte
   await expect(disclosure(panel, 'Scan Speed')).toHaveCount(0);
 });
 
+test('a fixed-channel parallel selector does not offer programmable frequency or scan settings', async ({ page }) => {
+  const calls = await rigFixture(page, true);
+  const configuration = { enabled: true, backend: 'parallel',
+    parallel: { device: '/dev/parport0', model: '16-channel' },
+  };
+  await page.route('**/api/v1/effective/ports/' + port + '/control/', route => route.fulfill({
+    json: { effective: configuration },
+  }));
+  await page.route('**/api/v1/rig-control/options/', route => route.fulfill({ json: { backends: { parallel: {
+    model_capabilities: { '16-channel': { frequency: false, mode: false, power: false, scan: false } },
+  } } } }));
+  await page.goto('/?view=configuration&task=memories&port=' + port);
+  const main = page.getByRole('main');
+  await expect(main.getByText('This rig does not support programmable memories.', { exact: true })).toBeVisible();
+  await expect(main.getByRole('button', { name: 'Add memory', exact: true })).toHaveCount(0);
+
+  const limits = await openConfigurationTask(page, 'Radio & Audio', 'Rig Settings');
+  await expect(disclosure(limits, 'Frequency limits')).toHaveCount(0);
+  await expect(disclosure(limits, 'Transmit power')).toHaveCount(0);
+  const scanning = await openConfigurationTask(page, 'Radio & Audio', 'Scanning');
+  await expect(scanning.getByText('This rig does not support scanning.', { exact: true })).toBeVisible();
+  expect(calls).toHaveLength(0);
+});
+
 test('read-only memories display signed offsets and offer viewing without write controls', async ({ page }) => {
   const calls = await rigFixture(page, false, { readOnlyMemories: true });
   await page.goto('/?view=configuration&task=memories');

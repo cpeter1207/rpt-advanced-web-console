@@ -1402,6 +1402,32 @@ test("window blur during the PTT release fade immediately stops outgoing audio",
   assert.deepEqual(control.sent.at(-1), { type: "release_talk", grant: "1", epoch: "1" })
 })
 
+test("a visibility change stops transmitting when its observer closes the session", async (t) => {
+  const state = fixture()
+  const { owner, page, peer, track } = state
+  t.after(() => owner.close())
+  const { control } = await leaseTalk(state)
+  const reports = []
+  let reportsAtClose
+  owner.onChange = view => {
+    reports.push(view)
+    if (view.talk === "idle" && !view.closed) {
+      owner.close()
+      reportsAtClose = reports.length
+    }
+  }
+
+  page.hidden = true
+  page.dispatchEvent(new Event("visibilitychange"))
+  assert.ok(reportsAtClose)
+  assert.equal(reports.length, reportsAtClose)
+  assert.equal(reports.at(-1).closed, true)
+  assert.equal(track.enabled, false)
+  assert.equal(peer.sending, null)
+  assert.deepEqual(control.sent.filter(message => message.type === "release_talk"),
+    [{ type: "release_talk", grant: "1", epoch: "1" }])
+})
+
 test("suspending active media stops leases and releases PTT whenever the control channel remains open", async (t) => {
   const transitions = [
     ["microphone ended", ({ track }) => {

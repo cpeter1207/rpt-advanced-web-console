@@ -551,56 +551,61 @@ for (const existing of [false, true]) {
   });
 }
 
-test('a macro added in the event editor is selected without losing unsaved timing', async ({ page }) => {
-  const macros = site + 'command/macros/';
-  const messages = site + 'telemetry/messages/';
-  const existing = macros + 'existing/';
-  const created = macros + 'fresh-macro/';
-  const calls = await scheduledEvent(page, {
-    start: { at: 'every day at 19:00 in America/Chicago', macro: 'existing' },
-  }, undefined, {
-    [macros]: { _links: { item: [link(existing)] } },
-    [messages]: { _links: { item: [] } },
-    [existing]: { key: 'existing', configuration: { actions: [{ action: 'pause' }] } },
-  }, { [macros]: nestedCreate('macro', $defs.commandMacro) });
-  const macroWrites = [];
-  await page.route('**' + macros, route => {
-    const request = route.request();
-    if (request.method() === 'POST') {
-      macroWrites.push({ etag: request.headers()['if-match'], body: request.postDataJSON() });
-      return route.fulfill({ status: 202, headers: { Location: created }, json: { desired_revision: 'macro-created' } });
-    }
-    if (!macroWrites.length) return route.fallback();
-    return route.fulfill({ headers: { ETag: '"macro-saved"' },
-      json: { _links: { item: [link(existing), link(created)] } } });
+for (const readKey of [true, false]) {
+  test(readKey ? 'a macro added in the event editor is selected without losing unsaved timing'
+    : 'a missing key in a saved macro leaves the event draft available without replaying creation', async ({ page }) => {
+    const macros = site + 'command/macros/';
+    const messages = site + 'telemetry/messages/';
+    const existing = macros + 'existing/';
+    const created = macros + 'fresh-macro/';
+    const calls = await scheduledEvent(page, {
+      start: { at: 'every day at 19:00 in America/Chicago', macro: 'existing' },
+    }, undefined, {
+      [macros]: { _links: { item: [link(existing)] } },
+      [messages]: { _links: { item: [] } },
+      [existing]: { key: 'existing', configuration: { actions: [{ action: 'pause' }] } },
+    }, { [macros]: nestedCreate('macro', $defs.commandMacro) });
+    const macroWrites = [];
+    await page.route('**' + macros, route => {
+      const request = route.request();
+      if (request.method() === 'POST') {
+        macroWrites.push({ etag: request.headers()['if-match'], body: request.postDataJSON() });
+        return route.fulfill({ status: 202, headers: { Location: created }, json: { desired_revision: 'macro-created' } });
+      }
+      if (!macroWrites.length) return route.fallback();
+      return route.fulfill({ headers: { ETag: '"macro-saved"' },
+        json: { _links: { item: [link(existing), link(created)] } } });
+    });
+    await page.route('**' + created, route => route.fulfill({
+      json: { ...(readKey && { key: 'fresh-macro' }), configuration: { actions: [{ action: 'pause' }] } },
+    }));
+
+    const boundary = startBoundary(eventDialog(page));
+    const editedTime = 'every day at 19:15 in America/Chicago';
+    const time = await customTime(boundary, 'Start time');
+    await time.fill(editedTime);
+    await boundary.getByRole('button', { name: 'Add macro', exact: true }).press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Add macro', exact: true });
+    await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill('fresh-macro');
+    await dialog.getByRole('button', { name: 'Add Action', exact: true }).click();
+    await dialog.getByRole('combobox', { name: 'Action', exact: true }).selectOption('pause');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+    await expect(dialog).toHaveCount(0);
+    await expect(boundary.getByRole('combobox', { name: 'Start macro', exact: true }))
+      .toHaveValue(readKey ? 'item:fresh-macro' : 'item:existing');
+    if (!readKey) await expect(boundary.getByRole('alert')).toContainText('The event reference could not be updated.');
+    await expect(time).toHaveValue(editedTime);
+    expect(calls).toHaveLength(0);
+    expect(macroWrites).toEqual([{ etag: '"nested-draft"',
+      body: { key: 'fresh-macro', configuration: { actions: [{ action: 'pause' }] } } }]);
+
+    await eventDialog(page).getByRole('button', { name: 'Save', exact: true }).press('Enter');
+    await expect.poll(() => calls[0]?.body).toEqual([
+      { op: 'replace', path: '/start/at', value: editedTime },
+      ...(readKey ? [{ op: 'replace', path: '/start/macro', value: 'fresh-macro' }] : []),
+    ]);
   });
-  await page.route('**' + created, route => route.fulfill({
-    json: { key: 'fresh-macro', configuration: { actions: [{ action: 'pause' }] } },
-  }));
-
-  const boundary = startBoundary(eventDialog(page));
-  const editedTime = 'every day at 19:15 in America/Chicago';
-  const time = await customTime(boundary, 'Start time');
-  await time.fill(editedTime);
-  await boundary.getByRole('button', { name: 'Add macro', exact: true }).press('Enter');
-  const dialog = page.getByRole('dialog', { name: 'Add macro', exact: true });
-  await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill('fresh-macro');
-  await dialog.getByRole('button', { name: 'Add Action', exact: true }).click();
-  await dialog.getByRole('combobox', { name: 'Action', exact: true }).selectOption('pause');
-  await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter');
-  await expect(dialog).toHaveCount(0);
-  await expect(boundary.getByRole('combobox', { name: 'Start macro', exact: true })).toHaveValue('item:fresh-macro');
-  await expect(time).toHaveValue(editedTime);
-  expect(calls).toHaveLength(0);
-  expect(macroWrites).toEqual([{ etag: '"nested-draft"',
-    body: { key: 'fresh-macro', configuration: { actions: [{ action: 'pause' }] } } }]);
-
-  await eventDialog(page).getByRole('button', { name: 'Save', exact: true }).press('Enter');
-  await expect.poll(() => calls[0]?.body).toEqual([
-    { op: 'replace', path: '/start/at', value: editedTime },
-    { op: 'replace', path: '/start/macro', value: 'fresh-macro' },
-  ]);
-});
+}
 
 test('removing a saved scheduled end preserves the start and submits one conditional change', async ({ page }) => {
   const start = { at: 'every day at 19:00 in America/Chicago', macro: 'notice',

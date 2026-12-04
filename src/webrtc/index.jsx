@@ -37,10 +37,11 @@ export function RadioConnection({ ref, api, entry, scope, portName, sessionsHref
 
   const resetPlayout = useCallback(() => owner.current?.timeline.resetSamples(), [])
   const routing = useRadioDevices(audio, state.microphone, resetPlayout)
-  const speakerPlayback = useSpeakerPlayback(state.stream, routing.handsetSpeaker)
-  const retryHandsetSpeaker = speakerPlayback.handsetWebKit ? routing.retryHandsetSpeaker : null
+  const gain = volume / 100
+  const speakerPlayback = useSpeakerPlayback(state.stream, gain)
+  const retryHandsetSpeaker = routing.retryHandsetSpeaker
   const bridged = speakerPlayback.bridge
-  const playbackStream = bridged?.stream ?? state.stream
+  const playbackStream = bridged?.stream ?? (speakerPlayback.pending ? null : state.stream)
   const refreshSpeaker = routing.refresh
   const prepareSpeaker = () => refreshSpeaker(true)
 
@@ -88,6 +89,10 @@ export function RadioConnection({ ref, api, entry, scope, portName, sessionsHref
   }
 
   useEffect(() => {
+    audio.current.volume = bridged ? 1 : gain
+  }, [bridged, gain])
+
+  useEffect(() => {
     const element = audio.current
     setPlaybackIssue(null)
     element.srcObject = playbackStream ?? null
@@ -101,12 +106,6 @@ export function RadioConnection({ ref, api, entry, scope, portName, sessionsHref
       element.srcObject = null
     }
   }, [playbackStream, refreshSpeaker, resetPlayout])
-
-  useEffect(() => {
-    const level = volume / 100
-    if (bridged) bridged.level.gain.value = level
-    audio.current.volume = bridged ? 1 : level
-  }, [bridged, volume])
 
   function disconnect() {
     hold.cancel()

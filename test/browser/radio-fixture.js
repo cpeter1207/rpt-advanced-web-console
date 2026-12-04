@@ -143,6 +143,7 @@ export async function installRadio(page, {
       answer: () => answer,
       close: () => peer?.close(),
       isMicrophoneStream: stream => stream.getAudioTracks().includes(microphone),
+      isRemoteAudioStream: stream => stream.getAudioTracks().includes(consolePeer?.getReceivers()[0]?.track),
       grants: () => {
         const id = String(++grant)
         control.send(JSON.stringify({ type: "talk_granted", grant: id, epoch: id }))

@@ -198,6 +198,7 @@ test("PTT ramps the outgoing audio over one frame and sends RTP only while keyed
   await page.getByRole("region", { name: "Radio connection" }).locator("audio").evaluate(async element => {
     const context = new AudioContext()
     const stream = element.srcObject
+    window.pttPlaybackBridged = !window.radioFixture.isRemoteAudioStream(stream)
     const source = context.createMediaStreamSource(stream)
     const probe = context.createAnalyser()
     source.connect(probe)
@@ -209,6 +210,7 @@ test("PTT ramps the outgoing audio over one frame and sends RTP only while keyed
         stream.getAudioTracks()[0]?.enabled && samples.some(sample => Math.abs(sample) > 0.01)
     }
   })
+  expect(await page.evaluate(() => window.pttPlaybackBridged)).toBe(true)
   const receiving = () => page.waitForFunction(() => window.pttReceiving())
   const packets = () => page.evaluate(() => window.radioFixture.audioRtpPackets())
   async function afterReceiveWindow(before) {
@@ -278,8 +280,27 @@ test("PTT ramps the outgoing audio over one frame and sends RTP only while keyed
   expect(falling[2]).toBeGreaterThan(0)
 })
 
-test("keyboard playback volume changes the receiving audio independently of controller gain", async ({ page }) => {
+test("keyboard playback volume changes the receive waveform without native volume support", async ({ page }) => {
   await installRadio(page)
+  await page.addInitScript(() => {
+    Object.defineProperty(HTMLMediaElement.prototype, "volume", {
+      configurable: true, get: () => 1, set() {},
+    })
+    localStorage.setItem("rpt-console-speaker-volume", "25")
+    const createGain = AudioContext.prototype.createGain
+    window.speakerGainAtConnect = new Map()
+    AudioContext.prototype.createGain = function () {
+      const node = createGain.call(this)
+      const connect = node.connect
+      node.connect = (destination, ...args) => {
+        if (destination instanceof MediaStreamAudioDestinationNode) {
+          window.speakerGainAtConnect.set(destination.stream.id, node.gain.value)
+        }
+        return connect.call(node, destination, ...args)
+      }
+      return node
+    }
+  })
   const configurationWrites = []
   page.on("request", request => {
     if (new URL(request.url()).pathname.startsWith("/api/v1/configuration/") &&
@@ -294,15 +315,39 @@ test("keyboard playback volume changes the receiving audio independently of cont
 
   const volume = page.getByRole("slider", { name: "Speaker volume", exact: true })
   await expect(volume).toBeFocused()
+  await expect(volume).toHaveValue("25")
   const audio = connection.locator("audio")
+  await audio.evaluate(async element => {
+    const context = new AudioContext()
+    const stream = element.srcObject
+    const source = context.createMediaStreamSource(stream)
+    const probe = context.createAnalyser()
+    source.connect(probe)
+    await context.resume()
+    const samples = new Float32Array(probe.fftSize)
+    window.speakerReadout = () => {
+      probe.getFloatTimeDomainData(samples)
+      return {
+        peak: Math.max(...samples.map(Math.abs)), playing: element.srcObject === stream && !element.paused,
+        initialGain: window.speakerGainAtConnect.get(stream.id),
+      }
+    }
+  })
+  const readout = () => page.evaluate(() => window.speakerReadout())
+  await expect.poll(async () => (await readout()).peak).toBeGreaterThan(0.002)
+  const initial = await readout()
+  await volume.press("End")
+  await expect.poll(async () => (await readout()).peak).toBeGreaterThan(initial.peak * 2)
+  expect(initial.initialGain).toBe(0.25)
+  expect(initial.playing).toBe(true)
   await volume.press("Home")
-  await expect(audio).toHaveJSProperty("volume", 0)
+  await expect.poll(async () => (await readout()).peak).toBeLessThan(0.001)
   await volume.press("ArrowRight")
   await expect(volume).toBeFocused()
   await expect(volume).toHaveValue("1")
   await expect(volume).toHaveAttribute("aria-valuetext", /^\u2068?1\u2069?%$/)
-  await expect(audio).toHaveJSProperty("volume", 0.01)
-  await expect(audio).toHaveJSProperty("paused", false)
+  await expect(audio).toHaveJSProperty("volume", 1)
+  expect((await readout()).playing).toBe(true)
   await expect(connection.getByRole("button", { name: "Pause audio", exact: true })).toHaveCount(0)
   expect(await page.evaluate(() => window.radioFixture.state())).toMatchObject({
     offeredDirection: "transceive", microphoneRequests: 1, microphoneEnabled: false, requests: [],
@@ -312,6 +357,16 @@ test("keyboard playback volume changes the receiving audio independently of cont
 
 test("a failed playback retry moves focus to Disconnect", async ({ page }) => {
   await installRadio(page)
+  await page.addInitScript(() => {
+    localStorage.setItem("rpt-console-speaker-volume", "25")
+    const createSource = AudioContext.prototype.createMediaStreamSource
+    AudioContext.prototype.createMediaStreamSource = function (input) {
+      if (window.radioFixture.isRemoteAudioStream(input)) {
+        throw new DOMException("Fixture Web Audio unavailable for receive", "NotSupportedError")
+      }
+      return createSource.call(this, input)
+    }
+  })
   await page.goto("/?port=" + port)
   test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
   const radio = page.getByRole("region", { name: "Radio connection", exact: true })
@@ -320,6 +375,7 @@ test("a failed playback retry moves focus to Disconnect", async ({ page }) => {
 
   await radio.getByRole("button", { name: "Connect", exact: true }).press("Enter")
   await expect(play).toBeVisible()
+  await expect(radio.locator("audio")).toHaveJSProperty("volume", 0.25)
   await radio.locator("audio").evaluate(audio => {
     audio.play = () => Promise.reject(new DOMException("Fixture playback failure", "NotSupportedError"))
   })

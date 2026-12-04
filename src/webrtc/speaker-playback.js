@@ -1,16 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react"
 
-function usesIPhoneWebKit() {
-  const agent = globalThis.navigator?.userAgent ?? ""
-  return /\b(iPhone|iPad|iPod)\b/u.test(agent) && agent.includes("AppleWebKit")
-}
-
-// The destination track is local, so it does not use WebKit's incoming WebRTC
-// mixer, which can override the chosen iPhone output (WebKit bug 320087).
-export function useSpeakerPlayback(input, speakerSelected) {
+// Apply receive volume to the samples while retaining the element's sink selection.
+export function useSpeakerPlayback(input, gain) {
   const active = useRef(null)
   const [output, setOutput] = useState(null)
-  const handsetWebKit = usesIPhoneWebKit()
+  const supported = typeof globalThis.AudioContext === "function"
+  const initializeGain = useEffectEvent(level => { level.gain.value = gain })
 
   const resume = useCallback(() => {
     const context = active.current?.context
@@ -21,32 +16,34 @@ export function useSpeakerPlayback(input, speakerSelected) {
     const bridge = active.current
     if (!bridge) return
     active.current = null
-    const { context, source, level, stream, update } = bridge
+    const { input, context, source, level, stream, update } = bridge
     context.removeEventListener("statechange", update)
     source.disconnect()
     level.disconnect()
     for (const track of stream.getTracks()) track.stop()
     void context.close().catch(() => {})
-    setOutput(null)
+    setOutput({ input })
   }, [])
 
   useEffect(() => {
-    if (!input || !speakerSelected || !handsetWebKit || typeof globalThis.AudioContext !== "function") return
+    if (!input || !supported) return
     let context, source, level, destination
     try {
       context = new AudioContext()
       source = context.createMediaStreamSource(input)
       level = context.createGain()
+      initializeGain(level)
       destination = context.createMediaStreamDestination()
       destination.channelCount = 1
       source.connect(level).connect(destination)
     } catch {
       for (const track of destination?.stream.getTracks() ?? []) track.stop()
       if (context) void context.close().catch(() => {})
+      setOutput({ input })
       return
     }
 
-    const bridge = { context, source, level, stream: destination.stream, update }
+    const bridge = { input, context, source, level, stream: destination.stream, update }
     function update() {
       if (active.current !== bridge) return
       const running = context.state === "running"
@@ -57,8 +54,13 @@ export function useSpeakerPlayback(input, speakerSelected) {
     update()
     resume()
     return stop
-  }, [handsetWebKit, input, resume, speakerSelected, stop])
+  }, [input, resume, stop, supported])
 
-  const current = speakerSelected && output?.input === input ? output : null
-  return { bridge: current?.bridge, waiting: current?.waiting, resume, stop, handsetWebKit }
+  useEffect(() => {
+    if (active.current) active.current.level.gain.value = gain
+  }, [gain])
+
+  const current = output?.input === input ? output : null
+  return { bridge: current?.bridge, waiting: current?.waiting, resume, stop,
+    pending: Boolean(input && supported && !current) }
 }

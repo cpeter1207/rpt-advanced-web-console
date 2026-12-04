@@ -9,7 +9,6 @@ const systemDefault = { deviceId: "", label: "" }
 export function useRadioDevices(audio, microphoneState, onSpeakerChange) {
   const media = globalThis.navigator?.mediaDevices
   const [{ devices, defaultOutput }, setCatalog] = useState({ devices: [], defaultOutput: undefined })
-  const [appliedSinkId, setAppliedSinkId] = useState("")
   const [retry, setRetry] = useState(null)
   const [speaker, setSpeaker] = useState(() => {
     const deviceId = readPreference(speakerPreference)
@@ -32,7 +31,6 @@ export function useRadioDevices(audio, microphoneState, onSpeakerChange) {
     try {
       const selected = await routeSpeaker(element, media, device)
       if (audio.current !== element) return
-      setAppliedSinkId(selected.deviceId)
       setRetry(null)
       if (manual) {
         writePreference(speakerPreference, selected.deviceId)
@@ -116,8 +114,7 @@ export function useRadioDevices(audio, microphoneState, onSpeakerChange) {
   const retryTarget = retry && (retry.explicit ? builtIn : speakerphone(outputs, defaultOutput))
   const retryHandsetSpeaker = retry && retryTarget?.deviceId === retry.deviceId
     ? () => apply(retryTarget, retry.manual) : null
-  return { devices, speaker, busy, failed, handsetSpeaker: builtIn?.deviceId === appliedSinkId,
-    retryHandsetSpeaker, changeSpeaker, refresh }
+  return { devices, speaker, busy, failed, retryHandsetSpeaker, changeSpeaker, refresh }
 }
 
 function DeviceSelect({ name, devices, selected, unavailable, unnamed, onChange, disabled, busy, auto, t }) {

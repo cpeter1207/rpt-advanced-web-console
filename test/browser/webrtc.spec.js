@@ -7,6 +7,12 @@ const captureAudio = { autoGainControl: false, echoCancellation: false }
 const radioButton = (page, name) => page.getByRole("region", { name: "Radio connection", exact: true })
   .getByRole("button", { name, exact: true })
 
+async function openRadioPreferences(page) {
+  await openNavigationPage(page, "Home")
+  await radioButton(page, "Expand radio").press("Enter")
+  await openNavigationPage(page, "Settings", "Application Settings")
+}
+
 async function playWhenBlocked(page) {
   const play = page.getByRole("button", { name: "Play audio", exact: true })
   await expect(play).toBeVisible()
@@ -147,9 +153,7 @@ test("keyboard playback volume changes the receiving audio independently of cont
   test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
   const connection = page.getByRole("region", { name: "Radio connection" })
   await connection.getByRole("button", { name: "Connect", exact: true }).press("Enter")
-  await openNavigationPage(page, "Home")
-  await radioButton(page, "Expand radio").press("Enter")
-  await openNavigationPage(page, "Settings", "Application Settings")
+  await openRadioPreferences(page)
   await playWhenBlocked(page)
 
   const volume = page.getByRole("slider", { name: "Speaker volume", exact: true })
@@ -852,7 +856,7 @@ test("Radio holds PTT on Ctrl+Space and releases when either key is lifted", asy
 
 test("Radio uses the recorded PTT shortcut and cancels a held request when the window loses focus", async ({ page }) => {
   await installRadio(page)
-  await page.goto("/?view=preferences&port=" + port)
+  await page.goto("/?view=preferences")
   test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
   const radio = page.getByRole("region", { name: "Radio connection" })
   const change = page.getByRole("button", { name: "Change push-to-talk shortcut" })
@@ -866,6 +870,7 @@ test("Radio uses the recorded PTT shortcut and cancels a held request when the w
   await page.keyboard.press("Alt+K")
   await expect(change).toHaveAccessibleDescription("")
   await expect(page.getByText(/^Push-to-talk shortcut is \u2068?Alt\+K\u2069?\.$/u)).toBeVisible()
+  await openPortConfiguration(page)
   await radio.getByRole("button", { name: "Connect", exact: true }).click()
   await expect(talk).toHaveAttribute("aria-keyshortcuts", "Alt+K")
   await talk.focus()
@@ -886,7 +891,7 @@ test("Radio uses the recorded PTT shortcut and cancels a held request when the w
 
 test("disabling a held shortcut releases talk and keeps the native button available", async ({ page }) => {
   await installRadio(page)
-  await page.goto("/?view=preferences&port=" + port)
+  await page.goto("/?port=" + port)
   test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
   const radio = page.getByRole("region", { name: "Radio connection" })
   const talk = radio.getByRole("button", { name: "Push to Talk", exact: true })
@@ -894,6 +899,7 @@ test("disabling a held shortcut releases talk and keeps the native button availa
   const change = page.getByRole("button", { name: "Change push-to-talk shortcut", exact: true })
   const state = () => page.evaluate(() => window.radioFixture.state())
   await radio.getByRole("button", { name: "Connect", exact: true }).click()
+  await openRadioPreferences(page)
   await expect(talk).toHaveAttribute("aria-keyshortcuts", "Control+Space")
 
   await talk.focus()
@@ -948,7 +954,7 @@ test("Radio selects audio devices without opening a microphone until connected",
       },
     })
   })
-  await page.goto("/?view=preferences&port=" + port)
+  await page.goto("/?view=preferences")
   test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
   const radio = page.getByRole("region", { name: "Radio connection" })
   const input = page.getByRole("combobox", { name: "Microphone input" })
@@ -965,9 +971,11 @@ test("Radio selects audio devices without opening a microphone until connected",
   await expect(output).toHaveValue("test-output")
   await expect(output).toHaveAccessibleDescription("")
 
+  await openPortConfiguration(page)
   await radio.getByRole("button", { name: "Connect", exact: true }).click()
   await expect(radio.getByRole("button", { name: "Push to Talk", exact: true })).toBeEnabled()
   expect((await state()).captureOptions).toEqual([{ audio: { ...captureAudio, deviceId: { exact: "test-input" } } }])
+  await openRadioPreferences(page)
   await input.selectOption({ label: "System default" })
   await expect.poll(async () => (await state()).captureOptions).toEqual([
     { audio: { ...captureAudio, deviceId: { exact: "test-input" } } }, { audio: captureAudio },
@@ -1003,12 +1011,11 @@ test("Radio applies an unlisted speaker from the operating system picker and ret
       },
     })
   })
-  await page.goto("/?view=preferences&port=" + port)
+  await page.goto("/?view=preferences")
   test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
-  const radio = page.getByRole("region", { name: "Radio connection" })
   const choose = page.getByRole("button", { name: "Choose a speaker", exact: true })
   const output = page.getByRole("combobox", { name: "Speaker output", exact: true })
-  const audio = radio.locator("audio")
+  const audio = page.locator(".workspace-radio audio")
   await expect(output).toHaveCount(0)
   await choose.press("Enter")
   await expect(output).toHaveValue("picked-output")
@@ -1038,12 +1045,14 @@ test("Radio applies an unlisted speaker from the operating system picker and ret
 
 test("recorded Space does not replace the focused shortcut button's ordinary activation", async ({ page }) => {
   await installRadio(page)
-  await page.goto("/?view=preferences&port=" + port)
+  await page.goto("/?view=preferences")
   const radio = page.getByRole("region", { name: "Radio connection" })
   const change = page.getByRole("button", { name: "Change push-to-talk shortcut" })
   await change.press("Enter")
   await page.keyboard.press("Space")
+  await openPortConfiguration(page)
   await radio.getByRole("button", { name: "Connect", exact: true }).click()
+  await openRadioPreferences(page)
   await expect(radio.getByRole("button", { name: "Push to Talk" })).toBeEnabled()
   await change.press("Space")
   await expect(change).toHaveAccessibleDescription(
@@ -1058,7 +1067,7 @@ test("recorded Space does not replace the focused shortcut button's ordinary act
 
 test("optional toggle permits click-only activation and releases when Push to Talk loses focus", async ({ page }) => {
   await installRadio(page)
-  await page.goto("/?view=preferences&port=" + port)
+  await page.goto("/?port=" + port)
   const radio = page.getByRole("region", { name: "Radio connection" })
   const state = () => page.evaluate(() => window.radioFixture.state())
   const talk = radio.getByRole("button", { name: "Push to Talk", exact: true })
@@ -1070,6 +1079,7 @@ test("optional toggle permits click-only activation and releases when Push to Ta
   await expect(radio.getByText(/^Hold to transmit\. Release to stop\./)).toBeVisible()
   await talk.evaluate(button => button.click())
   expect((await state()).requests).toEqual([])
+  await openRadioPreferences(page)
   const toggle = page.getByRole("checkbox", { name: "Toggle Push to Talk" })
   await expect(toggle).not.toBeChecked({ timeout: 4000 })
   await toggle.check()
@@ -1085,12 +1095,15 @@ test("optional toggle permits click-only activation and releases when Push to Ta
   await expect(talk).toHaveAttribute("aria-pressed", "false")
   expect((await state()).microphoneEnabled).toBe(false)
   await radio.getByRole("button", { name: "Minimize radio", exact: true }).press("Enter")
+  await expect(radio).toHaveCount(0)
+  await openNavigationPage(page, "Home")
   await expect(talk).toHaveAccessibleDescription("")
   await radio.getByRole("button", { name: "Expand radio", exact: true }).press("Enter")
   await radio.getByRole("button", { name: "Disconnect", exact: true }).press("Enter")
-  await expect(toggle).toBeChecked()
   await expect(talk).toBeDisabled()
   await expect(talk).toHaveAccessibleDescription("")
+  await openNavigationPage(page, "Settings", "Application Settings")
+  await expect(toggle).toBeChecked()
 })
 
 test("Radio uses system audio when the browser cannot enumerate or route devices", async ({ page }) => {
@@ -1099,12 +1112,13 @@ test("Radio uses system audio when the browser cannot enumerate or route devices
     Object.defineProperty(navigator.mediaDevices, "enumerateDevices", { value: undefined })
     Object.defineProperty(HTMLMediaElement.prototype, "setSinkId", { value: undefined })
   })
-  await page.goto("/?view=preferences&port=" + port)
+  await page.goto("/?view=preferences")
   const radio = page.getByRole("region", { name: "Radio connection" })
   await expect(page.getByText("Choose your speaker in your system sound settings.")).toBeVisible()
   await expect(page.getByRole("combobox", { name: "Speaker output" })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Choose a speaker" })).toHaveCount(0)
   await expect(page.getByRole("combobox", { name: "Microphone input" })).toBeDisabled()
+  await openPortConfiguration(page)
   await radio.getByRole("button", { name: "Connect", exact: true }).click()
   await expect(radio.getByRole("button", { name: "Push to Talk" })).toBeEnabled()
   expect(await page.evaluate(() => window.radioFixture.state().captureOptions)).toEqual([{ audio: captureAudio }])
@@ -1132,7 +1146,7 @@ test("microphone permission reveals selectable audio devices", async ({ page }) 
       },
     })
   })
-  await page.goto("/?view=preferences&port=" + port)
+  await page.goto("/?view=preferences")
   test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
   const radio = page.getByRole("region", { name: "Radio connection", exact: true })
   const input = page.getByRole("combobox", { name: "Microphone input" })
@@ -1143,7 +1157,9 @@ test("microphone permission reveals selectable audio devices", async ({ page }) 
   await expect(output).toHaveCount(0)
   expect((await state()).microphoneRequests).toBe(0)
 
+  await openPortConfiguration(page)
   await radio.getByRole("button", { name: "Connect", exact: true }).press("Enter")
+  await openRadioPreferences(page)
   await expect(input.getByRole("option", { name: "USB microphone", exact: true })).toHaveCount(1)
   await expect(output.getByRole("option", { name: "Desk speaker", exact: true })).toHaveCount(1)
   expect((await state()).captureOptions).toEqual([{ audio: captureAudio }])
@@ -1177,7 +1193,7 @@ test("a port still has Diagnostics when this browser has no WebRTC audio", async
   await expect(radio.getByRole("button", { name: "Connect", exact: true })).toHaveCount(0)
   await expect(radio.getByRole("button", { name: "Push to Talk", exact: true })).toBeDisabled()
   await page.getByRole("button", { name: "Show diagnostics pane", exact: true }).press("Enter")
-  await expect(page.getByRole("heading", { name: "Diagnostics", level: 2 })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Diagnostics", level: 2, exact: true })).toBeVisible()
   await expect(page).toHaveURL(new RegExp("[?&]port=" + port + "(?:&|$)"))
   await expect(unavailable).toBeVisible()
   expect(await page.evaluate(() => window.radioFixture.state().microphoneRequests)).toBe(0)

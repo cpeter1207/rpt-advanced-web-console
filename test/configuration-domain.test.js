@@ -388,6 +388,33 @@ test('a general-purpose output uses the devices and output pins available to its
   assert.doesNotMatch(bindings, /<option value="CTS"/u);
 });
 
+test('an optional pin keeps its wire domain and provides a usable label when its catalog is absent', () => {
+  const gpio = { type: 'object', properties: { domain: { const: 'parallel' }, pin: { type: 'integer', minimum: 2 } },
+    required: ['domain', 'pin'] };
+  const properties = { pin: { oneOf: [gpio] } };
+  const labels = ({ key }) => ({ configuration: 'Configuration', pin: 'Output pin' })[key];
+  const options = { creating: true, label: labels };
+  const empty = profileFields(properties, {}, options);
+  assert.match(empty, /<select id="[^"]+"><option value="" selected="">config-choose<\/option>/u);
+  assert.doesNotMatch(empty, /type="number"/u);
+  const configured = profileFields(properties, { pin: { domain: 'parallel', pin: 3 } }, options);
+  assert.match(configured, /<label for="[^"]+">Output pin<\/label>/u);
+  assert.match(configured, /<option value="parallel" selected="">parallel<\/option>/u);
+  assert.match(configured, /type="number" min="2" step="1"[^>]*value="3"/u);
+});
+
+test('an unsupported authored setting can be removed while available settings are still editable', () => {
+  const properties = { optional_filter: false, enabled: { type: 'boolean' } };
+  const persisted = { optional_filter: true, enabled: false };
+  const editing = profileFields(properties, persisted);
+  assert.match(editing, /config-action-field-inactive/u);
+  assert.match(editing, /<option value="remove">config-remove<\/option>/u);
+  assert.match(editing, /type="checkbox"/u);
+  const readOnly = profileFields(properties, persisted, { readOnly: true });
+  assert.doesNotMatch(readOnly, /optional_filter|type="checkbox"/u);
+  assert.match(readOnly, /config-off/u);
+});
+
 test('a scheduled event displays Start before End even when the schema advertises End first', () => {
   const boundary = { type: 'object', properties: { macro: { type: 'string' } } };
   const editor = render(ProfileFields, {

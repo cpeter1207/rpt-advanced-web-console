@@ -54,6 +54,8 @@ const withoutOutputAssignments = path => !isOutputAssignment(path);
 
 /** Apply the same fixed projections to port editors and the settings search index. */
 export function settingPathFilter(task, { hasInterface, hasSharedDevices }) {
+  if (task.radioMetadata) return path => path[0] === 'configuration' &&
+    (path.length === 1 || ['name', 'enabled'].includes(path[1]));
   const base = settingsFieldFilters[task.key];
   if (task.sharedInterface) return sharedInterfaceFields;
   if (hasInterface && task.key === 'tx-audio') return withoutOutputAssignments;
@@ -835,7 +837,8 @@ export function ConfigurationTasks({ api, entry, owner, scope, site, portResourc
         (editor.key !== 'power' || rigModel?.power !== false) &&
         (editor.key !== 'limits' || rigModel?.frequency !== false || canChooseRigMode(rigModel)),
       ).map((editor, index) => {
-        const content = <TaskEditor key={editor.key} task={editor} api={api} entry={entry} owner={editor.owner ?? owner} scope={editor.scope ?? scope} t={t} label={label}
+        const content = <TaskEditor key={editor.radioMetadata ? 'radio-metadata' : editor.key}
+          task={editor} api={api} entry={entry} owner={editor.owner ?? owner} scope={editor.scope ?? scope} t={t} label={label}
           portResources={portResources} site={site} rigModel={rigModel}
           Heading={choice.collapsible || editor.key === 'telemetry-settings' ? null : undefined}
           onSaved={(receipt, method) => {

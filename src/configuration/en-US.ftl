@@ -539,4 +539,3 @@ config-search-settings = Search settings
 config-settings-search-results = Search results
 config-settings-search-empty = No settings match your search.
 config-settings-search-partial = Some settings could not be checked.
-config-workspace-port-station = Port Station Settings

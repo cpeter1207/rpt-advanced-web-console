@@ -45,6 +45,7 @@ const sectionProjections = {
 };
 export const relationName = key => sectionProjections[key] ?? key;
 const relations = (api, resource, name) => api.links(resource, 'rpt:' + name);
+const singlePortScope = (scope, site) => scope !== 'site' && site?.body.configuration?.multiport === false;
 
 export function taskOptions(api, entry, owner, scope, family, names, t, label, protocolRoot, site = scope === 'site' ? owner : undefined) {
   const titleFor = key => taskNames[key] ? t(taskNames[key]) : label({ key: 'rpt:' + key });
@@ -79,7 +80,8 @@ export function taskOptions(api, entry, owner, scope, family, names, t, label, p
   const [ports] = scope === 'site' ? relations(api, entry, 'ports') : [];
   return [
     { key: 'metadata', title: t('config-task-tab-general'), editors: [
-      { key: 'metadata', title: t(scope === 'site' ? 'config-task-site-settings' : 'config-task-port-settings'), resource: owner },
+      { key: 'metadata', title: t(scope === 'site' ? 'config-task-site-settings' : 'config-task-port-settings'),
+        resource: owner, radioMetadata: singlePortScope(scope, site) },
       ...choices,
     ] },
     ...(ports ? [{ key: 'ports', title: t('config-ports'), href: ports, member: 'port' }] : []),
@@ -89,8 +91,11 @@ export function taskOptions(api, entry, owner, scope, family, names, t, label, p
 /** Show the same advertised settings in the menu and inside each editor. */
 export function configurationMenu(api, entry, owner, scope, t, label, site) {
   if (!owner) return [];
+  const singlePort = singlePortScope(scope, site);
   return groups.flatMap(([family, names]) => {
-    const choices = taskOptions(api, entry, owner, scope, family, names, t, label, undefined, site);
+    if (singlePort && ['automation', 'equipment'].includes(family)) return [];
+    const tasks = singlePort && family === 'general' ? ['radio'] : names;
+    const choices = taskOptions(api, entry, owner, scope, family, tasks, t, label, undefined, site);
     if (family === 'accounts' && scope !== 'site' && ['protocols', ...protocols].some(name => relations(api, owner, name).length)) {
       choices.unshift({ key: 'accounts', title: t('config-task-accounts') });
     }
@@ -105,8 +110,6 @@ export function singlePortSettings(api, entry, port, site, parts, t, label) {
   const general = sections.find(section => section.family === 'general')?.choices[0];
   const radio = sections.find(section => section.family === 'radio');
   const links = sections.find(section => section.family === 'accounts');
-  const station = sections.find(section => section.family === 'automation');
-  const alarms = sections.find(section => section.family === 'equipment')?.choices.find(choice => choice.key === 'alarms');
   const scoped = choice => ({
     ...choice, owner: port, target: { task: choice.key, scope }, parts: parts?.[choice.key] ?? [],
   });
@@ -116,12 +119,5 @@ export function singlePortSettings(api, entry, port, site, parts, t, label) {
       ...(radio?.choices ?? []),
     ].map(scoped) },
     ...(links ? [{ ...links, choices: links.choices.map(scoped) }] : []),
-    ...(station || alarms ? [{ family: 'port-station', icon: 'automation',
-      title: t('config-workspace-port-station'),
-      choices: [
-        ...(station?.choices ?? []),
-        ...(alarms ? [alarms] : []),
-      ].map(scoped),
-    }] : []),
   ];
 }

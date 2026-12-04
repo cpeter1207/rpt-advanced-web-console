@@ -33,6 +33,9 @@ test('a static AllStarLink node can override codecs or inherit them from the sit
   for (const invalid of ['0', '48001']) {
     await rate.fill(invalid);
     await expect(add).toBeDisabled();
+    await rate.press('Enter');
+    await expect(codecs.getByRole('listitem')).toHaveCount(0);
+    expect(writes).toHaveLength(0);
   }
   await rate.fill('48000');
   await rate.press('Enter');
@@ -128,6 +131,23 @@ test('Directory edits and clears static nodes while preserving exact node number
     { op: 'remove', path: '/configuration/static_nodes/0741' },
     { op: 'remove', path: '/configuration/static_nodes/741' },
   ] });
+});
+
+test('removing an unfinished static node leaves the inherited table untouched', async ({ page }) => {
+  const { editor, writes } = await allStarLinkFixture(page, {
+    configuration: { callsign: 'N0CALL', node_number: 123457 },
+  });
+  const directory = editor.locator('summary').filter({ hasText: /^Directory$/ });
+  await directory.press('Enter');
+  const add = editor.getByRole('button', { name: 'Add static node', exact: true });
+  await add.press('Enter');
+  const row = editor.getByRole('group', { name: 'New static node', exact: true });
+  await expect(row.getByLabel('Node number', { exact: true })).toBeFocused();
+  await row.getByRole('button', { name: /Remove.*New static node/ }).press('Enter');
+  await expect(row).toHaveCount(0);
+  await expect(add).toBeFocused();
+  await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  expect(writes).toHaveLength(0);
 });
 
 test('removing the only inherited static node writes an explicit empty table', async ({ page }) => {

@@ -2277,7 +2277,7 @@ test('a stale credential save requires a fresh deliberate password replacement',
   ]);
 });
 
-async function hashCredentials(page, replacement) {
+async function hashCredentials(page, replacement, { stale = false } = {}) {
   const target = sitePath + 'command/settings/credentials/';
   const profile = profilePath('command-credentials');
   const schema = schemaPath('command-credentials');
@@ -2306,6 +2306,9 @@ async function hashCredentials(page, replacement) {
       calls.push({ etag: request.headers()['if-match'], op: change?.op, path: change?.path,
         replacementMatched: change?.value === replacement, extra: extra.length });
       revision++;
+      if (stale && calls.length === 1) {
+        return route.fulfill({ status: 412, json: { error: 'precondition_failed' } });
+      }
       return route.fulfill({ status: 202, json: { desired_revision: 'fixture-' + revision } });
     }
     return route.fulfill({ headers: { ETag: validator(revision) }, json: {
@@ -2342,6 +2345,35 @@ test('DTMF lock credential rejects a truncated PHC output before saving', async 
   await expect.poll(() => calls.length).toBe(1);
   expect(calls).toEqual([{ etag: validator(1), op: 'replace', path: '/configuration/admin/lock_hash',
     replacementMatched: true, extra: 0 }]);
+  await expect(input).toHaveCount(0);
+});
+
+test('a stale DTMF lock credential requires entering the hash again after review', async ({ page }) => {
+  const prefix = '$argon2id$v=19$m=8192,t=2,p=1$' + btoa('example-test-salt').replace(/=+$/, '') + '$';
+  const replacement = prefix + btoa('x'.repeat(32)).replace(/=+$/, '');
+  const calls = await hashCredentials(page, replacement, { stale: true });
+  const field = page.getByRole('combobox', { name: /Change.*DTMF lock credential hash/ });
+  const input = page.getByLabel('DTMF lock credential hash', { exact: true });
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  const review = page.getByRole('button', { name: 'Review draft against current values', exact: true });
+
+  await field.selectOption('replace');
+  await input.fill(replacement);
+  await save.press('Enter');
+  await expect(input).toHaveCount(0);
+  await review.press('Enter');
+  await expect(field).toHaveValue('omit');
+  await expect(input).toHaveCount(0);
+  expect(calls).toHaveLength(1);
+
+  await field.selectOption('replace');
+  await expect(input).toHaveValue('');
+  await input.fill(replacement);
+  await save.press('Enter');
+  const change = { op: 'replace', path: '/configuration/admin/lock_hash', replacementMatched: true, extra: 0 };
+  await expect.poll(() => calls).toEqual([
+    { ...change, etag: validator(1) }, { ...change, etag: validator(2) },
+  ]);
   await expect(input).toHaveCount(0);
 });
 

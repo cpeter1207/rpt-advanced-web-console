@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from './runner.js';
-import { homeActionName, installFixture, openNavigationPage, port } from './fixture.js';
+import { homeActionName, installFixture, openConfigurationTask, openNavigationPage, port } from './fixture.js';
 
 const api = '/api/v1';
 const site = api + '/configuration/site/';
@@ -409,6 +409,53 @@ test('a port alarm override changes only edited fields, leaving the site alarm i
   await expect.poll(() => writes).toEqual([{
     etag: '"alarms-1"', change: { key: 'cabinet-hot', configuration: { trip_value: 80 } },
   }]);
+});
+
+test('port Interface accepts a new parallel input only on a valid unused pin', async ({ page }) => {
+  const href = selected + 'interface/';
+  const effective = href.replace('/configuration/', '/effective/');
+  const config = { parallel: { device: '/dev/parport0', inputs: { 10: 'ctcss' } } };
+  const editor = profile('interface', resourceSchema('interface', { parallel: $defs.interface.properties.parallel }));
+  const writes = [];
+  const etag = () => '"parallel-' + (writes.length + 1) + '"';
+  await installFixture(page, { resources: {
+    [api + '/']: { _links: { 'rpt:site': link(site), 'rpt:ports': link(api + '/configuration/ports/'), describedby: link(health) } },
+    [selected]: { id: port, configuration: { name: '2 m repeater' }, _links: { 'rpt:interface': link(href) } },
+    [effective]: { effective: config },
+    [health]: { servers: [{ url: api }], paths: { '/configuration/ports/{port}/interface/': { get: {}, patch: writable } } },
+    ...editor.resources,
+  } });
+  await page.route('**' + href, route => {
+    const request = route.request();
+    if (request.method() === 'PATCH') {
+      const patch = request.postDataJSON();
+      writes.push({ etag: request.headers()['if-match'], patch });
+      for (const { path, value } of patch) config.parallel.inputs[path.split('/').at(-1)] = value;
+      return route.fulfill({ status: 202, json: { desired_revision: 'parallel-2' } });
+    }
+    return route.fulfill({ headers: { ETag: etag() }, json: {
+      configuration: config, _links: { self: link(href), profile: editor.relation, 'rpt:effective': link(effective) },
+    } });
+  });
+  await page.goto('/?view=configuration&port=' + port);
+  const panel = await openConfigurationTask(page, 'Radio & Audio', 'Interface');
+  const inputs = panel.getByRole('group', { name: 'Inputs', exact: true });
+  const pin = inputs.getByRole('textbox', { name: 'New member key', exact: true });
+  const add = inputs.getByRole('button', { name: 'Add named member', exact: true });
+  for (const unavailable of ['11', '10']) {
+    await pin.fill(unavailable);
+    await expect(add).toBeDisabled();
+  }
+  await pin.fill('12');
+  await add.press('Enter');
+  await expect(pin).toBeFocused();
+  await expect(pin).toHaveValue('');
+  await inputs.getByRole('combobox', { name: '12', exact: true }).selectOption({ label: 'cor' });
+  await expect(inputs.getByRole('combobox', { name: '10', exact: true }).locator('option:checked')).toHaveText('ctcss');
+  await panel.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => writes).toEqual([{ etag: '"parallel-1"', patch: [
+    { op: 'add', path: '/configuration/parallel/inputs/12', value: 'cor' },
+  ] }]);
 });
 
 test('a radio Interface keeps its bindings and routing while shared hardware settings live in Equipment', async ({ page }) => {

@@ -483,6 +483,8 @@ test('announcement custom variables offer named sources and insert their Fluent 
   const addVariable = bindings.getByRole('button', { name: 'Add variable', exact: true });
   await alias.fill('not a name');
   await expect(addVariable).toBeDisabled();
+  await alias.fill('t'.repeat($defs.fluentIdentifier.maxLength + 1));
+  await expect(addVariable).toBeDisabled();
   await alias.fill('temperature');
   await addVariable.press('Enter');
   const source = bindings.getByRole('combobox', { name: /Value source for.*temperature/ });
@@ -495,6 +497,17 @@ test('announcement custom variables offer named sources and insert their Fluent 
   await expect(sensor).toHaveValue('outside:temp');
   await expect.poll(() => sensor.evaluate(input => input.validity.valid)).toBe(false);
   await sensor.fill('outside.temp');
+
+  await alias.fill('temperature');
+  await expect(addVariable).toBeDisabled();
+  await alias.fill('door-open');
+  const advanced = messageSection(edit, 'Advanced');
+  await advanced.focus();
+  await addVariable.evaluate(button => button.click());
+  await expect(advanced).toBeFocused();
+  await bindings.getByRole('combobox', { name: /Value source for.*door-open/ }).selectOption({ label: 'Digital input state' });
+  await bindings.getByRole('textbox', { name: 'Digital input name', exact: true }).fill('repeater-room-door');
+
   await messageSection(edit, 'Speech').press('Enter');
   const picker = edit.getByRole('combobox', { name: 'Insert variable', exact: true });
   const insert = edit.getByRole('button', { name: 'Insert', exact: true });
@@ -516,7 +529,9 @@ test('announcement custom variables offer named sources and insert their Fluent 
     etag: '"named-draft"',
     body: expect.arrayContaining([
       { op: 'replace', path: '/configuration/speech/text', value: 'Outside temperature: { $temperature }' },
-      { op: 'add', path: '/configuration/bindings', value: { temperature: 'sensor:outside.temp' } },
+      { op: 'add', path: '/configuration/bindings', value: {
+        temperature: 'sensor:outside.temp', 'door-open': 'input:repeater-room-door',
+      } },
     ]),
   }]);
 });

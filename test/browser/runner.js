@@ -53,11 +53,12 @@ export const test = directory ? base.extend({
       });
     }, storageKey);
     await use();
-    const current = await page.evaluate(key => ({
+    // A JSON string avoids Playwright's recursive encoding of every source map entry.
+    const current = JSON.parse(await page.evaluate(key => JSON.stringify({
       id: globalThis.__rptCoverageIdentity,
       counters: globalThis.__coverage__,
       archive: JSON.parse(sessionStorage.getItem(key) || '{"sources":{},"documents":{}}'),
-    }), storageKey);
+    }), storageKey));
     assert(documents.size, 'No browser documents ran the coverage fixture');
     assert(documents.has(current.id), 'The current document was not tracked for coverage');
     for (const id of documents) {

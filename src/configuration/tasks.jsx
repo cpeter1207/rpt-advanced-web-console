@@ -636,7 +636,7 @@ function TaskEditor({ task, api, t, onMembersReadback, active, part, onParts, ow
 }
 
 /** Reuse port authoring in the home screen's create and remove dialogs. */
-export function PortHomeAction({ action, port, api, entry, t, label, onPortsReadback, onClose, setup = false, returnFocusFallback }) {
+export function PortHomeAction({ action, port, api, entry, t, label, onPortsReadback, onClose, setup, returnFocusFallback }) {
   const create = action === 'add';
   const result = useRead(signal => create ? api.follow(entry, 'rpt:ports', { signal })
     : api.get(port.url, { signal }), [api, entry, create, port]);
@@ -788,7 +788,7 @@ function ProtocolAccounts({ api, entry, owner, scope, t, label, active, onSaved,
 }
 
 export function ConfigurationTasks({ api, entry, owner, scope, site, portResources, t, label, activity, statusLocale,
-  task = 'metadata', part, visible = true, onParts, onSaved, onMetadataReadback, onPortsReadback, singlePort }) {
+  task, part, visible, onParts, onSaved, onMetadataReadback, onPortsReadback, singlePort }) {
   const menu = configurationMenu(api, entry, owner, scope, t, label, site);
   const selected = menu.some(group => group.choices.some(choice => choice.key === task)) ? task : 'metadata';
   const visited = useVisited(selected);

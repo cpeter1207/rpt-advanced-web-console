@@ -3,7 +3,7 @@ import { expect, test } from "./runner.js"
 import { homeHeading, homeActionName, openHomePortActions, openNavigationPage, openPortConfiguration } from "./fixture.js"
 import { collection, installRadio, member, port } from "./radio-fixture.js"
 
-const captureAudio = { autoGainControl: false, echoCancellation: false, noiseSuppression: false, voiceIsolation: false }
+const captureAudio = { autoGainControl: false, echoCancellation: true, noiseSuppression: false, voiceIsolation: false }
 const radioButton = (page, name) => page.getByRole("region", { name: "Radio connection", exact: true })
   .getByRole("button", { name, exact: true })
 

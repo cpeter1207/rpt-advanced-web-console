@@ -420,7 +420,7 @@ export class RadioSession {
     try {
       const media = this.browser.mediaDevices
       if (!media?.getUserMedia) throw new Error("microphone-unavailable")
-      const audio = { ...rawMicrophoneAudio }
+      const audio = { ...rawMicrophoneAudio, echoCancellation: true }
       if (this.#microphoneId) audio.deviceId = { exact: this.#microphoneId }
       this.#preferDuplexAudioSession()
       stream = await media.getUserMedia({ audio })

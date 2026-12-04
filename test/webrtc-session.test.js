@@ -555,7 +555,7 @@ test("a failed control send leaves the talk request idle and retryable", async (
   }
 })
 
-const captureOptions = { autoGainControl: false, echoCancellation: false, noiseSuppression: false, voiceIsolation: false }
+const captureOptions = { autoGainControl: false, echoCancellation: true, noiseSuppression: false, voiceIsolation: false }
 
 test("microphone capture requests a duplex audio session and restores playback after disconnect", async (t) => {
   const { owner, peer, track } = fixture()

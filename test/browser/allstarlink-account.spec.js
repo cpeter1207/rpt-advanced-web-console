@@ -82,7 +82,7 @@ test('adding AllStarLink accepts a password with the new identity', async ({ pag
     passwordMatched: true });
 });
 
-test('the AllStarLink directory file is staged and downloads with its original bytes', async ({ page }) => {
+test('the AllStarLink directory file downloads unchanged and can be removed explicitly', async ({ page }) => {
   const { editor, writes } = await allStarLinkFixture(page, {
     configuration: { callsign: 'N0CALL', node_number: 123457, directory_file: '/var/lib/rpt/legacy-directory.conf' },
   });
@@ -111,10 +111,22 @@ test('the AllStarLink directory file is staged and downloads with its original b
   expect(await readFile(await file.path(), 'utf8')).toBe(contents);
   await open.click();
   expect(writes).toHaveLength(0);
-  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  const save = editor.getByRole('button', { name: 'Save', exact: true });
+  await save.click();
   await expect.poll(() => writes.length).toBe(1);
   expect(writes[0]).toEqual({ method: 'PATCH', patch: [
     { op: 'add', path: '/configuration/directory_file_contents', value: contents },
+  ] });
+
+  await open.press('Enter');
+  await dialog.getByRole('button', { name: 'Remove uploaded file', exact: true }).press('Enter');
+  await expect(download).toBeDisabled();
+  await expect(dialog.getByText(/Selected.*extnodes.conf/)).toHaveCount(0);
+  await expect(dialog.getByLabel('Server file path', { exact: true })).toHaveValue('/var/lib/rpt/legacy-directory.conf');
+  expect(writes).toHaveLength(1);
+  await save.press('Enter');
+  await expect.poll(() => writes[1]).toEqual({ method: 'PATCH', patch: [
+    { op: 'remove', path: '/configuration/directory_file_contents' },
   ] });
 });
 

@@ -1732,7 +1732,7 @@ const fixtureOutgoingCall = '4234893f-26ae-4f44-b908-7725df34e642';
 
 async function installPortManagement(page, syntheticReplacement, {
   dtmf = false, staleCredential = false, phoneAccount = true, outboundPhone = false, rig = false, connectionStatus = false, legacyBulkActions = false,
-  permanentGroups = false, localGroupMembers = ['55555', '55554'], rigModel,
+  permanentGroups = false, localGroupMembers = ['55555', '55554'], rigModel, echoSecondary = false,
 } = {}) {
   let revision = 1;
   let ownerGeneration = 3;
@@ -1828,6 +1828,8 @@ async function installPortManagement(page, syntheticReplacement, {
   };
   let calls = phoneAccount && !outboundPhone ? { [phoneCall.call_id]: phoneCall } : {};
   let echoRegistration = { registered: true, state: 'registered' };
+  const echoSecondaryId = '7634bc7d-5845-468c-a72e-3a7ed9110220';
+  const echoSecondaryPath = echoPath + echoSecondaryId + '/';
   const statusStream = Promise.withResolvers();
   let sendEvent;
   if (connectionStatus) {
@@ -1837,7 +1839,9 @@ async function installPortManagement(page, syntheticReplacement, {
       if (selection.ports.includes(portId)) {
         data.status.ports[portId] = {
           identity: { id: portId }, links,
-          link_registrations: { registrations: { [accountId]: echoRegistration } },
+          link_registrations: { registrations: { [accountId]: echoRegistration,
+            ...(echoSecondary && { [echoSecondaryId]: { registered: false, state: 'unavailable' } }),
+          } },
           phone_patch: { calls, registrations: phoneAccount
             ? { [phoneMembers[0]]: { registered: true, state: 'registered' } } : {} },
         };
@@ -1908,7 +1912,12 @@ async function installPortManagement(page, syntheticReplacement, {
       id: phoneMembers[0], configuration: { provider: { username: '1234' } },
       _links: { self: link(phonePath + phoneMembers[0] + '/') },
     }) }),
-    [echoPath]: () => ({ configuration: { members: [accountId] }, _links: { item: [link(accountPath)] } }),
+    [echoPath]: () => ({ configuration: { members: [accountId, ...(echoSecondary ? [echoSecondaryId] : [])] },
+      _links: { item: [link(accountPath), ...(echoSecondary ? [link(echoSecondaryPath)] : [])] } }),
+    ...(echoSecondary && { [echoSecondaryPath]: () => ({
+      id: echoSecondaryId, configuration: { name: 'Regional EchoLink', callsign: 'N0CALL-R', node_number: 522 },
+      _links: { self: link(echoSecondaryPath) },
+    }) }),
     [portPath + 'protocols/']: () => ({ _links: {
       'rpt:echolink': link(echoPath), ...(phoneAccount && { 'rpt:phone-patch': link(phonePath) }),
     } }),
@@ -2240,6 +2249,18 @@ test('Accounts lists registration and connected link counts and offers account-s
   await page.keyboard.press('Escape');
   await expect(connections).toHaveCount(0);
   await expect(trigger).toBeFocused();
+});
+
+test('multiple EchoLink accounts use distinct names and their own registration state', async ({ page }) => {
+  await installPortManagement(page, undefined, { connectionStatus: true, phoneAccount: false, echoSecondary: true });
+  await page.goto('/?view=configuration&task=accounts&port=' + portId);
+  const table = page.getByRole('table', { name: 'Accounts', exact: true });
+  const row = name => table.getByRole('row').filter({ has: page.getByRole('rowheader', { name, exact: true }) });
+  await expect(row('N0CALL').getByRole('cell', { name: 'Yes', exact: true })).toBeVisible();
+  await expect(row('Regional EchoLink').getByRole('cell', { name: 'No', exact: true })).toBeVisible();
+  await expect(row('Regional EchoLink').getByRole('cell', { name: '522', exact: true })).toBeVisible();
+  await expect(table.getByRole('rowheader', { name: 'EchoLink', exact: true })).toHaveCount(0);
+  await expect(table).not.toContainText(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i);
 });
 
 test('link dialogs preserve the node number, operating mode and exact network destination', async ({ page }) => {

@@ -2429,6 +2429,42 @@ test('a rejected permanent group save retains the number and can save to a permi
   expect(operations).toHaveLength(0);
 });
 
+test('permanent link groups are withheld until their configuration revisions agree', async ({ page }) => {
+  const { groupWrites, operations } = await installPortManagement(page, undefined, {
+    connectionStatus: true, phoneAccount: false, permanentGroups: true,
+  });
+  const groups = effectivePath(portPath + 'permanent-groups/');
+  const member = groups + '7c0d2b28-0701-415e-a05c-b641b3216dbd/';
+  let current = false;
+  await page.route('**' + member, route => current ? route.fallback() : route.fulfill({
+    json: { key: 'site-net', effective: { group_name: 'Site net', remote_node: ['55557'] },
+      meta: { configuration_revision: 'older-revision' } },
+  }));
+  await page.goto('/?view=configuration&task=accounts&port=' + portId);
+  await chooseAccountAction(page, 'EchoLink', 'Connect Permanent Link');
+  const dialog = page.getByRole('dialog', { name: 'Connect Permanent Link', exact: true });
+  const group = dialog.getByRole('combobox', { name: 'Link Group', exact: true });
+  await expect(dialog.getByRole('alert')).toContainText('The controller is busy or the active configuration changed.');
+  await expect(group).toHaveCount(0);
+  expect(groupWrites).toHaveLength(0);
+  expect(operations).toHaveLength(0);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+
+  current = true;
+  await chooseAccountAction(page, 'EchoLink', 'Connect Permanent Link');
+  await expect(group.getByRole('option', { name: 'Site net', exact: true })).toHaveCount(1);
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await group.selectOption({ label: 'Site net' });
+  await dialog.getByRole('textbox', { name: 'Node number', exact: true }).fill('5712');
+  await dialog.getByRole('button', { name: 'Connect Permanent Link', exact: true }).press('Enter');
+  await expect(dialog.getByText(/Active revision.*fixture-2/)).toBeVisible();
+  expect(groupWrites.map(({ body }) => body)).toEqual([
+    { key: 'site-net', configuration: { group_name: 'Site net', remote_node: ['55557', '55556', '3005712'] } },
+  ]);
+  expect(operations).toHaveLength(0);
+});
+
 test('link row actions refuse to disconnect after an owner change until reviewed again', async ({ page }) => {
   const { operations, updateOwner } = await installPortManagement(page, undefined, { phoneAccount: false, connectionStatus: true });
   await page.goto('/?view=configuration&task=accounts&port=' + portId);

@@ -312,6 +312,21 @@ test("compact authorization recovery focuses the Station bar Sign in button", as
   await expect(signIn).toBeFocused();
 });
 
+test("signed-out Settings activation focuses the current heading without adding history", async ({ page }) => {
+  await page.route("**/api/v1/", route => route.fulfill({ status: 401, json: {} }));
+  await page.goto("/?view=preferences");
+  const station = page.getByRole("banner");
+  await expect(station.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
+  const settings = station.getByRole("button", { name: "Settings", exact: true });
+  await expect(settings).toHaveAttribute("aria-current", "page");
+  const historyLength = await page.evaluate(() => history.length);
+  const currentUrl = page.url();
+  await settings.press("Enter");
+  await expect(page.getByRole("main").getByRole("heading", { name: "Application Settings", exact: true })).toBeFocused();
+  await expect(page).toHaveURL(currentUrl);
+  expect(await page.evaluate(() => history.length)).toBe(historyLength);
+});
+
 test("authorization expiry removes the visible controller identity", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByText("River County Radio")).toBeVisible();

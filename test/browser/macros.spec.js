@@ -22,7 +22,7 @@ function collectDefinitions(node, definitions) {
   for (const child of Object.values(node)) collectDefinitions(child, definitions);
 }
 
-async function macroFixture(page, actions, { siteActions, messages = {} } = {}) {
+async function macroFixture(page, actions, { siteActions, messages = {}, deniedMessages } = {}) {
   const onPort = siteActions !== undefined;
   const ports = api + 'configuration/ports/';
   const portPath = ports + port + '/';
@@ -82,6 +82,11 @@ async function macroFixture(page, actions, { siteActions, messages = {} } = {}) 
       requestBody: { content: { 'application/json-patch+json': { schema: { type: 'array' } } } },
     } } } },
   } });
+  if (deniedMessages) {
+    await page.route('**' + site + 'telemetry/' + deniedMessages + '/', route => route.fulfill({
+      status: 403, contentType: 'application/hal+json', json: { error: 'forbidden' },
+    }));
+  }
   if (onPort) {
     await page.route('**' + collection, route => route.fulfill({
       json: { configuration: { members: revision === 1 ? [id] : [] },
@@ -210,6 +215,31 @@ test('a macro enables a named station ID and disables a named tail with stable m
     { op: 'add', path: '/configuration/actions/2', value: {
       action: 'set_telemetry_enabled', kind: 'tail', name: 'club-tail', enabled: false,
     } },
+  ] }]);
+  expect(writes).toEqual([['PATCH', member]]);
+});
+
+test('a macro keeps its existing message when that collection cannot be read', async ({ page }) => {
+  const { calls, writes } = await macroFixture(page, [
+    { action: 'set_telemetry_enabled', kind: 'identifier', name: 'main-id', enabled: true },
+    { action: 'pause', timing: { duration_ms: 150 } },
+  ], {
+    messages: {
+      identifiers: { id: '5ecc01c6-3a77-4500-8e2d-adf985327893', key: 'main-id', name: 'Evening station ID' },
+    },
+    deniedMessages: 'identifiers',
+  });
+  const actions = page.getByRole('group', { name: 'Actions', exact: true });
+  const message = actions.getByRole('combobox', { name: 'Message', exact: true });
+  await expect(actions.getByRole('alert')).toHaveText('The controller could not load messages of this type.');
+  await expect(message).toHaveValue('main-id');
+  await expect(message.locator('option:checked')).toHaveText('main-id');
+
+  await actions.getByRole('spinbutton', { name: 'Duration (ms)', exact: true }).fill('250');
+  expect(writes).toHaveLength(0);
+  await page.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls).toEqual([{ etag: '"macro-draft"', patch: [
+    { op: 'replace', path: '/configuration/actions/1/timing/duration_ms', value: 250 },
   ] }]);
   expect(writes).toEqual([['PATCH', member]]);
 });

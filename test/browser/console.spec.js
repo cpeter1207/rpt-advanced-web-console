@@ -371,6 +371,41 @@ test("sign out clears the console and follows the configured logout endpoint", a
   await expect(page.getByText("River County Radio")).toHaveCount(0);
 });
 
+test("sign out during a roster refresh prevents late port details from reappearing", async ({ page }) => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const finished = Promise.withResolvers();
+  await page.goto("/");
+  await expect(page.getByRole("group", { name: "2 m repeater", exact: true })).toBeVisible();
+  await page.route("**/api/v1/configuration/ports/", async route => {
+    started.resolve();
+    await release.promise;
+    try {
+      await route.fallback();
+    } finally {
+      finished.resolve();
+    }
+  });
+  await page.route("**/oauth2/**", route => route.fulfill({ status: 204 }));
+  try {
+    const refresh = page.getByRole("button", { name: "Refresh status", exact: true });
+    await expect(refresh).toBeEnabled();
+    await refresh.press("Enter");
+    await started.promise;
+    const loggedOut = page.waitForResponse(response => new URL(response.url()).pathname === "/oauth2/sign_out");
+    await page.getByRole("button", { name: "Sign out", exact: true }).press("Enter");
+    await loggedOut;
+    await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
+    release.resolve();
+    await finished.promise;
+    await expect(page.getByText("River County Radio")).toHaveCount(0);
+    await expect(page.getByRole("group", { name: "2 m repeater", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Add Port", exact: true })).toHaveCount(0);
+  } finally {
+    release.resolve();
+  }
+});
+
 test("enlarged text reflows with visible and reachable navigation", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 800 });
   await page.goto("/");

@@ -972,12 +972,16 @@ async function verifyReceiverMeter(page, navigate) {
   const aligned = page.getByText("Aligned at browser track delivery.")
   let sequence = 1
   let measured = 1000
-  // Supply successive windows as a controller would. Startup or a missed
-  // delivery observation may make one window stale while the stream stays live.
-  await expect(async () => {
-    const current = await page.evaluate(() => window.radioFixture.receiveObservation().rtpTimestamp)
+  // Keep multiple windows in flight. Browser sampling can miss an individual
+  // packet, and retrying a single window at a fixed cadence can keep hitting
+  // the same gap between 20 ms RTP packets and 25 ms receiver samples.
+  await expect.poll(async () => {
+    if (await aligned.isVisible()) return true
+    const current = await page.evaluate(() => window.radioFixture.receiveObservation()?.rtpTimestamp)
+    if (!Number.isInteger(current)) return false
     const elapsed = BigInt((current - Number(anchor.rtp_timestamp)) >>> 0)
-    const end = String(BigInt(anchor.rtp_timestamp) + elapsed + 5760n)
+    const ahead = 960n * BigInt(4 + sequence % 5)
+    const end = String(BigInt(anchor.rtp_timestamp) + elapsed + ahead)
     measured += 100
     stream.send(JSON.stringify({
       boot_id: "test-boot", type: "meters", seq: String(++sequence), data: [{
@@ -991,9 +995,9 @@ async function verifyReceiverMeter(page, navigate) {
         } },
       }],
     }))
-    await expect(aligned).toBeVisible({ timeout: 350 })
-    await expect(meter).toHaveAttribute("value", "-17")
-  }).toPass({ intervals: [50], timeout: 4000 })
+    return false
+  }, { intervals: [55, 85, 70], timeout: 4000 }).toBe(true)
+  await expect(meter).toHaveAttribute("value", "-17")
   expect(ownership).toEqual(["POST"])
   await page.getByRole("button", { name: "Disconnect", exact: true }).click()
   await expect(page.getByText("Disconnected", { exact: true })).toBeVisible()

@@ -27,10 +27,8 @@ function MemoryDialog({ editor, path, value, schema, context, renderFields, save
     setDraft(current => setField(current, tokens.slice(path.length + 1), next));
     setIssues(current => current.length ? [] : current);
   };
-  const clearFieldError = id => setIssues(current => current.some(issue => issue.id === id)
-    ? current.filter(issue => issue.id !== id) : current);
   const fields = renderFields([...path, editor.index], draft, {
-    update, clearFieldError, fieldMessages: new Map(issues.map(({ id, message }) => [id, message])),
+    update, clearFieldError: undefined, fieldMessages: new Map(issues.map(({ id, message }) => [id, message])),
   });
   return <SettingsModal {...{ title, t, returnFocusFallback }} onClose={close} showClose={readOnly}>
     {issues.length > 0 ? collectionCommit.feedback(invalidFields, issues) : failure && collectionCommit.feedback(failure)}

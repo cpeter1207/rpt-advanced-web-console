@@ -175,6 +175,14 @@ test('HAL query templates omit unavailable values and refuse incomplete resource
   }
 });
 
+test('HAL path templates surface an unencodable identifier before opening a request', () => {
+  const api = createHalClient({ origin });
+  const resource = { url: origin + '/api/ports/', body: { _links: {
+    'rpt:port': { href: '{id}/', templated: true },
+  } } };
+  assert.throws(() => api.links(resource, 'rpt:port', { id: '\uD800' }), URIError);
+});
+
 test('HAL reports sanitized failures and rejects non-JSON successful resource responses', async () => {
   for (const [response, error] of [
     [reply({ error: 'stale_revision' }, { status: 412 }), { code: 'stale_revision', status: 412 }],

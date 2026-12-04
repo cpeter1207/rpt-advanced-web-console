@@ -208,6 +208,61 @@ test('an advertised port with a mismatched returned identity cannot be used for 
   assert.equal(await scopeResource(api, {}, requested, new AbortController().signal), undefined);
 });
 
+test('an absent port member does not trigger a speculative settings fetch', async () => {
+  const current = 'f6f49f8a-adff-42ab-ada0-67d14bd0c510';
+  const api = {
+    follow: async (_, relation) => { assert.equal(relation, 'rpt:ports'); return {}; },
+    links: () => ['https://controller.test/api/v1/configuration/ports/' + current + '/'],
+    get: async () => assert.fail('the requested member is absent from the advertised collection'),
+  };
+  assert.equal(await scopeResource(api, {}, 'deleted-port', new AbortController().signal), undefined);
+});
+
+test('an inherited settings editor only accepts a current projection linked back to its source', async () => {
+  const signal = new AbortController().signal;
+  const collection = { body: { meta: { configuration_revision: 'new' } } };
+  const inherited = { url: '/effective/member/', body: { key: 'night-net', meta: { configuration_revision: 'old' } } };
+  const descriptor = { body: { profile: 'event' } };
+  const schema = { type: 'object', title: 'event-create' };
+  const entry = {};
+  const latest = { url: inherited.url, body: { key: inherited.body.key, meta: { configuration_revision: 'new' } } };
+  let response = latest;
+  let hasSource = true;
+  const api = {
+    follow: async (target, relation) => {
+      assert.equal(target, inherited);
+      assert.equal(relation, 'profile');
+      return descriptor;
+    },
+    methods: async (_, target) => { assert.equal(target, collection); return new Set(['POST']); },
+    requestSchema: async (base, target, method) => {
+      assert.equal(base, entry);
+      assert.equal(target, collection);
+      assert.equal(method, 'POST');
+      return schema;
+    },
+    async get(url) {
+      assert.equal(url, inherited.url);
+      if (response instanceof Error) throw response;
+      return response;
+    },
+    links: (_, relation) => { assert.equal(relation, 'rpt:source'); return hasSource ? ['/site/member/'] : []; },
+  };
+  const read = () => editorData(api, entry, collection, signal, true, { inherited });
+  const opened = await read();
+  assert.equal(opened.schema, schema);
+  assert.equal(opened.effective, latest);
+  assert.equal(opened.siteEffective, latest);
+  hasSource = false;
+  const unlinked = await read();
+  assert.equal(unlinked.comparisonBlocked, true);
+  assert.equal(unlinked.effective, inherited);
+  response = Object.assign(new Error('projection no longer exists'), { status: 404 });
+  assert.equal((await read()).comparisonBlocked, true);
+  response = Object.assign(new Error('access denied'), { status: 403 });
+  await assert.rejects(read(), error => error === response);
+});
+
 test('an interrupted site fallback aborts the retired settings read', async () => {
   const resource = { body: { configuration: {} } };
   const task = { body: { profile: 'radio' } };

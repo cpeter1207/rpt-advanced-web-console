@@ -1181,6 +1181,37 @@ test("aborting old candidates cannot close a session that is fetching restart cr
   assert.equal(writes.at(-1).target, "/session/?ice_generation=2")
 })
 
+test("a late remote candidate read cannot add ICE candidates after restart", async () => {
+  const { owner, peer } = fixture()
+  const delayed = Promise.withResolvers()
+  let previousRead
+  peer.setLocalDescription = async offer => { peer.localDescription = offer }
+  const get = owner.api.get
+  owner.api.get = (target, options) => {
+    if (target === "/candidates/" && !previousRead) {
+      previousRead = options.signal
+      return delayed.promise
+    }
+    return get(target, options)
+  }
+  try {
+    await owner.connect("receive_only")
+    await until(() => previousRead)
+    assert.deepEqual(peer.receivedCandidates, [])
+
+    await owner.restart()
+    assert.equal(previousRead.aborted, true)
+    await until(() => peer.receivedCandidates.length === 2)
+
+    delayed.resolve({ body: { ice_generation: "1", candidates: [{ sequence: 0, candidate: "candidate:retired" }] } })
+    await new Promise(setImmediate)
+    assert.deepEqual(peer.receivedCandidates, [{ candidate: "candidate:remote", sdpMid: "0" }, null])
+  } finally {
+    delayed.resolve({ body: {} })
+    owner.close()
+  }
+})
+
 test("a rejected RTP sender retires the grant and mutes without sending a lease", async () => {
   const { owner, peer, track } = fixture()
   peer.replaceTrack = async nextTrack => {

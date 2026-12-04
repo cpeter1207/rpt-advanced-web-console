@@ -17,6 +17,24 @@ test("Diagnostics shows the negotiated codec only when the controller reports it
   await expect(codec.getByRole("cell", { name: /Signed linear PCM.*44,100[^\d]*Hz/ })).toBeVisible();
 });
 
+test("Diagnostics keeps an opaque telemetry reason out of the public status table", async ({ page }) => {
+  const reason = "b7399865-cc81-4e18-9177-95978a13d2f0";
+  await installFixture(page, { statusSnapshot: (selection, snapshot) => {
+    if (selection.ports.includes(port)) snapshot.status.ports[port].telemetry = {
+      "14": { id: "14", category: "message", audience: "local", phase: "failed", reason },
+    };
+    return snapshot;
+  } });
+  await page.goto("/?view=diagnostics&port=" + port);
+  const main = page.getByRole("main");
+  const telemetry = main.getByRole("table", { name: /Telemetry.*14/ });
+  const row = telemetry.getByRole("row").filter({
+    has: page.getByRole("rowheader", { name: "Reason", exact: true }),
+  });
+  await expect(row.getByRole("cell")).toHaveText("Unavailable");
+  await expect(main).not.toContainText(reason);
+});
+
 test("diagnostics keyboard controls reflow with enlarged and spaced text", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   await installFixture(page);

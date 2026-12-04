@@ -321,7 +321,7 @@ test('shared input editor saves device pins and access rules using exact port ke
       return route.fulfill({ status: 202, json: { desired_revision: 'input-2' } });
     }
     return route.fulfill({ headers: { ETag: '"equipment-1"' }, json: { key: 'door', configuration: {
-      source: { type: 'parallel', device: '/dev/parport0', pin: '10' }, allow_ports: ['two-METERS / north'],
+      source: { type: 'parallel', device: '/dev/parport0', pin: '10' }, allow_ports: ['two-METERS / north', 'retired-port'],
       deny_ports: [],
     }, _links: { self: link(item), profile: member.relation } } });
   });
@@ -332,6 +332,10 @@ test('shared input editor saves device pins and access rules using exact port ke
   const allowed = dialog.getByRole('group', { name: 'Allowed ports', exact: true });
   const denied = dialog.getByRole('group', { name: 'Denied ports', exact: true });
   const main = allowed.getByRole('checkbox', { name: 'Main repeater' });
+  await expect(main).toBeChecked();
+  const removeUnavailable = allowed.getByRole('button', { name: 'Remove unavailable port selections', exact: true });
+  await removeUnavailable.press('Enter');
+  await expect(removeUnavailable).toHaveCount(0);
   await expect(main).toBeChecked();
   await main.uncheck();
   await expect(main).not.toBeChecked();
@@ -349,6 +353,7 @@ test('shared input editor saves device pins and access rules using exact port ke
   await denied.getByRole('checkbox', { name: 'Auxiliary' }).check();
   await dialog.getByRole('button', { name: 'Save', exact: true }).click();
   await expect.poll(() => writes).toEqual([[
+    { op: 'remove', path: '/configuration/allow_ports/1' },
     { op: 'add', path: '/configuration/deny_ports/0', value: 'uhf-West' },
     { op: 'replace', path: '/configuration/source/pin', value: '12' },
   ]]);

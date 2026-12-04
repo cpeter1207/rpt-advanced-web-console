@@ -45,12 +45,15 @@ async function macroFixture(page, actions, { siteActions, messages = {}, deniedM
   const writes = [];
   const messageLinks = {};
   const messageResources = {};
-  for (const [relation, { id, key, name }] of Object.entries(messages)) {
+  for (const [relation, entries] of Object.entries(messages)) {
     const list = site + 'telemetry/' + relation + '/';
-    const member = list + id + '/';
     messageLinks['rpt:' + relation] = link(list);
-    messageResources[list] = { _links: { self: link(list), item: [link(member)] } };
-    messageResources[member] = { id, key, configuration: { name }, _links: { self: link(member) } };
+    const item = [].concat(entries).map(({ id, key, name }) => {
+      const member = list + id + '/';
+      messageResources[member] = { id, key, configuration: { name }, _links: { self: link(member) } };
+      return link(member);
+    });
+    messageResources[list] = { _links: { self: link(list), item } };
   }
   page.on('request', request => {
     const { pathname } = new URL(request.url());
@@ -180,7 +183,10 @@ test('a site macro saves an explicit false receive CTCSS operand', async ({ page
 test('a macro enables a named station ID and disables a named tail with stable message keys', async ({ page }) => {
   const { calls, writes } = await macroFixture(page, [{ action: 'pause', timing: { duration_ms: 150 } }], {
     messages: {
-      identifiers: { id: '5ecc01c6-3a77-4500-8e2d-adf985327893', key: 'main-id', name: 'Evening station ID' },
+      identifiers: [
+        { id: '5ecc01c6-3a77-4500-8e2d-adf985327893', key: 'main-id', name: 'Evening station ID' },
+        { id: '5ecc01c6-3a77-4500-8e2d-adf985327894', key: 'early-id', name: 'Daytime station ID' },
+      ],
       announcements: { id: 'a1732250-d5ec-4965-bd6e-250b9f254e53', key: 'net-notice', name: 'Net reminder' },
       tails: { id: 'dec26e87-4a96-406c-9e2f-6d8bb5cc0f1c', key: 'club-tail', name: 'Club sign-off' },
     },
@@ -197,6 +203,7 @@ test('a macro enables a named station ID and disables a named tail with stable m
   await type.selectOption({ label: 'Station ID' });
   await expect(message).toHaveValue('');
   await expect(message.getByRole('option', { name: 'Net reminder', exact: true })).toHaveCount(0);
+  await expect(message.getByRole('option', { name: /station ID/ })).toHaveText(['Daytime station ID', 'Evening station ID']);
   await message.selectOption({ label: 'Evening station ID' });
   await enable.getByRole('checkbox', { name: 'Enabled', exact: true }).check();
 

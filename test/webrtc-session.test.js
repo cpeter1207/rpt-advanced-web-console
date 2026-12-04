@@ -642,6 +642,43 @@ test("a failed control send leaves the talk request idle and retryable", async (
 
 const captureOptions = { autoGainControl: false, echoCancellation: true, noiseSuppression: false, voiceIsolation: false }
 
+test("Push to Talk resumes capture after autoplay denied it without sending before a grant", async (t) => {
+  const { owner, peer, track, audioContexts } = fixture()
+  t.after(() => owner.close())
+  const createContext = owner.browser.createAudioContext
+  let resumes = 0
+  owner.browser.createAudioContext = () => {
+    const context = createContext()
+    context.state = "suspended"
+    const resume = context.resume.bind(context)
+    context.resume = async () => {
+      if (++resumes === 1) throw new DOMException("Playback requires a gesture", "NotAllowedError")
+      await resume()
+    }
+    return context
+  }
+
+  await owner.connect("transceive")
+  await until(() => peer.remoteDescription)
+  const { control } = peer.channels
+  control.receive({ type: "ready", binding: "binding", ice_generation: "1" })
+  await until(() => owner.view().canTalk)
+  const context = audioContexts[0]
+  assert.equal(context.state, "suspended")
+  assert.equal(resumes, 1)
+  assert.equal(track.enabled, false)
+
+  assert.equal(owner.startTalk(), true)
+  assert.equal(context.state, "running")
+  assert.equal(resumes, 2)
+  assert.equal(track.enabled, false)
+  assert.equal(peer.sending, undefined)
+  control.receive({ type: "talk_granted", grant: "1", epoch: "1" })
+  assert.equal(peer.sending, context.output)
+  assert.equal(track.enabled, true)
+  assert.deepEqual(context.ramps, [])
+})
+
 test("microphone capture requests a duplex audio session and restores playback after disconnect", async (t) => {
   const { owner, peer, track } = fixture()
   t.after(() => { owner.close(); peer.channels.control?.finishClosing() })
@@ -751,6 +788,14 @@ test("changing an active microphone releases talk and retires the old track befo
   assert.equal(replacement.enabled, false)
   assert.deepEqual(timing.sent, [])
   assert.equal(control.sent.length, 2)
+
+  await owner.selectMicrophone("headset")
+  assert.equal(acquire.mock.callCount(), 1)
+  assert.equal(replacement.readyState, "live")
+  owner.close()
+  await owner.selectMicrophone("previous")
+  assert.equal(acquire.mock.callCount(), 1)
+  assert.equal(owner.view().microphoneDeviceId, "headset")
 })
 
 test("a superseded microphone acquisition cannot replace or deny the current device", async (t) => {

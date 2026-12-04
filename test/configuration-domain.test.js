@@ -27,6 +27,7 @@ const { CodecOrder } = await app.ssrLoadModule('/src/configuration/codec-order.j
 const { accountStatus, accountConnectionOptions, AccountOperationFeedback } =
   await app.ssrLoadModule('/src/configuration/account-connections.jsx');
 const { Diagnostics } = await app.ssrLoadModule('/src/status/index.jsx');
+const { MessageLocale, MessageTemplateInput } = await app.ssrLoadModule('/src/configuration/message-parts.jsx');
 const { readScheduleTime, writeScheduleTime } = await app.ssrLoadModule('/src/configuration/schedule-builder.jsx');
 const localized = key => key;
 const render = (Component, props) => renderToStaticMarkup(createElement(Component, { ...props, t: localized }));
@@ -562,6 +563,24 @@ test('message bindings distinguish exact equipment names from public runtime fie
     { bindings: { clock: 'time' } }, { profile: 'message' });
   assert.match(simple, /<option value="time" selected="">time<\/option>/u);
   assert.doesNotMatch(simple, /sensor:|input:/u);
+});
+
+test('message composition offers only variables available to the current type of message', () => {
+  const input = { id: 'message', value: 'Repeater announcement', onChange: () => {} };
+  const ordinary = render(MessageTemplateInput, { input });
+  assert.match(ordinary, /<option value="node-callsign">/u);
+  assert.doesNotMatch(ordinary, /value="time-remaining"/u);
+  const scheduled = render(MessageTemplateInput, { input, allowDeadline: true, customVariables: ['time', 'temperature'] });
+  assert.match(scheduled, /<option value="time-remaining">/u);
+  assert.match(scheduled, /<option value="temperature">temperature<\/option>/u);
+  assert.equal(scheduled.match(/value="time"/gu)?.length, 1);
+});
+
+test('a message remains editable when an older locale lacks a browser display name', () => {
+  const authored = 'legacy locale';
+  const html = render(MessageLocale, { locales: [authored, 'en-US'], language: authored, children: active => 'Draft: ' + active });
+  assert.match(html, /<option value="legacy locale" selected="">legacy locale<\/option>/u);
+  assert.match(html, /Draft: legacy locale/u);
 });
 
 test('the calendar model preserves controller startup and custom expressions and exposes saved weekday aliases', () => {

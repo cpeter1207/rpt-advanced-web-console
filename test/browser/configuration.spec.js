@@ -3070,6 +3070,12 @@ test('Radio sends one exact DTMF operation on Enter or Send', async ({ page }) =
   await digits.fill('*806#,bad');
   await send.click();
   expect(await digits.evaluate(input => input.validity.valid)).toBe(false);
+  await send.evaluate(button => {
+    const form = button.form;
+    form.noValidate = true;
+    try { form.requestSubmit(button); }
+    finally { form.noValidate = false; }
+  });
   expect(operations).toHaveLength(0);
   const submissions = [() => digits.press('Enter'), () => send.click()];
   for (const [index, submit] of submissions.entries()) {

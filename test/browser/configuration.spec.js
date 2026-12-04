@@ -1732,7 +1732,7 @@ const fixtureOutgoingCall = '4234893f-26ae-4f44-b908-7725df34e642';
 
 async function installPortManagement(page, syntheticReplacement, {
   dtmf = false, staleCredential = false, phoneAccount = true, outboundPhone = false, rig = false, connectionStatus = false, legacyBulkActions = false,
-  permanentGroups = false, localGroupMembers = ['55555', '55554'], rigModel, echoSecondary = false,
+  permanentGroups = false, localGroupMembers = ['55555', '55554'], localGroupEditable = true, rigModel, echoSecondary = false,
 } = {}) {
   let revision = 1;
   let ownerGeneration = 3;
@@ -1774,7 +1774,7 @@ async function installPortManagement(page, syntheticReplacement, {
         get: {}, post: write('application/hal+json', 'permanent-group-create'),
       },
       '/configuration/ports/{port}/permanent-groups/{member}/': {
-        get: {}, patch: write('application/json-patch+json'),
+        get: {}, ...(localGroupEditable && { patch: write('application/json-patch+json') }),
       },
     }),
     '/configuration/ports/{port}/protocols/echolink/{member}/': {
@@ -2460,9 +2460,9 @@ test('a rejected permanent group save retains the number and can save to a permi
   expect(operations).toHaveLength(0);
 });
 
-test('permanent link groups are withheld until their configuration revisions agree', async ({ page }) => {
+test('permanent link group choices require current settings and the matching write method', async ({ page }) => {
   const { groupWrites, operations } = await installPortManagement(page, undefined, {
-    connectionStatus: true, phoneAccount: false, permanentGroups: true,
+    connectionStatus: true, phoneAccount: false, permanentGroups: true, localGroupEditable: false,
   });
   const groups = effectivePath(portPath + 'permanent-groups/');
   const member = groups + '7c0d2b28-0701-415e-a05c-b641b3216dbd/';
@@ -2485,6 +2485,7 @@ test('permanent link groups are withheld until their configuration revisions agr
   current = true;
   await chooseAccountAction(page, 'EchoLink', 'Connect Permanent Link');
   await expect(group.getByRole('option', { name: 'Site net', exact: true })).toHaveCount(1);
+  await expect(group.getByRole('option', { name: 'Local crew', exact: true })).toHaveCount(0);
   await expect(dialog.getByRole('alert')).toHaveCount(0);
   await group.selectOption({ label: 'Site net' });
   await dialog.getByRole('textbox', { name: 'Node number', exact: true }).fill('5712');

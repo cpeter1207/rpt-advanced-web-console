@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
+import { hasPortStationSettings } from '../src/configuration/port-station.js';
 
 await import('../scripts/build-catalog.js');
 const app = await createServer({
@@ -22,6 +23,7 @@ const { ProfileFields } = await app.ssrLoadModule('/src/configuration/fields.jsx
 const { ConfigurationCollectionTable, collectionColumns } = await app.ssrLoadModule('/src/configuration/collection-table.jsx');
 const { accountCreationDefaults } = await app.ssrLoadModule('/src/configuration/protocol-accounts.jsx');
 const { SpeechVoiceSetting } = await app.ssrLoadModule('/src/configuration/speech-voices.jsx');
+const { CodecOrder } = await app.ssrLoadModule('/src/configuration/codec-order.jsx');
 const { readScheduleTime, writeScheduleTime } = await app.ssrLoadModule('/src/configuration/schedule-builder.jsx');
 const localized = key => key;
 const render = (Component, props) => renderToStaticMarkup(createElement(Component, { ...props, t: localized }));
@@ -155,6 +157,55 @@ test('speech selection preserves a configured voice while its catalog is unavail
   assert.match(html, /<select[^>]* disabled=""/u);
   assert.match(html, /config-speech-voice-current/u);
   assert.doesNotMatch(html, /operator-configured|config-speech-manage/u);
+});
+
+test('codec preferences retain an inherited override while an unsupported schema has no controls', () => {
+  const schema = { type: 'array', items: { type: 'string', enum: ['opus', 'ulaw'] }, default: ['opus'] };
+  const context = { root: schema, t: localized, label: () => undefined, readOnly: true };
+  const inherited = render(CodecOrder, { schema, context, optional: true, effective: ['slin@48000', 'opus'] });
+  assert.match(inherited, /config-asl-codec-inherited/u);
+  assert.match(inherited, /<li><span>slin@48000<\/span><\/li><li><span>opus<\/span><\/li>/u);
+  assert.doesNotMatch(inherited, /<button|<select/u);
+  assert.equal(render(CodecOrder, { schema: { type: 'array', items: { type: 'string' } }, context }), '');
+});
+
+test('single-port settings checks include legacy port mailboxes only before an account service is advertised', async () => {
+  const entry = {};
+  const ports = {};
+  const port = { body: { configuration: { name: 'Local repeater' } } };
+  const mailbox = {};
+  const signal = new AbortController().signal;
+  let collection = ports;
+  let accountService = false;
+  const reads = [];
+  const api = {
+    async follow(owner, relation, options) {
+      assert.equal(options.signal, signal);
+      if (owner === entry) { assert.equal(relation, 'rpt:ports'); return collection; }
+      assert.equal(owner, port);
+      reads.push(relation);
+      return relation === 'rpt:mailboxes' ? mailbox : undefined;
+    },
+    async get(url, options) {
+      assert.equal(options.signal, signal);
+      assert.equal(url, '/ports/local/');
+      return port;
+    },
+    links(owner, relation) {
+      if (owner === entry && relation === 'rpt:access-roles') return accountService ? ['/access/roles/'] : [];
+      if (owner === ports && relation === 'item') return ['/ports/local/'];
+      if (owner === mailbox && relation === 'item') return ['/ports/local/mailboxes/one/'];
+      return [];
+    },
+  };
+  assert.equal(await hasPortStationSettings(api, entry, signal), true);
+  assert(reads.includes('rpt:mailboxes'));
+  reads.length = 0;
+  accountService = true;
+  assert.equal(await hasPortStationSettings(api, entry, signal), false);
+  assert(!reads.includes('rpt:mailboxes'));
+  collection = undefined;
+  await assert.rejects(hasPortStationSettings(api, entry, signal), /Port collection unavailable/u);
 });
 
 test('equipment source selectors preserve existing pins and omit unavailable or incompatible devices', () => {

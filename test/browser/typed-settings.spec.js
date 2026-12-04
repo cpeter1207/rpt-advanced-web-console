@@ -353,12 +353,21 @@ test('an accepted port Reset waits for matching readback without replaying the w
   ] });
 });
 
-for (const accepted of [true, false]) {
-  test(`switching settings scope cancels the ${accepted ? 'accepted' : 'stale'} save readback`, async ({ page }) => {
-    const calls = await installAudio(page, { multiport: true, concurrentChange: accepted ? undefined : 'remove-port-gain' });
+for (const readbackKind of ['accepted', 'stale', 'manual']) {
+  test(`switching settings scope cancels the ${readbackKind} save readback`, async ({ page }) => {
+    const accepted = readbackKind !== 'stale';
+    const manual = readbackKind === 'manual';
+    const calls = await installAudio(page, { multiport: true, concurrentChange: accepted ? undefined : 'remove-port-gain',
+      changeSiteOnReadback: manual });
     await openAudio(page);
     const gain = page.getByRole('spinbutton', { name: 'Receive input gain (dB)', exact: true });
     await expect(gain).toHaveValue('4');
+    await gain.fill('8');
+    const readSaved = page.getByRole('button', { name: 'Read saved settings', exact: true });
+    if (manual) {
+      await saveSettings(page);
+      await expect(readSaved).toBeVisible();
+    }
     const requested = Promise.withResolvers();
     const release = Promise.withResolvers();
     const readback = '**' + (accepted ? portAudio : effective(siteAudio));
@@ -370,8 +379,8 @@ for (const accepted of [true, false]) {
     });
 
     try {
-      await gain.fill('8');
-      await saveSettings(page);
+      if (manual) await readSaved.press('Enter');
+      else await saveSettings(page);
       const request = await requested.promise;
       const canceled = page.waitForEvent('requestfailed', candidate => candidate === request);
       await openNavigationPage(page, 'Home');

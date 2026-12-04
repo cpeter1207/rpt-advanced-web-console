@@ -22,7 +22,7 @@ function collectDefinitions(node, definitions) {
   for (const child of Object.values(node)) collectDefinitions(child, definitions);
 }
 
-async function macroFixture(page, actions, { siteActions, messages = {}, deniedMessages } = {}) {
+async function macroFixture(page, actions, { siteActions, messages = {}, deniedMessages, portTelemetry = {} } = {}) {
   const onPort = siteActions !== undefined;
   const ports = api + 'configuration/ports/';
   const portPath = ports + port + '/';
@@ -64,10 +64,11 @@ async function macroFixture(page, actions, { siteActions, messages = {}, deniedM
       'rpt:sections': [link(collection)], 'rpt:macros': link(collection), ...messageLinks,
     } },
     ...messageResources,
+    ...portTelemetry.resources,
     [collection]: { configuration: { members: [id] }, _links: { item: [link(member)] } },
     ...(onPort && {
       [portPath]: { id: port, key: 'fixture-port', configuration: { name: 'Fixture port' }, _links: {
-        'rpt:macros': link(portCollection),
+        'rpt:macros': link(portCollection), ...portTelemetry.links,
       } },
       [portCollection]: { configuration: { members: [memberId] }, _links: { item: [link(target)] } },
       [member]: { id, key, meta: meta(), configuration: { actions: siteActions }, _links: {
@@ -242,6 +243,42 @@ test('a macro keeps its existing message when that collection cannot be read', a
     { op: 'replace', path: '/configuration/actions/1/timing/duration_ms', value: 250 },
   ] }]);
   expect(writes).toEqual([['PATCH', member]]);
+});
+
+test('a port macro discovers effective messages only for collections advertised on that port', async ({ page }) => {
+  const tailId = '4d2b8b8a-634a-41a1-ae67-e1497c9bea68';
+  const tails = api + 'configuration/ports/' + port + '/telemetry/tails/';
+  const effective = tails.replace('/configuration/', '/effective/');
+  const tail = effective + tailId + '/';
+  const original = site + 'telemetry/tails/' + tailId + '/';
+  const pause = [{ action: 'pause', timing: { duration_ms: 150 } }];
+  const { writes } = await macroFixture(page, pause, { siteActions: pause,
+    messages: {
+      announcements: { id: '111276c1-99e6-47bc-81d9-4cf34f09fcbe', key: 'site-bulletin', name: 'Site bulletin' },
+    },
+    portTelemetry: {
+      links: { 'rpt:tails': link(tails) },
+      resources: {
+        [tails]: { _links: { 'rpt:effective': link(effective), item: [] } },
+        [effective]: { _links: { item: [link(tail)] } },
+        [tail]: { id: tailId, key: 'county-tail', effective: { name: 'County sign-off' },
+          _links: { self: link(tail), 'rpt:source': link(original) } },
+      },
+    },
+  });
+  const dialog = page.getByRole('dialog', { name: 'ordered-macro', exact: true });
+  await dialog.getByRole('button', { name: 'Add Action', exact: true }).press('Enter');
+  const action = dialog.getByRole('listitem').last();
+  await action.getByRole('combobox', { name: 'Action', exact: true }).selectOption({ label: 'Set message enabled' });
+  const type = action.getByRole('combobox', { name: 'Message type', exact: true });
+  const message = action.getByRole('combobox', { name: 'Message', exact: true });
+  await type.selectOption({ label: 'Periodic announcement' });
+  await expect(message.getByRole('option')).toHaveText(['Choose an option']);
+  await type.selectOption({ label: 'Tail message' });
+  await message.selectOption({ label: 'County sign-off' });
+  await expect(message).toHaveValue('county-tail');
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  expect(writes).toHaveLength(0);
 });
 
 test('switching a macro message type cancels the previous collection load', async ({ page }) => {

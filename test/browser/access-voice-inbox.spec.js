@@ -86,6 +86,9 @@ test('user, role, and role-group editors use names and preserve untouched creden
   await expect(userEditor.getByLabel('Mailbox number')).toHaveValue('0419');
   await expect(userEditor.getByRole('checkbox', { name: 'Net operator' })).toBeChecked();
   await userEditor.getByRole('checkbox', { name: 'Evening crew' }).check();
+  await userEditor.getByRole('checkbox', { name: 'Announce on selected ports', exact: true }).check();
+  const announcements = userEditor.getByRole('group', { name: 'Unread announcements', exact: true });
+  await announcements.getByRole('checkbox', { name: '2 m repeater', exact: true }).check();
   const enabled = userEditor.getByRole('checkbox', { name: 'Account enabled' });
   await expect(enabled).toBeChecked();
   await enabled.uncheck();
@@ -95,7 +98,7 @@ test('user, role, and role-group editors use names and preserve untouched creden
     { op: 'add', path: '/roles', value: [roleId] },
     { op: 'add', path: '/role_groups', value: [groupId] },
     { op: 'add', path: '/enabled', value: false },
-    { op: 'add', path: '/mailbox', value: { number: '0419', callsign: 'N0CALL' } },
+    { op: 'add', path: '/mailbox', value: { number: '0419', callsign: 'N0CALL', announcement_ports: [port] } },
   ] }]);
 
   await expect(panel.getByRole('table', { name: 'Linux users', exact: true })).toBeVisible();
@@ -808,4 +811,44 @@ test('limited administrators can edit users without account or port lifecycle co
   await expect(panel.getByRole('button', { name: 'Create API key', exact: true })).toHaveCount(0);
   const editor = await profileAction(page, panel, 'operator', true);
   await expect(editor.getByLabel('New password')).toHaveAttribute('type', 'password');
+});
+
+test('removing a managed login confirms its identity and preserves the last account', async ({ page }) => {
+  const users = '/access/users/';
+  const roles = '/access/roles/';
+  const groups = '/access/role-groups/';
+  const member = mount + users + 'netoperator/';
+  const owner = hal(mount + users + 'owner/', { username: 'owner', managed: false, etag: '"owner"' });
+  const allowed = hal(member, { username: 'netoperator', managed: true, etag: '"operator-v1"' });
+  const removals = [];
+  await installAccessFixture(page, {
+    'rpt:access-users': link(mount + users), 'rpt:access-roles': link(mount + roles),
+    'rpt:access-role-groups': link(mount + groups),
+  }, { [users + '{username}/']: { get: {}, delete: conditional } }, {
+    [mount + roles]: list(mount + roles, []), [mount + groups]: list(mount + groups, []),
+  }, { account_administration: true, account_lifecycle: true });
+  await page.route('**' + mount + users, route => route.fulfill({
+    json: list(mount + users, removals.length ? [owner] : [owner, allowed, { username: 'missing-member-link' }]),
+  }));
+  await page.route('**' + member, route => {
+    expect(route.request().method()).toBe('DELETE');
+    removals.push(route.request().headers()['if-match']);
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto('/');
+  const panel = await openNavigationPage(page, 'Settings', 'Users and API Keys');
+  await expect(panel.getByRole('rowheader', { name: 'missing-member-link' })).toHaveCount(0);
+  const actions = panel.getByRole('button', { name: /Actions for.*netoperator/ });
+  const confirm = page.getByRole('dialog', { name: 'Remove', exact: true });
+  for (const choice of ['Cancel', 'Remove']) {
+    await actions.press('Enter');
+    await page.getByRole('menuitem', { name: 'Remove', exact: true }).press('Enter');
+    await expect(confirm.getByText('netoperator', { exact: true })).toBeVisible();
+    await expect(confirm.getByText('This removes the Linux login and keeps the user’s files.')).toBeVisible();
+    await confirm.getByRole('button', { name: choice, exact: true }).press('Enter');
+    await expect(confirm).toHaveCount(0);
+    if (choice === 'Cancel') expect(removals).toEqual([]);
+  }
+  expect(removals).toEqual(['"operator-v1"']);
+  await expect(panel.getByRole('table', { name: 'Linux users' }).getByRole('rowheader')).toHaveText(['owner']);
 });

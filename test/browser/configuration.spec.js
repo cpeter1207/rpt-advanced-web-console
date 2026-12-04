@@ -2384,6 +2384,16 @@ test('EchoLink peer mute follows controller status and stays scoped to that peer
   await menu.press('Enter');
   await menuItem(page, 'Unmute').press('Enter');
   await expect.poll(() => operations.length).toBe(2);
+
+  const unnamedId = '4e79627d-8ca5-4be1-a582-601ef842a658';
+  updateLink(unnamedId, { type: 'echolink', state: 'connected', permanent: false, active: false });
+  const unnamed = dialog.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'Unnamed link', exact: true }) });
+  await expect(unnamed).toBeVisible();
+  await expect(unnamed).not.toContainText(unnamedId);
+  await unnamed.getByRole('button', { name: homeActionName('Unnamed link', 'Actions for') }).press('Enter');
+  await expect(menuItem(page, 'Mute')).toBeDisabled();
+  await expect(menuItem(page, 'Disconnect')).toBeDisabled();
+
   expect(operations.map(({ create, body }) => ({ create, body }))).toEqual(Array.from({ length: 2 }, () => ({
     create: '*', body: { submitted: true, targets: [portId], expected_active_revision: 'fixture-1',
       action: { action: 'rx_mute_toggle', target: 'peer', parameter: echoParameter(echoNode) } },

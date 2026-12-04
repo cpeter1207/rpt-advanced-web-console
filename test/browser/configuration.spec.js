@@ -2365,6 +2365,41 @@ test('account bulk controls stay disabled when HAL only advertises port-wide ope
   expect(operations).toHaveLength(0);
 });
 
+test('Disconnect All waits for a valid owner and announces a rejected operation', async ({ page }) => {
+  const { operations, statusReady } = await installPortManagement(page, undefined, {
+    connectionStatus: true, phoneAccount: false,
+  });
+  await page.goto('/?view=configuration&task=accounts&port=' + portId);
+  await statusReady;
+  let ownerMissing = true;
+  await page.route('**' + statusPath, route => ownerMissing
+    ? route.fulfill({ json: { status: { active_revision: 'fixture-1' } } })
+    : route.fallback());
+  const rejects = [];
+  await page.route('**' + requestPath + '**', route => {
+    if (route.request().method() !== 'PUT') return route.fallback();
+    rejects.push(route.request().postDataJSON().configuration);
+    return route.fulfill({ json: { receipt: { state: 'rejected', outcomes: [] } } });
+  });
+  const confirm = page.getByRole('dialog', { name: /Disconnect All/i });
+  const submit = confirm.getByRole('button', { name: 'Disconnect All', exact: true });
+  await chooseAccountAction(page, 'EchoLink', 'Disconnect All');
+  await expect(confirm.getByRole('alert')).toBeVisible();
+  await expect(submit).toBeDisabled();
+  await submit.press('Enter');
+  expect(rejects).toHaveLength(0);
+  expect(operations).toHaveLength(0);
+
+  await page.keyboard.press('Escape');
+  ownerMissing = false;
+  await chooseAccountAction(page, 'EchoLink', 'Disconnect All');
+  await expect(submit).toBeEnabled();
+  await submit.press('Enter');
+  await expect(confirm.getByRole('alert')).toContainText(/Operation state.*rejected/i);
+  expect(rejects).toEqual([{ submitted: true, targets: [portId], expected_active_revision: 'fixture-1',
+    action: { action: 'disconnect_all', link_type: 'echolink' } }]);
+});
+
 test('PhonePatch connects and disconnects one call through its account row', async ({ page }) => {
   const { operations, statusReady } = await installPortManagement(page, undefined, { outboundPhone: true, connectionStatus: true });
   await page.goto('/?view=configuration&task=accounts&port=' + portId);

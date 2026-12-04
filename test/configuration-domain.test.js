@@ -1,0 +1,242 @@
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createServer } from 'vite';
+
+await import('../scripts/build-catalog.js');
+const app = await createServer({
+  root: fileURLToPath(new URL('..', import.meta.url)),
+  configFile: false, appType: 'custom', esbuild: { jsx: 'automatic' },
+  server: { middlewareMode: true, hmr: false, watch: null },
+});
+after(() => app.close());
+
+// Load the authored JSX with the application's compiler and exercise its domain functions directly.
+const { settingPathFilter } = await app.ssrLoadModule('/src/configuration/tasks.jsx');
+const { DeviceTable, EquipmentSourceFields, PortAccessChoices, deviceDefaults, deviceRows, deviceSettingsField, discoveredDevices } =
+  await app.ssrLoadModule('/src/configuration/equipment.jsx');
+const { Feedback, editorData, scopeResource } = await app.ssrLoadModule('/src/configuration/resource.jsx');
+const { ProfileFields } = await app.ssrLoadModule('/src/configuration/fields.jsx');
+const { readScheduleTime, writeScheduleTime } = await app.ssrLoadModule('/src/configuration/schedule-builder.jsx');
+const localized = key => key;
+const render = (Component, props) => renderToStaticMarkup(createElement(Component, { ...props, t: localized }));
+const profileFields = (properties, configuration, options = {}) => render(ProfileFields, {
+  schema: { type: 'object', $defs: { ctcssTone: { enum: [66, 67, 69.3, 99, 100] } },
+    properties: { configuration: { type: 'object', properties } } },
+  draft: { configuration }, label: ({ key, value }) => value === undefined ? key : undefined,
+  editableAll: true, ...options,
+});
+
+test('Settings projections keep interface ownership and timing on their designated pages', () => {
+  const shared = { hasInterface: true, hasSharedDevices: true };
+  const local = { hasInterface: false, hasSharedDevices: false };
+  const filter = (key, options = shared) => settingPathFilter({ key }, options);
+  const radio = settingPathFilter({ key: 'metadata', radioMetadata: true }, shared);
+  const interfaceFields = settingPathFilter({ key: 'interface', sharedInterface: true }, shared);
+  const includes = (predicate, ...settings) =>
+    settings.map(setting => predicate(['configuration', ...setting.split('/')]));
+
+  assert.deepEqual(includes(radio, 'name', 'enabled', 'duplex_mode'), [true, true, false]);
+  assert.equal(radio(['meta', 'name']), false);
+  assert.deepEqual(includes(interfaceFields, 'keyboard', 'audio/device', 'parallel/device', 'parallel/base_address',
+    'serial/device', 'serial/baud', 'gpio'), [true, true, true, false, true, false, false]);
+  assert.deepEqual(includes(filter('output-assignments'), 'output_a_assignment', 'output_b_assignment', 'bandpass'),
+    [true, true, false]);
+  assert.deepEqual(includes(filter('tx-audio'), 'output_a_assignment', 'output_b_assignment', 'bandpass'),
+    [false, false, true]);
+  assert.equal(filter('tx-audio', local), undefined);
+  assert.deepEqual(includes(filter('rig-timing'), 'timing', 'timing/status_snapshot_interval_ms',
+    'timing/tune_duration_ms', 'timing/scan_fast_ms', 'offset_magnitude_mhz'), [true, true, true, false, true]);
+  assert.deepEqual(includes(filter('scan-timing'), 'timing/scan_fast_ms', 'timing/scan_medium_ms',
+    'timing/scan_slow_ms', 'offset_magnitude_mhz'), [true, true, true, false]);
+  assert.deepEqual(includes(filter('rx-bindings'), 'squelch/source', 'squelch/scancode', 'ctcss/frequency', 'dcs/source'),
+    [true, true, false, true]);
+  assert.deepEqual(includes(filter('rx-signaling'), 'squelch/source', 'squelch/enabled', 'ctcss/frequency'),
+    [false, true, true]);
+  assert.deepEqual(includes(filter('tx-signaling'), 'ptt/source', 'ptt/timing/hang_ms', 'ctcss/frequency'),
+    [false, false, true]);
+  assert.deepEqual(includes(filter('tx-hangtimes'), 'ptt/timing/hang_ms', 'ctcss/timing/hang_ms', 'dcs/timing/hang_ms',
+    'ptt/timing/settle_ms'), [true, true, false, false]);
+});
+
+test('equipment discovery retains offline authored devices and omits invalid devices and pins', () => {
+  const serial = { type: 'serial', device: '/dev/ttyUSB0' };
+  const parallel = { type: 'parallel', device: '/dev/parport0', pins: [{ pin: '7', directions: ['output'] }, null, { pin: '8' }] };
+  const collection = { body: { discovered: [serial, parallel, null, { type: 'serial', device: 2 }, { type: 'other', device: 'test' }] } };
+  const disconnected = { url: '/serialized-port/', body: { configuration: { type: 'serial', device: '/dev/ttyUSB1', baud: 9600 } } };
+  const discovered = { url: '/parallel-port/', body: { configuration: { type: 'parallel', device: '/dev/parport0', base_address: 888 } } };
+  const malformed = { url: '/removed-driver/', body: { configuration: { type: 'other', device: 'test' } } };
+
+  assert.deepEqual(discoveredDevices(undefined), []);
+  assert.deepEqual(discoveredDevices({ body: { discovered: {} } }), []);
+  assert.deepEqual(discoveredDevices(collection), [
+    { ...serial, pins: [] }, { ...parallel, pins: [{ pin: '7', directions: ['output'] }] },
+  ]);
+  assert.deepEqual(deviceRows(collection, [disconnected, discovered, malformed]), [
+    { ...serial, pins: [], available: true },
+    { ...discovered.body.configuration, pins: [{ pin: '7', directions: ['output'] }], available: true, resource: discovered },
+    { ...disconnected.body.configuration, available: false, resource: disconnected },
+  ]);
+});
+
+test('device defaults and available settings match the selected device domain', () => {
+  const serial = { type: 'serial', device: '/dev/ttyUSB0' };
+  assert.deepEqual(deviceDefaults(serial, { configuration: { baud: 19200, parity: 'even', base_address: 888, pin: 3 } }),
+    { key: 'serial:/dev/ttyUSB0', configuration: { ...serial, baud: 19200, parity: 'even' } });
+  assert.deepEqual(deviceDefaults(serial, {}), { key: 'serial:/dev/ttyUSB0', configuration: serial });
+  const serialFields = deviceSettingsField('serial');
+  assert.equal(serialFields(['configuration']), true);
+  assert.equal(serialFields(['configuration', 'baud']), true);
+  assert.equal(serialFields(['configuration', 'base_address']), false);
+  assert.equal(serialFields(['metadata', 'baud']), false);
+  assert.equal(deviceSettingsField('unrecognized')(['configuration', 'baud']), undefined);
+});
+
+test('equipment source selectors preserve existing pins and omit unavailable or incompatible devices', () => {
+  const parallel = { type: 'parallel', device: '/dev/parport0', pins: [
+    { pin: '7', directions: ['input'], label: 'COS' }, { pin: '8', directions: ['output'], label: 'PTT' },
+  ] };
+  const poweredOff = { ...parallel, device: '/dev/parport1', available: false };
+  const serial = { type: 'serial', device: '/dev/ttyUSB0' };
+  const props = { name: 'Detector', devices: [parallel, poweredOff, serial], direction: 'input' };
+  const unavailablePin = render(EquipmentSourceFields, { ...props,
+    source: { type: 'parallel', device: '/dev/parport0', line: 9 },
+  });
+  assert.match(unavailablePin, /<option value="9" selected="">9<\/option>/u);
+  assert.match(unavailablePin, /<option value="7">COS<\/option>/u);
+  assert.doesNotMatch(unavailablePin, /PTT|parport1|ttyUSB0/u);
+
+  const removed = render(EquipmentSourceFields, { ...props,
+    source: { type: 'gpiod', device: 'f74bd3e3-5c3a-4cc2-bd05-83a43522a84f' }, readOnly: true,
+  });
+  assert.match(removed, /value="current" selected="">config-equipment-existing-source/u);
+  assert.match(removed, /<select[^>]+disabled=""/u);
+  assert.doesNotMatch(removed, /f74bd3e3|config-equipment-pin/u);
+  assert.match(render(EquipmentSourceFields, props), /value="" selected="">config-choose/u);
+});
+
+test('equipment access shows unavailable port references and exposes a disabled configure button for read-only devices', () => {
+  const orphaned = render(PortAccessChoices, { name: 'Allowed ports', ports: [], allow: true, value: ['removed'], readOnly: true });
+  assert.match(orphaned, /config-equipment-allow-help/u);
+  assert.match(orphaned, /<button[^>]+disabled=""[^>]*>config-equipment-remove-missing-ports/u);
+  assert.match(orphaned, /config-equipment-no-ports/u);
+  const unrestricted = render(PortAccessChoices, { name: 'Blocked ports', ports: [{ key: 'local', title: 'Local' }] });
+  assert.match(unrestricted, /<input type="checkbox"\/>Local/u);
+  assert.doesNotMatch(unrestricted, /config-equipment-remove-missing-ports/u);
+
+  const row = { type: 'serial', device: '/dev/ttyUSB1', available: false, resource: { url: '/hardware/serial/' } };
+  const method = method => new Map([[row.resource.url, new Set([method])]]);
+  const props = { title: 'Devices', rows: [row], canCreate: false };
+  assert.match(render(DeviceTable, { ...props, methods: method('GET') }), /<button[^>]+disabled=""[^>]*aria-haspopup="dialog"/u);
+  assert.doesNotMatch(render(DeviceTable, { ...props, methods: method('PUT') }), /<button[^>]+disabled=""/u);
+});
+
+test('an advertised port with a mismatched returned identity cannot be used for settings', async () => {
+  const requested = '6afba27d-3742-4ec5-a367-ed0961cc5e1f';
+  const unrelated = { body: { id: 'adec4fac-1ed7-4dc1-85db-7b5d879055cc' } };
+  const link = 'https://controller.test/api/v1/configuration/ports/' + requested + '/';
+  const api = {
+    follow: async (_, relation) => { assert.equal(relation, 'rpt:ports'); return {}; },
+    links: (_, relation) => { assert.equal(relation, 'item'); return [link]; },
+    get: async target => { assert.equal(target, link); return unrelated; },
+  };
+  assert.equal(await scopeResource(api, {}, requested, new AbortController().signal), undefined);
+});
+
+test('an interrupted site fallback aborts the retired settings read', async () => {
+  const resource = { body: { configuration: {} } };
+  const task = { body: { profile: 'radio' } };
+  const projection = { body: { effective: {} } };
+  const schema = { body: { title: 'radio', type: 'object' } };
+  const controller = new AbortController();
+  const reason = new Error('operator switched settings');
+  const api = {
+    methods: async () => new Set(['PATCH']),
+    follow: async (source, relation) => {
+      if (relation === 'describedby') { assert.equal(source, task); return schema; }
+      assert.equal(source, resource);
+      return relation === 'profile' ? task : projection;
+    },
+  };
+  await assert.rejects(editorData(api, {}, resource, controller.signal, false, {
+    scope: 'port',
+    async loadSiteResource() { controller.abort(reason); throw reason; },
+  }), error => error === reason);
+});
+
+test('resource feedback distinguishes a missing credential from an unavailable operation and mailbox limits', () => {
+  const cases = [
+    [{ code: 'mailbox_full' }, 'voice-mailbox-full'],
+    [{ code: 'last_account' }, 'access-last-account-error'],
+    [{ code: 'credential_invalid' }, 'config-credential-invalid'],
+    [{ code: 'method_unavailable' }, 'config-unavailable'],
+  ];
+  for (const [error, message] of cases) {
+    const alert = render(Feedback, { error });
+    assert.match(alert, /role="alert"/u);
+    assert(alert.includes(message));
+  }
+});
+
+test('tone choices honor exclusive endpoints and the advertised step without flattening fractional tones', () => {
+  const tone = frequency_hz => ({ ctcss: { type: 'object', properties: { frequency_hz } } });
+  const current = { ctcss: { frequency_hz: 67 } };
+  const integral = profileFields(tone({ type: 'number', multipleOf: 1, exclusiveMinimum: 66, exclusiveMaximum: 100 }), current);
+  assert.match(integral, /type="number" min="67" max="99" step="1"/u);
+  assert.match(integral, /<option value="67" selected=""/u);
+  assert.match(integral, /<option value="99"/u);
+  assert.doesNotMatch(integral, /<option value="(?:66|69\.3|100)"/u);
+
+  const fractional = profileFields(tone({ type: 'number', exclusiveMinimum: 66.5, exclusiveMaximum: 100 }),
+    { ctcss: { frequency_hz: 69.3 } });
+  assert.match(fractional, /type="number" step="any"/u);
+  assert.match(fractional, /<option value="69\.3" selected=""/u);
+  assert.doesNotMatch(fractional, /<option value="(?:66|100)"/u);
+});
+
+test('read-only settings hide write-only values and identify a disabled clipping output', () => {
+  const readOnly = profileFields({
+    clip_led_pin: { type: 'integer', title: 'Clip output' },
+    enabled: { type: 'boolean', title: 'Audio enabled' },
+    password: { type: 'string', writeOnly: true, title: 'Password' },
+  }, { clip_led_pin: null, enabled: false, password: 'fixture-secret' }, { readOnly: true });
+  assert.match(readOnly, /config-wire-disabled/u);
+  assert.match(readOnly, /config-off/u);
+  assert.doesNotMatch(readOnly, /Password|fixture-secret|<input/u);
+  assert.equal(render(ProfileFields, { label: () => undefined }), '');
+});
+
+test('the editor preserves an existing enum value absent from the advertised choices', () => {
+  const authored = profileFields({
+    mode: { type: 'string', enum: ['standard', 'alternate'] },
+  }, { mode: 'configured-mode' });
+  assert.match(authored, /<option value="current" selected="">configured-mode<\/option>/u);
+  assert.match(authored, /<option value="0">standard<\/option>/u);
+  assert.match(authored, /<option value="1">alternate<\/option>/u);
+});
+
+test('the calendar model preserves controller startup and custom expressions and exposes saved weekday aliases', () => {
+  assert.equal(readScheduleTime('').time, '');
+  assert.equal(readScheduleTime('controller_start').rule, 'controller_start');
+  assert.deepEqual(readScheduleTime('every mon, fri at 8:05').days, ['monday', 'friday']);
+  const unmodeled = 'every last day of the month at 10:15';
+  assert.equal(readScheduleTime(unmodeled).expression, unmodeled);
+  assert.equal(writeScheduleTime(readScheduleTime(unmodeled)), unmodeled);
+});
+
+test('the calendar model waits for required date and time fields and uses ordinary ordinals', () => {
+  const once = readScheduleTime('on 2027-01-04 at 8:15');
+  assert.equal(writeScheduleTime({ ...once, time: '' }), undefined);
+  assert.equal(writeScheduleTime({ ...once, date: '' }), undefined);
+  assert.equal(writeScheduleTime(once), 'on 2027-01-04 at 08:15');
+  const monthly = readScheduleTime('every month on the 10th at 09:05');
+  assert.equal(writeScheduleTime(monthly), 'every month on the 10th at 09:05');
+  assert.equal(writeScheduleTime({ ...monthly, monthDay: '31' }), 'every month on the 31st at 09:05');
+  assert.equal(writeScheduleTime({ ...monthly, monthDay: '11' }), 'every month on the 11th at 09:05');
+  assert.equal(writeScheduleTime({ ...monthly, monthDay: '32' }), undefined);
+  const daily = readScheduleTime('every day at 10:00');
+  assert.equal(writeScheduleTime(daily), 'every day at 10:00');
+  assert.equal(writeScheduleTime({ ...daily, interval: '0' }), undefined);
+});

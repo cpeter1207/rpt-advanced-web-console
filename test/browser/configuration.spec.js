@@ -3129,6 +3129,25 @@ test('a replaced connection cannot inherit a pending disconnect and a removed ro
   await expect(heading).toBeFocused();
 });
 
+test('AllStarLink shows a peer with a reserved EchoLink number without enabling link actions', async ({ page }) => {
+  const { operations, statusReady, updateLink } = await installPortManagement(page, undefined, {
+    connectionStatus: true, phoneAccount: false, allStarAccount: true,
+  });
+  await page.goto('/?view=configuration&task=accounts&port=' + portId);
+  await statusReady;
+  updateLink('legacy-allstar-peer', { type: 'allstarlink', name: 'Legacy peer', node: echoParameter(echoNode),
+    state: 'connected', permanent: false });
+  await chooseAccountAction(page, 'AllStarLink', 'Connections');
+  const dialog = page.getByRole('dialog', { name: /Connections/i });
+  const row = dialog.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'Legacy peer', exact: true }) });
+  await row.getByRole('button', { name: homeActionName('Legacy peer', 'Actions for') }).press('Enter');
+  await expect(menuItem(page, 'Disconnect')).toBeDisabled();
+  await expect(menuItem(page, 'Mute')).toBeDisabled();
+  await menuItem(page, 'Disconnect').press('Enter');
+  await menuItem(page, 'Mute').press('Enter');
+  expect(operations).toHaveLength(0);
+});
+
 test('account-wide link actions target the account protocol and update from the status stream', async ({ page }) => {
   const { operations, statusReady, updateEchoPause, updateLink } = await installPortManagement(page, undefined, {
     connectionStatus: true, phoneAccount: false,

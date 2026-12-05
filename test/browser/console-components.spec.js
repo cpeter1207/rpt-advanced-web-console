@@ -290,17 +290,19 @@ function Editor() {
   await expect(unread).toHaveText('3');
 });
 
-test('a newer status snapshot stays visible after the previous response finishes', async ({ page }) => {
+test('newer status and settings reads stay visible after previous responses finish', async ({ page }) => {
   await mountEditor(page, `
 import { useEffect, useState } from 'react';
+import { useRead } from './src/configuration/resource.jsx';
 import { useStatus } from './src/status/use-status.js';
 import { statusSelection } from './src/status/wire.js';
 
 const oldPath = '/api/v1/status/snapshot/old/';
 const newPath = '/api/v1/status/snapshot/current/';
 const old = Promise.withResolvers();
+const previousSettings = Promise.withResolvers();
 const decoded = Promise.withResolvers();
-let oldSignal;
+let oldSignal, settingsSignal;
 const response = name => Response.json({
   snapshot_id: name, boot_id: 'fixture-boot', state_cursor: '1', monotonic_ms: '10',
   page_index: 0, complete: true, selection: statusSelection({ view: 'overview' }),
@@ -314,9 +316,10 @@ window.fetch = async (url, { signal }) => {
   return old.promise;
 };
 window.snapshotFixture = {
-  started: () => Boolean(oldSignal),
-  aborted: () => oldSignal.aborted,
+  started: () => Boolean(oldSignal && settingsSignal),
+  aborted: () => oldSignal.aborted && settingsSignal.aborted,
   deliver() {
+    previousSettings.resolve('Previous settings');
     const previous = response('Previous station');
     const json = previous.json.bind(previous);
     previous.json = async () => {
@@ -331,9 +334,15 @@ function Editor() {
   const [current, setCurrent] = useState(false);
   const [delivered, setDelivered] = useState(false);
   const { cut, pausedAt, togglePause } = useStatus({ view: 'overview', snapshotHref: current ? newPath : oldPath });
+  const settings = useRead(signal => {
+    if (current) return 'Current settings';
+    settingsSignal = signal;
+    return previousSettings.promise;
+  }, [current]);
   useEffect(() => { void decoded.promise.then(() => setDelivered(true)); }, []);
   return <>
     <output aria-label="Station name">{cut?.status.site.identity.name}</output>
+    <output aria-label="Settings name">{settings.data}</output>
     <button type="button" onClick={togglePause}>Toggle pause</button>
     <output aria-label="Status display">{pausedAt === undefined ? 'Live' : 'Paused'}</output>
     <button type="button" onClick={() => setCurrent(true)}>Switch source</button>
@@ -342,6 +351,7 @@ function Editor() {
 }
 `);
   const station = page.getByLabel('Station name', { exact: true });
+  const settings = page.getByLabel('Settings name', { exact: true });
   const display = page.getByLabel('Status display', { exact: true });
   const pause = page.getByRole('button', { name: 'Toggle pause', exact: true });
   await page.waitForFunction(() => window.snapshotFixture.started());
@@ -349,10 +359,12 @@ function Editor() {
   await expect(display).toHaveText('Live');
   await page.getByRole('button', { name: 'Switch source' }).press('Enter');
   await expect(station).toHaveText('Current station');
+  await expect(settings).toHaveText('Current settings');
   expect(await page.evaluate(() => window.snapshotFixture.aborted())).toBe(true);
   await page.evaluate(() => window.snapshotFixture.deliver());
   await expect(page.getByLabel('Retired snapshot', { exact: true })).toHaveText('Received');
   await expect(station).toHaveText('Current station');
+  await expect(settings).toHaveText('Current settings');
   await pause.press('Enter');
   await expect(display).toHaveText('Paused');
   await pause.press('Enter');

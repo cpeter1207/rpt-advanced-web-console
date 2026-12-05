@@ -1120,7 +1120,7 @@ function RigControlSettings({ context, path, value, update, optionsAllowed }) {
       : hamlibModel.test(value) && (localDevice || serialSettings[value]?.framing !== false))))] : [];
   const modelName = model => rigModelLabel(model, hamlib?.model_labels, t);
   const modelLabels = new Map(models.map(model => [model, modelName(model)]));
-  const byName = new Intl.Collator(document.documentElement.lang || undefined, {
+  const byName = new Intl.Collator(document.documentElement.lang, {
     numeric: true, sensitivity: 'base',
   });
   models.sort((left, right) => byName.compare(modelLabels.get(left), modelLabels.get(right)));

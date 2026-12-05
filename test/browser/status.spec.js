@@ -1128,6 +1128,23 @@ test("a malformed stream frame preserves the last status cut until reconnection"
   await expect(diagnosticCpuReading(page)).toHaveText(/24.*%/);
 });
 
+test("a conflicting port-removal scope leaves the station status in place until resynchronized", async ({ page }) => {
+  const { streams } = await liveStatus(page, source => source === "stream" ? 24 : 12);
+  await page.goto("/?view=diagnostics&port=" + port);
+  await expect.poll(() => streams.length).toBe(1);
+  await expect(diagnosticCpuReading(page)).toHaveText(/24.*%/);
+  sendStatusEvent(streams[0], {
+    scope: { site: true, port_id: port }, subject: { type: "port", id: port, generation: "1" },
+    kind: "port.removed", operation: "remove", data: {},
+  });
+  await expect(page.getByRole("alert")).toContainText("Status feed interrupted");
+  await expect(diagnosticCpuReading(page)).toHaveText(/24.*%/);
+  await expect.poll(() => streams.length).toBe(2);
+  await expect(page.getByRole("alert").filter({ hasText: "Status feed interrupted" })).toHaveCount(0);
+  await expect(diagnosticCpuReading(page)).toHaveText(/24.*%/);
+  await expect(page).toHaveURL(portUrl(port));
+});
+
 test("an HTTPS console subscribes to the status stream with secure WebSocket", async ({ page, baseURL }) => {
   const origin = "https://console.fixture.test";
   await page.route(origin + "/**", async route => {

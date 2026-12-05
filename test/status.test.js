@@ -325,6 +325,27 @@ test('the stream rejects malformed events instead of advancing the status cursor
   }
 });
 
+test('status events cannot target the site and a port at the same time', () => {
+  const both = { ...selection, site: true };
+  const site = { identity: { name: 'Station' } };
+  const snapshot = () => {
+    const stream = statusStream(both);
+    stream(snapshotFrame({ site, ports: {
+      [port]: { identity: { id: port, generation: '1' } },
+    } }, { selection: both }), 400);
+    return stream;
+  };
+  const remove = scope => eventFrame({
+    scope, subject: { type: 'port', id: port, generation: '1' },
+    kind: 'port.removed', operation: 'remove', data: {},
+  });
+  for (const scope of [{ site: true, port_id: port }, { site: true, port_id: null }]) {
+    assert.throws(() => snapshot()(remove(scope), 401), /Invalid status event/);
+  }
+  const { cut } = snapshot()(remove({ site: false, port_id: port }), 401);
+  assert.deepEqual(cut.status, { site, ports: {} });
+});
+
 test('the stream rejects measurements before a complete snapshot and unexpected frame payloads', () => {
   const meters = { type: 'meters', seq: '2', boot_id: 'boot', data: [] };
   const assembling = statusStream(selection);

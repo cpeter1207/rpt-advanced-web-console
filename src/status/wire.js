@@ -181,14 +181,17 @@ export const meterKey = ({ chain_id, stage_id, signal }) => [chain_id, stage_id,
 function stateEvent(cut, frame, now) {
   const { scope, subject, operation, data, state_cursor: cursor } = frame;
   const monotonicMs = decimal(frame.monotonic_ms);
+  const site = scope?.site === true;
+  const portId = scope?.port_id;
   if (decimal(cursor) === null || decimal(cursor) <= decimal(cut.state_cursor) || monotonicMs === null
       || typeof subject?.id !== 'string' || typeof subject.type !== 'string'
       || (subject.generation != null && decimal(subject.generation) === null)
-      || !['upsert', 'remove'].includes(operation) || !object(data) || (scope?.site !== true && typeof scope?.port_id !== 'string')) {
+      || !['upsert', 'remove'].includes(operation) || !object(data)
+      || (site ? portId !== undefined : typeof portId !== 'string')) {
     throw new Error('Invalid status event');
   }
-  const root = scope.site === true ? ['site'] : ['ports', scope.port_id];
-  if (!(scope.site === true ? cut.selection.site : includesPort(cut.selection, scope.port_id))) {
+  const root = site ? ['site'] : ['ports', portId];
+  if (!(site ? cut.selection.site : includesPort(cut.selection, portId))) {
     throw new Error('Unselected status event');
   }
   let owner = root.reduce(own, cut.status);

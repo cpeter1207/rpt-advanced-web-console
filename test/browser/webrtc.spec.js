@@ -27,6 +27,31 @@ async function holdKey(page, talk, key = "Enter") {
   await page.keyboard.down(key)
 }
 
+test("rapid Connect activations open one WebRTC session and microphone", async ({ page }) => {
+  const offers = []
+  page.on("request", request => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === collection) {
+      offers.push(request.postDataJSON().direction)
+    }
+  })
+  await installRadio(page)
+  await page.goto("/?port=" + port)
+  test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
+  const connect = radioButton(page, "Connect")
+  await expect(connect).toBeEnabled()
+  await connect.evaluate(button => {
+    // Deliver both browser activations before React can render the connecting state.
+    button.click()
+    button.click()
+  })
+  await expect(page.getByText("Audio connected", { exact: true })).toBeVisible()
+  await expect(radioButton(page, "Push to Talk")).toBeEnabled()
+  expect(offers).toEqual(["transceive"])
+  expect(await page.evaluate(() => window.radioFixture.state().microphoneRequests)).toBe(1)
+  await radioButton(page, "Disconnect").press("Enter")
+  await expect(connect).toBeEnabled()
+})
+
 test("Home Connect starts and stops WebRTC while the site route stays selected", async ({ page }) => {
   await installRadio(page)
   await page.goto("/")

@@ -69,6 +69,25 @@ test('Messages is a standalone screen with a Back button', async ({ page }) => {
   await expect(page.getByRole('banner')).toBeVisible();
 });
 
+for (const multiport of [false, true]) {
+  test((multiport ? 'Multiport' : 'Single-port') + ' Site Settings puts a General-only Station first', async ({ page }) => {
+    await installFixture(page, { resources: {
+      '/api/v1/configuration/site/': { configuration: { name: 'River County Radio', multiport }, _links: {} },
+    } });
+    await page.goto('/');
+    await openNavigationPage(page, 'Settings');
+    const categories = page.getByRole('navigation', { name: 'Settings categories', exact: true });
+    const first = categories.getByRole('heading', { level: 2 }).first();
+    await expect(first).toHaveText('Station');
+    const station = first.locator('..');
+    await expect(station.getByRole('button')).toHaveText(['General Settings']);
+    await expect(categories.getByRole('heading', { name: 'Radio', exact: true })).toHaveCount(multiport ? 0 : 1);
+    await station.getByRole('button', { name: 'General Settings', exact: true }).press('Enter');
+    await expect(page.getByRole('main').getByRole('heading', { name: 'General Settings', level: 1 })).toBeVisible();
+    await expect(page).not.toHaveURL(/port=/);
+  });
+}
+
 test('site DTMF Credentials remain available after visiting port settings', async ({ page }) => {
   const { $defs } = JSON.parse(readFileSync(new URL('../../contracts/repeater-management.schema.json', import.meta.url), 'utf8'));
   const api = '/api/v1';

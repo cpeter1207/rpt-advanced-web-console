@@ -52,11 +52,11 @@ function Categories({ sections, parts, scope, currentScope, currentTask, current
 
 function stationFirst(sections, t) {
   const general = sections.find(section => section.family === 'general');
+  if (!general) return sections;
   const station = sections.find(section => section.family === 'automation');
-  if (!general && !station) return sections;
   return [
     { family: 'automation', title: t('config-task-tab-automation'),
-      choices: [...(general?.choices ?? []), ...(station?.choices ?? [])] },
+      choices: [...general.choices, ...(station?.choices ?? [])] },
     ...sections.filter(section => !['general', 'automation'].includes(section.family)),
   ];
 }

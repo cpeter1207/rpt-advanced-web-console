@@ -1591,6 +1591,7 @@ test("compact site status discovers a newly added port and reads its complete st
   const streams = [];
   const selections = [];
   let added = false;
+  let rosterReadsAfterAdd = 0;
   let cut;
   await installFixture(page, {
     resources: {
@@ -1607,10 +1608,15 @@ test("compact site status discovers a newly added port and reads its complete st
       return snapshot;
     },
   });
-  await page.route("**" + portCollection, route => route.fulfill({ json: {
-    configuration: { members: added ? [port] : [] },
-    _links: { item: added ? [{ href: portCollection + port + "/" }] : [] },
-  } }));
+  await page.route("**" + portCollection, route => {
+    if (added && ++rosterReadsAfterAdd === 1) {
+      return route.fulfill({ status: 503, json: { error: "unavailable" } });
+    }
+    return route.fulfill({ json: {
+      configuration: { members: added ? [port] : [] },
+      _links: { item: added ? [{ href: portCollection + port + "/" }] : [] },
+    } });
+  });
   await page.routeWebSocket("**" + streamHref + "**", socket => {
     streams.push(socket);
     socket.send(JSON.stringify({ boot_id: cut.boot_id, type: "snapshot", seq: "1", data: cut }));
@@ -1626,6 +1632,7 @@ test("compact site status discovers a newly added port and reads its complete st
     operation: "upsert", kind: "port.added", data: { id: port, generation: "1", state: "active" },
   });
   await expect(portCard(page)).toBeVisible();
+  expect(rosterReadsAfterAdd).toBe(2);
   await expect(cpuReading(page)).toHaveText(/38.*%/);
   await expect.poll(() => streams.length).toBe(2);
   await portCard(page).getByRole("button", { name: "2 m repeater", exact: true }).press("Enter");

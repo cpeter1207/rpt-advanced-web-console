@@ -129,3 +129,40 @@ function Editor() {
   await choice.press('ArrowDown');
   await expect(password).toHaveValue('');
 });
+
+test('an AllStarLink Connect draft preserves a mode without an available label', async ({ page }) => {
+  const writes = [];
+  page.on('request', request => { if (request.method() !== 'GET') writes.push(request.method()); });
+  await mountEditor(page, `
+import { useState } from 'react';
+import { AccountConnectionDialog } from './src/configuration/account-connections.jsx';
+
+const labels = {
+  'config-account-connect': 'Connect', 'config-account-node-number': 'Node number', 'config-account-mode': 'Mode',
+};
+const t = key => labels[key] ?? key;
+const label = () => undefined;
+const variant = { properties: { mode: { enum: ['transceive', 'monitor', 'local-monitor'] } } };
+function Editor() {
+  const [draft, setDraft] = useState();
+  const actions = { available: true, variant: command => command === 'connect' ? variant : undefined,
+    submit: action => setDraft(action) };
+  return <>
+    <AccountConnectionDialog family="allstarlink" dialog={{ kind: 'connect', command: 'connect' }}
+      status={{ connections: [] }} {...{ actions, t, label }} onClose={() => {}} />
+    <output>{JSON.stringify(draft)}</output>
+  </>;
+}
+`);
+  const dialog = page.getByRole('dialog', { name: 'Connect', exact: true });
+  const mode = dialog.getByRole('combobox', { name: 'Mode', exact: true });
+  await expect(mode).toHaveValue('transceive');
+  await expect(mode.getByRole('option', { name: 'monitor', exact: true })).toHaveCount(1);
+  await mode.press('ArrowDown');
+  await expect(mode).toHaveValue('monitor');
+  await expect(mode.locator('option:checked')).toHaveText('monitor');
+  await dialog.getByRole('textbox', { name: 'Node number', exact: true }).fill('23456');
+  await dialog.getByRole('button', { name: 'Connect', exact: true }).press('Enter');
+  await expect(page.locator('output')).toHaveText('{"action":"connect","parameter":"23456","mode":"monitor"}');
+  expect(writes).toEqual([]);
+});

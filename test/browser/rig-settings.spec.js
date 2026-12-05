@@ -440,6 +440,8 @@ test('read-only scan lists allow viewing without claiming write access', async (
   await expect(name).toHaveValue('local');
   await expect(name).not.toBeEditable();
   await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
+  await name.evaluate(input => input.form.requestSubmit());
+  await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: 'Close', exact: true }).press('Enter');
   await expect(dialog).toHaveCount(0);
   await expect(actions).toBeFocused();

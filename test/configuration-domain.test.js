@@ -775,3 +775,18 @@ test('server-rendered component contracts', async context => {
     assert.doesNotMatch(network, new RegExp(internal));
   });
 });
+
+test('an empty scan list projection renders a named read-only table', () => {
+  const { $defs } = JSON.parse(readFileSync(new URL('../contracts/repeater-management.schema.json', import.meta.url)));
+  const schema = {
+    type: 'object', properties: { configuration: $defs.radio.properties.scan_lists }, $defs: { scanList: $defs.scanList },
+  };
+  const settings = draft => render(ProfileFields, {
+    schema, draft, profile: 'scan-lists', readOnly: true, label: ({ key }) => key,
+  });
+  const empty = settings({});
+  assert.match(empty, /<caption[^>]*>config-scan-list-title<\/caption>/);
+  assert.match(empty, /<tbody><\/tbody>/);
+  assert.doesNotMatch(empty, /config-scan-list-add|role="menuitem"|<button/);
+  assert.equal(empty, settings({ configuration: {} }));
+});

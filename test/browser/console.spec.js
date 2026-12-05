@@ -372,6 +372,32 @@ test("authorization expiry removes the visible controller identity", async ({ pa
   await expect(page.getByRole("group", { name: "2 m repeater", exact: true })).toHaveCount(0);
 });
 
+test("Sign in stays on the console when its configured endpoint has another origin", async ({ page }) => {
+  let signedIn = false;
+  await page.route(url => url.pathname === "/", async route => {
+    const document = await route.fetch();
+    const markup = await document.text();
+    const body = markup.replace(
+      /<meta name="rpt-sign-in" content="[^"]*">/u,
+      '<meta name="rpt-sign-in" content="https://other.example/sign-in">',
+    );
+    expect(body).not.toBe(markup);
+    await route.fulfill({ response: document, body });
+  });
+  await page.route("**/other.example/**", route => route.abort());
+  await page.route("**/api/v1/", route => signedIn ? route.fallback() : route.fulfill({ status: 401, json: {} }));
+  await page.goto("/?view=home");
+  const signIn = page.getByRole("button", { name: "Sign in", exact: true });
+  await expect(signIn).toBeVisible();
+  const currentUrl = page.url();
+  const reload = page.waitForRequest(request => request.isNavigationRequest() && request.url() === currentUrl);
+  signedIn = true;
+  await signIn.press("Enter");
+  await reload;
+  await expect(homeHeading(page)).toHaveText("River County Radio");
+  await expect(page).toHaveURL(currentUrl);
+});
+
 test("sign out clears the console and follows the configured logout endpoint", async ({ page }) => {
   await page.route("**/oauth2/**", route => route.fulfill({ status: 204 }));
   await page.goto("/?view=diagnostics");

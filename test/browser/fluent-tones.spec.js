@@ -462,16 +462,20 @@ test('a localized Message Part selects an installed model without changing its l
   ] }]);
 });
 
-test('Message Parts replaces a saved sound file that cannot be decoded', async ({ page }) => {
-  await page.addInitScript(() => {
+for (const rejectPrevious of [false, true]) test('Message Parts keeps its replacement when a stale file read '
+  + (rejectPrevious ? 'fails' : 'succeeds'), async ({ page }) => {
+  await page.addInitScript(rejectPrevious => {
     const read = File.prototype.arrayBuffer;
     File.prototype.arrayBuffer = function () {
       if (this.name !== 'previous.wav') return read.call(this);
-      return new Promise(resolve => {
-        globalThis.finishPreviousSoundRead = async () => resolve(await read.call(this));
+      return new Promise((resolve, reject) => {
+        globalThis.finishPreviousSoundRead = async () => {
+          if (rejectPrevious) reject(new DOMException('Fixture file is unreadable', 'NotReadableError'));
+          else resolve(await read.call(this));
+        };
       });
     };
-  });
+  }, rejectPrevious);
   const collection = site + 'telemetry/messages/';
   const key = 'net-recording';
   const calls = await editableResource(page, {
@@ -489,6 +493,8 @@ test('Message Parts replaces a saved sound file that cannot be decoded', async (
   await expect(error).toBeVisible();
   await expect(panel.getByLabel('Audio preview', { exact: true })).toHaveCount(0);
   const upload = panel.getByLabel('Upload sound file', { exact: true });
+  await upload.setInputFiles([]);
+  await expect(error).toBeVisible();
   const previous = Buffer.from(wav);
   previous.writeInt16LE(1000, 44);
   await upload.setInputFiles({ name: 'previous.wav', mimeType: 'audio/wav', buffer: previous });
@@ -500,6 +506,7 @@ test('Message Parts replaces a saved sound file that cannot be decoded', async (
     await globalThis.finishPreviousSoundRead();
     await new Promise(resolve => requestAnimationFrame(resolve));
   });
+  await expect(error).toHaveCount(0);
   await panel.getByRole('button', { name: 'Save', exact: true }).press('Enter');
   await expect.poll(() => calls).toEqual([{ etag: '"named-draft"', body: [
     { op: 'replace', path: '/configuration/file_contents', value: wav.toString('base64') },

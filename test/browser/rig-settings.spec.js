@@ -7,7 +7,7 @@ const { radio, scanList, memory, memoryOffset, memoryCtcss } = $defs;
 const link = href => ({ href });
 const object = properties => ({ type: 'object', properties });
 
-async function rigFixture(page, selectedPort = false, { readOnlyMemories = false, readOnlyScans = false, emptyMemories = false,
+async function rigFixture(page, selectedPort = false, { readOnlyMemories = false, readOnlyScans = false, emptyMemories = false, memoryLimits,
   rig = { model: 'RIG_MODEL_SA818U', modes: ['FM'], mode: false, name: 'SA818 port' } } = {}) {
   const api = '/api/v1/';
   const site = api + 'configuration/site/';
@@ -44,6 +44,8 @@ async function rigFixture(page, selectedPort = false, { readOnlyMemories = false
     entries[0].offset = { enabled: true, direction: 'plus', frequency: 0.6 };
     entries[1].offset = { enabled: true, direction: 'minus', frequency: 5 };
   }
+  const memorySchema = object({ entries: { ...radio.properties.memories, ...memoryLimits?.bounds } });
+  if (memoryLimits?.required) memorySchema.required = ['entries'];
   const sections = {
     ...(selectedPort && { control: [radio.properties.control, { enabled: true, backend: 'hamlib',
       hamlib: { model: rig.model, device: '/dev/ttyUSB0' },
@@ -53,7 +55,7 @@ async function rigFixture(page, selectedPort = false, { readOnlyMemories = false
     }],
     radio: [radio, { offset_magnitude_mhz: 0.6, startup_memory: 1, timing }],
     power: [radio.properties.power, { max_w: 25 }],
-    memories: [object({ entries: radio.properties.memories }), emptyMemories ? {} : { entries }],
+    memories: [memorySchema, emptyMemories ? {} : { entries }],
     'scan-lists': [radio.properties.scan_lists, { local: { selector: 1, members: [1] } }],
   };
   for (const [key, [schema, config]] of Object.entries(sections)) {
@@ -88,8 +90,9 @@ async function rigFixture(page, selectedPort = false, { readOnlyMemories = false
           const tokens = path.split('/').slice(2);
           const owner = tokens.slice(0, -1).reduce((parent, key) => parent[key], settings);
           const token = tokens.at(-1);
-          if (op === 'remove') owner.splice(Number(token), 1);
-          else owner[token] = value;
+          if (op !== 'remove') owner[token] = value;
+          else if (Array.isArray(owner)) owner.splice(Number(token), 1);
+          else delete owner[token];
         }
         return route.fulfill({ status: 202, json: { desired_revision: 'rig-initial' } });
       }
@@ -241,6 +244,46 @@ test('the first memory can be saved when the controller has no entries', async (
       tx_ctcss: { enabled: false, frequency: 100 }, rx_ctcss: { enabled: false, frequency: 100 } }] },
   ] }]);
 });
+
+for (const required of [true, false]) {
+  test('memory counts follow the controller limits for a ' + (required ? 'required' : 'optional') + ' list', async ({ page }) => {
+    const calls = await rigFixture(page, false, { memoryLimits: { bounds: { minItems: 1, maxItems: 2 }, required } });
+    await page.goto('/?view=configuration&task=memories');
+    const memories = disclosure(page.getByRole('main'), 'Memories');
+    const table = memories.getByRole('table', { name: 'Memories', exact: true });
+    const rows = table.getByRole('rowheader');
+    const add = memories.getByRole('button', { name: 'Add memory', exact: true });
+    const remove = table.getByRole('menuitem', { name: 'Remove', exact: true });
+    const openActions = number => table.getByRole('row').filter({
+      has: page.getByRole('rowheader', { name: String(number), exact: true }),
+    }).getByRole('button', { name: /^Actions for/ }).press('Enter');
+    const confirmRemove = async () => {
+      await remove.press('Enter');
+      const dialog = page.getByRole('dialog', { name: /Remove/ });
+      await dialog.getByRole('button', { name: 'Remove', exact: true }).press('Enter');
+      await expect(dialog).toHaveCount(0);
+    };
+    await expect(add).toBeDisabled();
+    await openActions(2);
+    await confirmRemove();
+    await expect(rows).toHaveCount(1);
+    await expect(add).toBeEnabled();
+    await openActions(1);
+    if (required) {
+      await expect(remove).toBeDisabled();
+      await remove.press('Enter');
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      expect(calls).toHaveLength(1);
+      return;
+    }
+    await confirmRemove();
+    await expect(rows).toHaveCount(0);
+    await expect(add).toBeEnabled();
+    expect(calls.at(-1)).toEqual({
+      key: 'memories', patch: [{ op: 'remove', path: '/configuration/entries' }],
+    });
+  });
+}
 
 test('moving a memory down does not reclaim focus after the operator moves away', async ({ page }) => {
   const calls = await rigFixture(page);

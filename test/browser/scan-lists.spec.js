@@ -14,7 +14,11 @@ const schema = mount + '/schemas/scan-lists/';
 const inheritedName = 'night/watch~plan';
 const link = href => ({ href });
 
-async function scanLists(page, localPriority = 2, name = inheritedName) {
+async function scanLists(page, { localPriority = 2, name = inheritedName, reservedNames = [] } = {}) {
+  const profileSchema = $defs.radio.properties.scan_lists;
+  const propertyNames = { ...profileSchema.propertyNames,
+    ...(reservedNames.length && { not: { enum: reservedNames } }),
+  };
   const openapi = mount + '/openapi.json';
   const calls = [];
   let configuration = {
@@ -38,7 +42,7 @@ async function scanLists(page, localPriority = 2, name = inheritedName) {
       self: link(portRoute), 'rpt:scan-lists': link(target), 'rpt:sections': [link(target)],
     } },
     [profile]: { profile: 'scan-lists', _links: { describedby: link(schema) } },
-    [schema]: { type: 'object', properties: { configuration: $defs.radio.properties.scan_lists }, $defs: { scanList: $defs.scanList } },
+    [schema]: { type: 'object', properties: { configuration: { ...profileSchema, propertyNames } }, $defs: { scanList: $defs.scanList } },
     [openapi]: { servers: [{ url: mount }], paths: { '/configuration/ports/{port}/scan-lists/': { get: {}, patch: {
       parameters: [{ in: 'header', name: 'If-Match', required: true }],
       requestBody: { content: { 'application/json-patch+json': { schema: { type: 'array' } } } },
@@ -88,8 +92,8 @@ async function listAction(page, name, action) {
   return page.getByRole('dialog');
 }
 
-test('scan lists use a table and require a valid name and explicit memory number in the Add dialog', async ({ page }) => {
-  const calls = await scanLists(page);
+test('scan lists use a table and require an available name and explicit memory number in the Add dialog', async ({ page }) => {
+  const calls = await scanLists(page, { reservedNames: ['controller-reserved'] });
   await expect(table(page)).toBeVisible({ timeout: 2500 });
   await expect(row(page, inheritedName)).toContainText('2, 4');
   await addList(page).press('Enter');
@@ -104,6 +108,10 @@ test('scan lists use a table and require a valid name and explicit memory number
   await name.fill(inheritedName);
   await save(dialog).click();
   await expect(name).toHaveAccessibleDescription('A scan list already has this name.');
+  await name.fill('controller-reserved');
+  await save(dialog).click();
+  await expect(name).toHaveAccessibleDescription('This key is reserved. Enter a different key.');
+  expect(calls).toHaveLength(0);
   await name.fill('backup/day~scan');
   await save(dialog).click();
   await expect(member).toHaveAccessibleDescription('Provide a value for this field.');
@@ -212,7 +220,7 @@ for (const [name, path] of [
   ['configuration', '/configuration/configuration/priority'],
 ]) {
   test('clearing a scan priority override restores the site value for ' + name, async ({ page }) => {
-    const calls = await scanLists(page, 4, name);
+    const calls = await scanLists(page, { localPriority: 4, name });
     const dialog = await listAction(page, name, 'Edit');
     const priority = dialog.getByRole('spinbutton', { name: 'Priority', exact: true });
     await expect(priority).toHaveValue('4');
@@ -255,7 +263,7 @@ test('removing a local named scan list preserves its sibling and saves only the 
 });
 
 test('removing a named scan-list override restores the inherited list', async ({ page }) => {
-  const calls = await scanLists(page, 4);
+  const calls = await scanLists(page, { localPriority: 4 });
   const dialog = await listAction(page, inheritedName, 'Remove');
   expect(calls).toHaveLength(0);
   await dialog.getByRole('button', { name: 'Remove', exact: true }).press('Enter');

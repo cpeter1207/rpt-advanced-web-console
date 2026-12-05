@@ -117,20 +117,13 @@ export function SettingsSearch({ api, entry, owner, site, scope, sections, parts
       if (next.trim()) setStarted(true);
     }} />
   </label>;
-  const identities = new Set();
-  const unique = matches.filter(({ target, title, trail }) => {
-    const key = JSON.stringify([target, title, trail]);
-    if (identities.has(key)) return false;
-    identities.add(key);
-    return true;
-  });
   const results = query.trim() ? <section className="port-settings-results" aria-labelledby={heading}
     aria-busy={loading || undefined}>
     <h2 id={heading}>{t('config-settings-search-results')}</h2>
     {index.error && <Feedback error={index.error} t={t} />}
     {index.data?.unavailable && <p role="alert">{t('config-settings-search-partial')}</p>}
-    {unique.length > 0 ? <ul>
-      {unique.map(result => <li key={JSON.stringify([result.target, result.title, result.trail])}>
+    {matches.length > 0 ? <ul>
+      {matches.map(result => <li key={JSON.stringify([result.target, result.title, result.trail])}>
         <button type="button" onClick={() => { clear(); select(result.target); }}>
           <strong>{result.title}</strong>
           <span className="port-settings-result-path">{result.trail.join(' › ')}</span>

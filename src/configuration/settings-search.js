@@ -13,13 +13,20 @@ export function searchSettings(entries, query) {
   const phrase = normalized(query);
   if (!phrase) return [];
   const words = phrase.split(' ');
-  return entries.flatMap(entry => {
+  const matches = entries.flatMap(entry => {
     const title = normalized(entry.title);
     const index = normalized([entry.title, ...entry.trail, ...entry.aliases].join(' '));
     if (!words.every(word => index.includes(word))) return [];
     const relevance = title === phrase ? 3 : title.startsWith(phrase) ? 2 : title.includes(phrase) ? 1 : 0;
     return [{ entry, relevance }];
   }).sort((left, right) => right.relevance - left.relevance).map(({ entry }) => entry);
+  const identities = new Set();
+  return matches.filter(({ target, title, trail }) => {
+    const key = JSON.stringify([target, title, trail]);
+    if (identities.has(key)) return false;
+    identities.add(key);
+    return true;
+  });
 }
 
 /** Index schema labels without reading field values, and avoid following recursive profile references. */

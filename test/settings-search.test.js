@@ -12,6 +12,20 @@ test('search matches setting names and their paths without accents or case', () 
   assert.deepEqual(searchSettings([input, output], 'DCS'), []);
 });
 
+test('search keeps one result per title, destination and breadcrumb after ranking', () => {
+  const target = { task: 'command', part: 'settings' };
+  const trail = ['Station', 'DTMF Commands'];
+  const exact = { title: 'Enabled', trail, target, aliases: ['enabled'] };
+  const duplicate = { ...exact, aliases: ['binding_enabled'] };
+  const anotherPage = { ...exact, target: { task: 'macros', part: 'settings' } };
+  const anotherGroup = { ...exact, trail: [...trail, 'Permissions'] };
+  const prefix = { ...exact, title: 'Enabled Commands' };
+  const synonym = { ...exact, title: 'Available' };
+  const entries = [prefix, synonym, exact, duplicate, anotherPage, anotherGroup];
+  assert.deepEqual(searchSettings(entries, 'enabled'), [exact, anotherPage, anotherGroup, prefix, synonym]);
+  assert.deepEqual(searchSettings(entries, 'binding_enabled'), [duplicate]);
+});
+
 test('search resolves profile references and indexes only labelled writable settings in the editor', () => {
   const schema = {
     properties: { configuration: { $ref: '#/$defs/signaling' }, internal_id: { type: 'string' } },

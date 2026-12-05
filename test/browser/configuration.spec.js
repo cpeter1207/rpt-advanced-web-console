@@ -798,6 +798,48 @@ test('a voice upload that remains incomplete is reported and never selected', as
   ]);
 });
 
+test('removing a voice waits for the controller to advertise its member URL', async ({ page }) => {
+  const configurationCalls = await installAuthoring(page, {
+    generalTelemetry: true, speechVoices: installedSpeechVoices, uploadSpeechModels: true,
+  });
+  const member = speechVoicesPath + 'retired-voice/';
+  const model = { id: 'retired-voice', provider: 'sherpa', name: 'Old local voice',
+    model: '/voices/retired-voice.onnx', managed: true, ready: true };
+  const removed = [];
+  let reads = 0;
+  await page.route('**' + speechVoicesPath + '**', route => {
+    const request = route.request();
+    const method = request.method();
+    const path = new URL(request.url()).pathname;
+    if (method === 'GET' && path === speechVoicesPath) {
+      const voice = ++reads === 1 ? model : { ...model, name: 'Archived local voice', _links: { self: link(member) } };
+      return route.fulfill({ json: { upload_supported: false, _links: { self: link(speechVoicesPath) },
+        _embedded: { item: [...installedSpeechVoices, ...(removed.length ? [] : [voice])] } } });
+    }
+    if (method === 'GET' && path === member) {
+      return route.fulfill({ headers: { ETag: '"archive-1"' }, json: { ...model, _links: { self: link(member) } } });
+    }
+    if (method === 'DELETE') {
+      removed.push({ path, etag: request.headers()['if-match'] });
+      return route.fulfill({ status: 204 });
+    }
+    return route.fallback();
+  });
+
+  await page.goto('/?view=configuration');
+  const main = page.getByRole('main');
+  await main.getByRole('button', { name: 'Manage speech models', exact: true }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Manage speech models', exact: true });
+  await dialog.getByRole('button', { name: /^Remove .*Old local voice/ }).press('Enter');
+  await dialog.getByRole('button', { name: /^Confirm removal of .*Old local voice/ }).press('Enter');
+  await expect(dialog.getByRole('alert')).toHaveText('The controller could not complete the model change.');
+  expect(removed).toHaveLength(0);
+  await dialog.getByRole('button', { name: /^Confirm removal of .*Archived local voice/ }).press('Enter');
+  await expect(dialog.getByRole('table', { name: 'Uploaded speech models', exact: true })).toHaveCount(0);
+  expect(removed).toEqual([{ path: member, etag: '"archive-1"' }]);
+  expect(configurationCalls).toHaveLength(0);
+});
+
 test('General Settings does not remove the only single-mode port', async ({ page }) => {
   const calls = await installAuthoring(page, { configuredPort: true, generalRadio: true, multiport: false });
   await page.goto('/?view=configuration&port=' + portId);

@@ -655,6 +655,23 @@ test('a controller may lock output polarity while leaving the output switch edit
   assert.doesNotMatch(editor, /active_level|<select/u);
 });
 
+test('a structurally distinct untitled Pause variant has an accessible option label', () => {
+  const { $defs } = JSON.parse(readFileSync(new URL('../contracts/repeater-management.schema.json', import.meta.url), 'utf8'));
+  const pause = $defs.macroControlAction.oneOf.find(row => row.properties?.action?.const === 'pause');
+  const options = [
+    { ...pause, title: 'Use the standard delay', properties: { ...pause.properties, timing: false } },
+    { ...pause, required: [...pause.required, 'timing'] },
+  ];
+  const properties = { actions: { ...$defs.commandMacro.properties.actions, items: { oneOf: options } } };
+  const explicit = profileFields(properties, { actions: [{ action: 'pause', timing: { duration_ms: 150 } }] }, {
+    profile: 'macro',
+    schema: { type: 'object', $defs, properties: { configuration: { type: 'object', properties } } },
+  });
+  assert.match(explicit, /<option value="0">Use the standard delay<\/option>/u);
+  assert.match(explicit, /<option value="1" selected="">config-row<\/option>/u);
+  assert.match(explicit, /<input [^>]*type="number"[^>]*value="150"/u);
+});
+
 test('a scheduled event displays Start before End even when the schema advertises End first', () => {
   const boundary = { type: 'object', properties: { macro: { type: 'string' } } };
   const editor = render(ProfileFields, {

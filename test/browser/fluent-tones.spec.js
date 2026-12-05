@@ -990,7 +990,7 @@ function commandProfile(document) {
 
 async function installDtmfCommands(page, mappings, {
   concurrentWrite = false, published = false, macro, effectiveUnavailable = false, onPort = false,
-  legacyNameSchema, omitBindingDefault = false,
+  legacyNameSchema, omitBindingDefault = false, identifier,
 } = {}) {
   const ports = api + 'configuration/ports/';
   const owner = onPort ? ports + port + '/' : site;
@@ -1024,6 +1024,8 @@ async function installDtmfCommands(page, mappings, {
   }
   const macroCollection = site + 'command/macros/';
   const macroPath = macro && macroCollection + macro.id + '/';
+  const identifiers = site + 'telemetry/identifiers/';
+  const identifierPath = identifier && identifiers + identifier.id + '/';
   const portMacros = owner + 'command/macros/';
   const effectiveMacros = portMacros.replace('/configuration/', '/effective/');
   const effectiveMacro = macro && effectiveMacros + macro.id + '/';
@@ -1042,10 +1044,15 @@ async function installDtmfCommands(page, mappings, {
     [api]: { _links: { 'rpt:site': link(site), describedby: link(openapi), ...(onPort && { 'rpt:ports': link(ports) }) } },
     [site]: { configuration: { name: 'Fixture station' }, _links: { 'rpt:command': link(dtmfTarget),
       ...(macro && { 'rpt:macros': link(macroCollection) }),
+      ...(identifier && { 'rpt:identifiers': link(identifiers) }),
     } },
     ...(macro && {
       [macroCollection]: { configuration: { members: [macro.id] }, _links: { item: [link(macroPath)] } },
       [macroPath]: { ...macro, configuration: { actions: [{ action: 'link_status' }] } },
+    }),
+    ...(identifier && {
+      [identifiers]: { _links: { item: [link(identifierPath)] } },
+      [identifierPath]: { id: identifier.id, key: identifier.key, configuration: { name: identifier.name } },
     }),
     ...(onPort && {
       [ports]: { _links: { item: [link(owner)] } },
@@ -1408,6 +1415,28 @@ test('a DTMF binding with no advertised default stays enabled until explicitly d
   await expect(dialog).toHaveCount(0);
   await expect(row).toContainText('*791');
   await expect(row).toContainText('Disabled');
+});
+
+test('a new DTMF telemetry action loads a message only after its type is selected', async ({ page }) => {
+  const station = { id: '33aec365-8fb1-4375-8d5f-bf4d02876daa', key: 'evening-id', name: 'Evening station ID' };
+  const fixture = await installDtmfCommands(page, {}, { published: true, identifier: station });
+  await fixture.panel.getByRole('button', { name: 'Add Command', exact: true }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Add Command', exact: true });
+  await dialog.getByRole('textbox', { name: 'Command name', exact: true }).fill('enable-station-id');
+  await dialog.getByRole('combobox', { name: 'Action', exact: true }).selectOption('set_telemetry_enabled');
+  const type = dialog.getByRole('combobox', { name: 'Message type', exact: true });
+  const message = dialog.getByRole('combobox', { name: 'Message', exact: true });
+  await expect(type).toHaveValue('');
+  await expect(message).toHaveValue('');
+  await expect(message.getByRole('option', { name: station.name, exact: true })).toHaveCount(0);
+  await type.selectOption({ label: 'Station ID' });
+  await message.selectOption({ label: station.name });
+  await dialog.getByRole('checkbox', { name: /DTMF command.*Enabled/u }).check();
+  await dialog.getByRole('textbox', { name: 'Command', exact: true }).fill('*793');
+  await fixture.save([{ op: 'add', path: '/configuration/mappings/enable-station-id', value: {
+    action: 'set_telemetry_enabled', kind: 'identifier', name: station.key, enabled: true, command: '*793', protected: false,
+  } }], dialog.getByRole('button', { name: 'Save', exact: true }));
+  await expect(dialog).toHaveCount(0);
 });
 
 test('a stale DTMF modal save retains edited digits until Discard', async ({ page }) => {

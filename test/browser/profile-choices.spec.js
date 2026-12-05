@@ -211,6 +211,39 @@ test('a port CTCSS list matching the site-derived value still needs a local over
   ] }]);
 });
 
+test('a port can inherit the operating CTCSS frequency alongside its explicit tone list', async ({ page }) => {
+  const siteTone = site + 'rx/signaling/';
+  const siteCtcss = { source: 'dsp', enabled: true, frequency_hz: 100 };
+  const local = { frequency_hz: 123, tones_hz: [100, 123] };
+  const calls = await profileFixture(page, {
+    name: 'rx-signaling', section: 'rx/signaling', onPort: true,
+    properties: { ctcss: { $ref: '#/$defs/rxCtcss' } },
+    definitions: { rxCtcss: $defs.rxCtcss, ctcssTone: $defs.ctcssTone, ctcssTones: $defs.ctcssTones,
+      serialInputPin: $defs.serialInputPin },
+    configuration: { ctcss: local },
+    effective: { ctcss: { ...siteCtcss, ...local } },
+    siteDefaults: {
+      configuration: { ctcss: siteCtcss },
+      effective: { ctcss: { ...siteCtcss, tones_hz: [100] } },
+      sources: {
+        '/ctcss/frequency_hz': { kind: 'resource', href: siteTone },
+        '/ctcss/tones_hz': { kind: 'derived', sources: [link(siteTone)] },
+      },
+    },
+  });
+  await page.goto('/?view=configuration&port=' + port);
+  const panel = await openConfigurationTask(page, 'Radio & Audio', 'RX signaling');
+  const operating = panel.getByRole('spinbutton', { name: 'Receive CTCSS tone (Hz)', exact: true });
+  const tones = panel.getByRole('group', { name: 'Tone frequencies (Hz)', exact: true });
+  await expect(operating).toHaveValue('123');
+  await operating.fill('100');
+  await expect(tones.locator('option:checked')).toHaveText(['100', '123']);
+  await panel.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls).toEqual([{ etag: '"profile-draft"', body: [
+    { op: 'remove', path: '/configuration/ctcss/frequency_hz' },
+  ] }]);
+});
+
 test('Rig Control keeps connection options in Basic and timing in Advanced', async ({ page }) => {
   const serial = '/dev/serial/by-id/USB_Rig';
   const detached = '/dev/ttyUSB3';

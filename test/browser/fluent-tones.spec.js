@@ -988,8 +988,13 @@ function commandProfile(document) {
   return { title: 'command', ...document, $defs: definitions };
 }
 
-async function installDtmfCommands(page, mappings, { concurrentWrite = false, published = false, macro, effectiveUnavailable = false } = {}) {
-  const effective = dtmfTarget.replace('/configuration/', '/effective/');
+async function installDtmfCommands(page, mappings, {
+  concurrentWrite = false, published = false, macro, effectiveUnavailable = false, onPort = false,
+} = {}) {
+  const ports = api + 'configuration/ports/';
+  const owner = onPort ? ports + port + '/' : site;
+  const target = owner + 'command/settings/';
+  const effective = target.replace('/configuration/', '/effective/');
   const profile = api + 'profiles/command/';
   const schema = api + 'schemas/command/';
   const openapi = api + 'openapi.json';
@@ -1001,6 +1006,9 @@ async function installDtmfCommands(page, mappings, { concurrentWrite = false, pu
   const document = object({ configuration: command });
   const macroCollection = site + 'command/macros/';
   const macroPath = macro && macroCollection + macro.id + '/';
+  const portMacros = owner + 'command/macros/';
+  const effectiveMacros = portMacros.replace('/configuration/', '/effective/');
+  const effectiveMacro = macro && effectiveMacros + macro.id + '/';
   const configuration = { terminator: '#', inactivity_timeout_ms: 1500, mappings };
   let revision = 1;
   const version = () => 'commands-' + revision;
@@ -1013,7 +1021,7 @@ async function installDtmfCommands(page, mappings, { concurrentWrite = false, pu
     }
   });
   await installFixture(page, { resources: {
-    [api]: { _links: { 'rpt:site': link(site), describedby: link(openapi) } },
+    [api]: { _links: { 'rpt:site': link(site), describedby: link(openapi), ...(onPort && { 'rpt:ports': link(ports) }) } },
     [site]: { configuration: { name: 'Fixture station' }, _links: { 'rpt:command': link(dtmfTarget),
       ...(macro && { 'rpt:macros': link(macroCollection) }),
     } },
@@ -1021,18 +1029,41 @@ async function installDtmfCommands(page, mappings, { concurrentWrite = false, pu
       [macroCollection]: { configuration: { members: [macro.id] }, _links: { item: [link(macroPath)] } },
       [macroPath]: { ...macro, configuration: { actions: [{ action: 'link_status' }] } },
     }),
+    ...(onPort && {
+      [ports]: { _links: { item: [link(owner)] } },
+      [owner]: { id: port, key: 'fixture-port', configuration: { name: 'Fixture port' }, _links: {
+        'rpt:command': link(target), ...(macro && { 'rpt:macros': link(portMacros) }),
+      } },
+      ...(macro && {
+        [portMacros]: { configuration: { members: [] }, _links: { 'rpt:effective': link(effectiveMacros) } },
+        [effectiveMacros]: { effective: { members: [macro.id] }, _links: { item: [link(effectiveMacro)] } },
+        [effectiveMacro]: { ...macro, effective: { actions: [{ action: 'link_status' }] },
+          _links: { 'rpt:source': link(macroPath) } },
+      }),
+    }),
     [profile]: { profile: 'command', _links: { describedby: link(schema) } },
     [schema]: published ? commandProfile(document) : { ...document, $defs },
-    [openapi]: { servers: [{ url: api }], paths: { '/configuration/site/command/settings/': { get: {}, patch: {
+    [openapi]: { servers: [{ url: api }], paths: { [target.slice(api.length - 1)]: { get: {}, patch: {
       parameters: [{ in: 'header', name: 'If-Match', required: true }],
       requestBody: { content: { 'application/json-patch+json': { schema: { type: 'array' } } } },
     } } } },
   } });
-  await page.route('**' + dtmfTarget, route => {
+  if (onPort) {
+    const siteEffective = dtmfTarget.replace('/configuration/', '/effective/');
+    await page.route('**' + dtmfTarget, route => route.fulfill({ json: {
+      configuration: { terminator: '#', inactivity_timeout_ms: 1500 },
+      meta: { configuration_revision: version() }, _links: { 'rpt:effective': link(siteEffective) },
+    } }));
+    await page.route('**' + siteEffective, route => route.fulfill({ json: {
+      effective: { terminator: '#', inactivity_timeout_ms: 1500, mappings: builtins },
+      meta: { configuration_revision: version() },
+    } }));
+  }
+  await page.route('**' + target, route => {
     const request = route.request();
     if (request.method() === 'GET') return route.fulfill({ headers: { ETag: etag() }, json: {
       configuration, meta: { configuration_revision: version() },
-      _links: { self: link(dtmfTarget), profile: link(profile), 'rpt:effective': link(effective) },
+      _links: { self: link(target), profile: link(profile), 'rpt:effective': link(effective) },
     } });
     if (request.method() !== 'PATCH') return route.fulfill({ status: 405 });
     if (concurrentWrite && revision === 1) revision++;
@@ -1053,7 +1084,7 @@ async function installDtmfCommands(page, mappings, { concurrentWrite = false, pu
     }
     revision++;
     return route.fulfill({ status: 202, json: { desired_revision: version(),
-      _links: { self: link(dtmfTarget), 'rpt:changes': link(changes) } } });
+      _links: { self: link(target), 'rpt:changes': link(changes) } } });
   });
   await page.route('**' + effective, route => {
     if (effectiveUnavailable && revision === 1) return route.fulfill({ status: 503, json: { error: 'unavailable' } });
@@ -1068,7 +1099,7 @@ async function installDtmfCommands(page, mappings, { concurrentWrite = false, pu
   await page.route('**' + changes, route => route.fulfill({ json: { status: {
     desired_revision: version(), active_revision: version(), historical_activation: 'confirmed', storage: 'ready',
   } } }));
-  await page.goto('/?view=configuration');
+  await page.goto('/?view=configuration' + (onPort ? '&port=' + port : ''));
   const panel = await openConfigurationTask(page, 'Station', 'DTMF Commands');
   const table = panel.getByRole('table', { name: 'DTMF Commands', exact: true });
   const save = panel.getByRole('button', { name: 'Save', exact: true });
@@ -1078,7 +1109,7 @@ async function installDtmfCommands(page, mappings, { concurrentWrite = false, pu
     row: name => table.getByRole('row').filter({ has: page.getByText(name, { exact: true }) }),
     async save(body, submit = save, pageHasDraft = false) {
       expect(writes).toEqual(expected);
-      expected.push({ method: 'PATCH', path: dtmfTarget, etag: etag(), body });
+      expected.push({ method: 'PATCH', path: target, etag: etag(), body });
       const nextTag = '"commands-' + (revision + 1) + '"';
       const readback = page.waitForResponse(response => new URL(response.url()).pathname === effective && response.headers().etag === nextTag);
       await submit.press('Enter');
@@ -1320,6 +1351,28 @@ for (const action of ['radio', 'phone_dial']) {
     await expect(targetMacro.locator('option:checked')).toHaveText(macro.key);
   });
 }
+
+test('a port DTMF command can call a site macro from its effective collection', async ({ page }) => {
+  const macro = { id: '9ea06224-44f0-4098-9e74-33ffe2b698c7', key: 'weather-report' };
+  const fixture = await installDtmfCommands(page, {}, { published: true, macro, onPort: true });
+  const name = 'Local weather report';
+  await fixture.panel.getByRole('button', { name: 'Add Command', exact: true }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Add Command', exact: true });
+  await dialog.getByRole('textbox', { name: 'Command name', exact: true }).fill(name);
+  await dialog.getByRole('combobox', { name: 'Action', exact: true }).selectOption('call_macro');
+  await dialog.getByRole('textbox', { name: 'Command', exact: true }).fill('*792');
+  await dialog.getByRole('combobox', { name: 'Macro', exact: true }).selectOption({ label: macro.key });
+  await expect(dialog).not.toContainText(macro.id);
+  await fixture.save([{
+    op: 'add', path: '/configuration/mappings/' + name,
+    value: { action: 'call_macro', command: '*792', protected: false, macro: macro.key },
+  }], dialog.getByRole('button', { name: 'Save', exact: true }));
+  await expect(dialog).toHaveCount(0);
+  await expect(fixture.row(name)).toContainText('*792');
+  await chooseDtmfAction(page, fixture.row(name), 'Edit');
+  const edited = page.getByRole('dialog', { name: 'Edit Command', exact: true });
+  await expect(edited.getByRole('combobox', { name: 'Macro', exact: true })).toHaveValue('item:' + macro.key);
+});
 
 test('a stale DTMF modal save retains edited digits until Discard', async ({ page }) => {
   const key = 'local-command';

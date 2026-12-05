@@ -717,6 +717,31 @@ test("Home omits feed controls when the controller offers no status snapshot", a
   await expect(cpuReading(page)).toHaveText("Unavailable");
 });
 
+test("leaving Home detaches the retired status socket before returning to a fresh feed", async ({ page }) => {
+  const { streams } = await liveStatus(page, source => source === "stream" ? 61 : 15);
+  await page.addInitScript(() => {
+    const NativeWebSocket = window.WebSocket;
+    window.statusSockets = [];
+    window.WebSocket = class extends NativeWebSocket {
+      constructor(target, protocols) {
+        super(target, protocols);
+        if (protocols === "rptadv.status.v1") window.statusSockets.push(this);
+      }
+    };
+  });
+  await page.goto("/");
+  await expect(cpuReading(page)).toHaveText(/61.*%/);
+  await expect.poll(() => streams.length).toBe(1);
+  await openNavigationPage(page, "Settings", "Application Settings");
+  await expect.poll(() => page.evaluate(() => {
+    const retired = window.statusSockets[0];
+    return retired?.readyState >= WebSocket.CLOSING && !retired.onmessage && !retired.onclose;
+  })).toBe(true);
+  await page.goBack();
+  await expect.poll(() => streams.length).toBe(2);
+  await expect(cpuReading(page)).toHaveText(/61.*%/);
+});
+
 test("a missing selected-port snapshot clears held status and leaves the surviving port selectable", async ({ page }) => {
   const { streams, retire } = await aggregateStatus(page);
   const main = page.getByRole("main");

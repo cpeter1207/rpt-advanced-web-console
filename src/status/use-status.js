@@ -39,7 +39,6 @@ export function useStatus({
     let socket;
 
     function update(next, refreshedAt) {
-      if (controller.signal.aborted) return;
       setState((current) => {
         const scoped = current.key === key ? current : empty;
         let held = scoped.held;
@@ -85,7 +84,6 @@ export function useStatus({
       const consume = statusStream(selection);
       let latest;
       const lost = (event) => {
-        if (socket !== connection || controller.signal.aborted) return;
         closeSocket();
         if (event?.code === 1008 && event.reason === 'authorization_expired') endSession();
         else retry();
@@ -93,7 +91,6 @@ export function useStatus({
       connection.onclose = lost;
       // A socket failure also triggers close, which carries any server reason.
       connection.onmessage = ({ data }) => {
-        if (socket !== connection || controller.signal.aborted) return;
         let next;
         try {
           next = consume(JSON.parse(data));
@@ -187,9 +184,9 @@ export function useStatus({
     update({ phase: 'loading', telemetryFault: null });
     connect();
     return () => {
+      closeSocket();
       controller.abort();
       clearTimeout(timer);
-      closeSocket();
     };
   }, [generation, key, selectionKey, snapshotHref, streamHref, portId, onPortRemoved, isConfiguredPort, refreshPorts]);
 

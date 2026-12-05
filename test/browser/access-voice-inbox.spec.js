@@ -788,7 +788,7 @@ test('Messages clears a genuine audio failure when the same player can play agai
   await expect.poll(() => audio.evaluate(element => element.currentTime)).toBeGreaterThan(0);
   await expect(failure).toHaveCount(0);
   await audio.evaluate(element => element.pause());
-  await player.getByRole('button', { name: 'Close', exact: true }).press('Escape');
+  await player.getByRole('button', { name: 'Close', exact: true }).press('Enter');
   await expect(player).toHaveCount(0);
   await panel.getByRole('button', { name: 'Close mailbox', exact: true }).press('Enter');
 });

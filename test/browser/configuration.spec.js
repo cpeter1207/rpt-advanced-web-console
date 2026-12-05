@@ -543,6 +543,7 @@ test('General Settings uploads paired voice files in conditional chunks and remo
   const modelBytes = Buffer.alloc(chunkSize + 3, 0x32);
   const modelConfig = { audio: { sample_rate: 22050 } };
   const firstChunk = Promise.withResolvers();
+  const lastChunk = Promise.withResolvers();
   const writes = [];
   let uploaded;
   let offset = 0;
@@ -572,7 +573,7 @@ test('General Settings uploads paired voice files in conditional chunks and remo
     if (validator !== etag()) return route.fulfill({ status: 412, json: {} });
     if (method === 'PATCH') {
       if (body[0]?.value !== offset) return route.fulfill({ status: 409, json: {} });
-      if (offset === 0) await firstChunk.promise;
+      await (offset === 0 ? firstChunk : lastChunk).promise;
       offset += Buffer.from(body[1].value, 'base64').length;
       uploaded = { ...uploaded, ready: offset === modelBytes.length };
       return route.fulfill({ headers: { ETag: etag() }, json: uploaded });
@@ -602,15 +603,23 @@ test('General Settings uploads paired voice files in conditional chunks and remo
   await settings.setInputFiles({ name: modelFile + '.json', ...sidecar });
   await expect(upload).toBeEnabled();
   expect(writes).toHaveLength(0);
+  const progress = dialog.getByRole('progressbar');
   try {
     await upload.press('Enter');
-    await expect(dialog.getByRole('progressbar')).toBeVisible();
+    await expect(progress).toBeVisible();
+    await expect(progress).toHaveJSProperty('max', modelBytes.length);
+    await expect(progress).toHaveJSProperty('value', 0);
     await expect(dialog.getByRole('button', { name: 'Close', exact: true })).toBeDisabled();
     await page.keyboard.press('Escape');
-    await expect(dialog.getByRole('progressbar')).toBeVisible();
+    await expect(progress).toBeVisible();
+    firstChunk.resolve();
+    await expect(progress).toHaveJSProperty('value', chunkSize);
+    await expect(progress).toHaveJSProperty('max', modelBytes.length);
   } finally {
     firstChunk.resolve();
+    lastChunk.resolve();
   }
+  await expect(progress).toHaveCount(0);
   const table = dialog.getByRole('table', { name: 'Uploaded speech models', exact: true });
   const added = table.getByRole('row').filter({ has: page.getByRole('rowheader', { name: modelName, exact: true }) });
   await expect(added).toBeVisible();

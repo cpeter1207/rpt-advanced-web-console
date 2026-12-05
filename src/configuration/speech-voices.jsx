@@ -36,16 +36,16 @@ function VoiceManager({ api, entry, catalog, close, t }) {
   const [inputVersion, setInputVersion] = useState(0);
   const work = useRef(null);
   useEffect(() => () => work.current?.abort(), []);
-  const run = async (operation, runTask) => {
+  const run = async (activity, runTask) => {
     const controller = new AbortController();
     work.current = controller;
     setError(null);
-    setPending({ operation, sent: 0 });
+    setPending(activity);
     try {
       await runTask(controller.signal);
     } catch (failure) {
       if (!controller.signal.aborted) {
-        setError(failure.status === 409 && operation === 'remove'
+        setError(failure.status === 409 && activity.operation === 'remove'
           ? 'config-speech-voice-in-use' : 'config-speech-voice-operation-failed');
       }
     } finally {
@@ -56,7 +56,7 @@ function VoiceManager({ api, entry, catalog, close, t }) {
     }
   };
 
-  const upload = () => void run('upload', async signal => {
+  const upload = () => void run({ operation: 'upload', sent: 0, total: model.size }, async signal => {
     const modelConfig = JSON.parse(await config.text());
     const { collection } = catalog;
     let draft = await api.write(entry, collection, 'POST', { signal, body: {
@@ -71,7 +71,7 @@ function VoiceManager({ api, entry, catalog, close, t }) {
         { op: 'test', path: '/offset', value: offset },
         { op: 'add', path: '/chunk', value: base64Bytes(chunk) },
       ] });
-      setPending({ operation: 'upload', sent: offset + chunk.byteLength });
+      setPending(current => ({ ...current, sent: offset + chunk.byteLength }));
     }
     if (draft.body?.ready !== true) throw new Error('model_upload_unfinished');
     setModel(null);
@@ -79,7 +79,7 @@ function VoiceManager({ api, entry, catalog, close, t }) {
     setInputVersion(version => version + 1);
   });
 
-  const removeModel = voice => void run('remove', async signal => {
+  const removeModel = voice => void run({ operation: 'remove' }, async signal => {
     const memberUrl = api.links({ body: voice, url: catalog.collection.url }, 'self')[0];
     if (!memberUrl) throw new Error('model_missing');
     const member = await api.get(memberUrl, { signal });
@@ -104,7 +104,7 @@ function VoiceManager({ api, entry, catalog, close, t }) {
       <button type="button" disabled={!matches || !model.size} onClick={upload}>{t('config-speech-upload')}</button>
     </fieldset>}
     {pending?.operation === 'upload' && <progress aria-label={t('config-speech-upload-progress')}
-      value={pending.sent} max={model?.size ?? 1} />}
+      value={pending.sent} max={pending.total} />}
     {error && <p role="alert">{t(error)}</p>}
     {managed?.length > 0 && <table>
       <caption>{t('config-speech-managed-models')}</caption>

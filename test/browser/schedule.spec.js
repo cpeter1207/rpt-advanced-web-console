@@ -1042,7 +1042,7 @@ test('adding an end time requires its end macro before a scheduled event can be 
   ] }]);
 });
 
-test('saving an inherited schedule event posts only the changed root-level boundary on the port', async ({ page }) => {
+for (const schemaStyle of ['inline', 'linked']) test(`an inherited event posts only the changed boundary with the ${schemaStyle} schema`, async ({ page }) => {
   const owner = api + 'configuration/ports/' + port + '/';
   const collection = owner + 'schedule/events/';
   const effective = url => url.replace('/configuration/', '/effective/');
@@ -1055,6 +1055,7 @@ test('saving an inherited schedule event posts only the changed root-level bound
   const start = { at, macro: 'notice' };
   const profile = api + 'profiles/event/';
   const schema = api + 'schemas/event/';
+  const createSchema = api + 'schemas/event-collection-create/';
   const openapi = api + 'openapi.json';
   const media = 'application/hal+json';
   const event = { ...$defs.event, title: 'event', $defs: { eventStartBoundary: $defs.eventStartBoundary,
@@ -1062,6 +1063,9 @@ test('saving an inherited schedule event posts only the changed root-level bound
       replacementGroupKeys: $defs.replacementGroupKeys } };
   const create = { ...event, title: 'event-collection-create',
     properties: { ...event.properties, key: { type: 'string' } }, required: ['key'] };
+  const { $defs: definitions, ...createProfile } = create;
+  const linkedCreate = { title: create.title, $ref: '#/$defs/createEvent',
+    $defs: { ...definitions, createEvent: createProfile } };
   const writes = [];
   let created = false;
   const revision = () => created ? 'schedule-2' : 'schedule-1';
@@ -1072,10 +1076,11 @@ test('saving an inherited schedule event posts only the changed root-level bound
     [site]: { configuration: { name: 'Fixture station' }, _links: { 'rpt:events': link(events) } },
     [profile]: { profile: 'event', _links: { describedby: link(schema) } },
     [schema]: event,
+    [createSchema]: linkedCreate,
     [openapi]: { servers: [{ url: api }], paths: {
       '/configuration/ports/{port}/schedule/events/': {
         get: {}, post: { parameters: [{ name: 'If-Match', in: 'header', required: true, schema: { type: 'string' } }],
-          requestBody: { content: { [media]: { schema: create } } } },
+          requestBody: { content: { [media]: { schema: schemaStyle === 'inline' ? create : { $ref: createSchema } } } } },
       },
       '/configuration/ports/{port}/schedule/events/{member}/': { get: {}, patch: {
         parameters: [{ name: 'If-Match', in: 'header', required: true, schema: { type: 'string' } }],

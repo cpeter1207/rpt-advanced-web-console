@@ -166,21 +166,32 @@ test('port Station can edit and remove a mailbox while dummy, blank, and changed
   await expect(table.getByRole('rowheader', { name: '8421' })).toHaveCount(0);
 });
 
-test('a mailbox PIN schema with only a pattern keeps bounds and preserves leading zeros', async ({ page }) => {
+test('mailbox creation enforces callsign length and preserves a pattern-only PIN', async ({ page }) => {
   const writes = await installMailboxes(page);
   const advertised = structuredClone(create);
-  advertised.properties.configuration.properties.pin = { type: 'string', writeOnly: true, pattern: '^[0-9]{4,32}$' };
+  const fields = advertised.properties.configuration;
+  fields.properties.pin = { type: 'string', writeOnly: true, pattern: '^[0-9]{4,32}$' };
+  fields.properties.callsign.minLength = 3;
+  fields.required.push('pin');
   await page.route('**' + createUrl, route => route.fulfill({ json: advertised }));
   await page.goto('/');
   const panel = await openNavigationPage(page, 'Station', 'Mailboxes');
   await panel.getByRole('button', { name: 'Add mailbox', exact: true }).press('Enter');
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('Mailbox number', { exact: true }).fill('0512');
-  await dialog.getByLabel('Callsign', { exact: true }).fill('N0NEW');
+  const callsign = dialog.getByLabel('Callsign', { exact: true });
   await dialog.getByLabel('First name', { exact: true }).fill('Alex');
   const pin = dialog.getByLabel('PIN', { exact: true });
   const save = dialog.getByRole('button', { name: 'Save', exact: true });
   await expect(pin).toHaveAttribute('maxlength', '32');
+  await expect(pin).toHaveValue('');
+  await callsign.pressSequentially('N0');
+  await pin.fill('0042');
+  await save.press('Enter');
+  await expect(dialog.getByRole('alert')).toContainText(/Enter at least .*3.* characters\./);
+  expect(writes).toEqual([]);
+
+  await callsign.fill('N0NEW');
   await pin.fill('042');
   await save.press('Enter');
   await expect(dialog.getByRole('alert')).toContainText(/Enter .*4.* to .*32.* digits\./);

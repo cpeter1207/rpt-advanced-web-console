@@ -3540,6 +3540,26 @@ test('Radio does not expose DTMF without an advertised text input and keeps rig 
   ]);
 });
 
+test('Radio keeps entered DTMF when the controller reply has no operation receipt', async ({ page }) => {
+  await installPortManagement(page, undefined, { dtmf: true });
+  const requestReceived = Promise.withResolvers();
+  await page.route(url => url.pathname.startsWith(requestPath), route => {
+    const request = route.request();
+    if (request.method() !== 'PUT') return route.fallback();
+    requestReceived.resolve(request.postDataJSON().configuration.action);
+    return route.fulfill({ json: { _links: { self: link(new URL(request.url()).pathname) } } });
+  });
+  await page.goto('/?port=' + portId);
+  const digits = page.getByRole('textbox', { name: 'DTMF sequence', exact: true });
+  const send = page.getByRole('button', { name: 'Send DTMF', exact: true });
+  await digits.fill('*70#');
+  await send.click();
+  expect(await requestReceived.promise).toEqual({ action: 'execute_dtmf', digits: '*70#' });
+  await expect(send).toBeEnabled();
+  await expect(digits).toHaveValue('*70#');
+  await expect(page.getByRole('region', { name: 'DTMF', exact: true }).getByText(/Operation state/)).toHaveCount(0);
+});
+
 test('Radio retries busy DTMF submissions using the same operation without a warning', async ({ page }) => {
   const { operations } = await installPortManagement(page, undefined, { dtmf: true });
   const writes = [];

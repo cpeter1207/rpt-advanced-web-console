@@ -375,6 +375,13 @@ test("PTT ramps the outgoing audio over one frame and sends RTP only while keyed
       createGain() {
         const node = super.createGain()
         if (!this.microphoneSource) return node
+        // Measure the transmit gain against a stable reference on the same
+        // clock and confirm the actual microphone input separately.
+        const referenceLevel = 0.25
+        const reference = this.createConstantSource()
+        reference.offset.value = referenceLevel
+        reference.connect(node)
+        reference.start()
         const set = node.gain.setValueAtTime.bind(node.gain)
         const ramp = node.gain.linearRampToValueAtTime.bind(node.gain)
         let start
@@ -390,7 +397,8 @@ test("PTT ramps the outgoing audio over one frame and sends RTP only while keyed
           "class PttProbe extends AudioWorkletProcessor { process(inputs) { " +
           "const samples = inputs[0]?.[0]; const microphone = inputs[1]?.[0]; " +
           "const microphoneActive = microphone?.some(sample => Math.abs(sample) > 0.02) ?? false; " +
-          "if (samples) this.port.postMessage({ currentFrame, sampleRate, samples, microphoneActive }); " +
+          `const levels = samples?.map((sample, i) => sample / (${referenceLevel} + (microphone?.[i] ?? 0))); ` +
+          "if (levels) this.port.postMessage({ currentFrame, sampleRate, levels, microphoneActive }); " +
           "return true; } } registerProcessor('ptt-probe', PttProbe);",
         ], { type: "text/javascript" }))
         void this.audioWorklet.addModule(worklet).then(() => {
@@ -436,11 +444,16 @@ test("PTT ramps the outgoing audio over one frame and sends RTP only while keyed
     await expect.poll(async () => (await packets()).received).toBeGreaterThanOrEqual(before.received + 10)
     return packets()
   }
-  await expect.poll(receivePeak).toBeGreaterThan(0.01)
-  const receiveLevel = await receivePeak()
   const beforeTalk = await packets()
   expect(beforeTalk.transmitted).toBe(0)
   expect((await afterReceiveWindow(beforeTalk)).transmitted).toBe(0)
+  // Keep the actual ready sample from the 0.04-amplitude remote fixture.
+  // A separate read during codec startup can use a partial frame as baseline.
+  let receiveLevel
+  await expect.poll(async () => {
+    receiveLevel = await receivePeak()
+    return receiveLevel
+  }).toBeGreaterThan(0.025)
 
   await holdKey(page, talk)
   await expect.poll(async () => (await state()).requests.length).toBe(1)
@@ -451,7 +464,7 @@ test("PTT ramps the outgoing audio over one frame and sends RTP only while keyed
   await page.waitForFunction(() => window.pttSamples.at(-1)?.microphoneActive)
   expect(await page.evaluate(() => window.pttEnvelope)).toEqual([])
   expect(await page.evaluate(() => Math.max(...window.pttSamples.slice(-4)
-    .flatMap(({ samples }) => Array.from(samples, Math.abs))))).toBe(0)
+    .flatMap(({ levels }) => Array.from(levels, Math.abs))))).toBe(0)
   expect((await state()).captureOptions).toEqual([{ audio: captureAudio }])
 
   await page.evaluate(() => window.radioFixture.observe())
@@ -464,7 +477,7 @@ test("PTT ramps the outgoing audio over one frame and sends RTP only while keyed
   const renderedLatestRamp = () => {
     const envelope = window.pttEnvelope.at(-1)
     const chunk = window.pttSamples.at(-1)
-    return chunk && (chunk.currentFrame + chunk.samples.length) / chunk.sampleRate >= envelope.end
+    return chunk && (chunk.currentFrame + chunk.levels.length) / chunk.sampleRate >= envelope.end
   }
   await page.waitForFunction(renderedLatestRamp)
   await page.keyboard.up("Enter")
@@ -480,23 +493,27 @@ test("PTT ramps the outgoing audio over one frame and sends RTP only while keyed
   expect(drained.transmitted).toBeGreaterThanOrEqual(heldEnd.transmitted)
   expect((await afterReceiveWindow(drained)).transmitted).toBe(drained.transmitted)
   await expect.poll(async () => (await receivePeak()) / receiveLevel).toBeCloseTo(1, 0)
-  const [rising, falling] = await page.evaluate(() => {
-    const sampleAt = time => {
-      for (const { currentFrame, sampleRate, samples } of window.pttSamples) {
-        const index = Math.round(time * sampleRate) - currentFrame
-        if (index >= 0 && index < samples.length) return samples[index]
+  const transitions = await page.evaluate(() => window.pttEnvelope.map(({ gain, end, duration }) => {
+    // The audio thread may receive automation after the start of its nominal
+    // interval. Find distinct intermediate levels in the rendered window.
+    const targets = gain === 1 ? [0.25, 0.5, 0.75] : [0.75, 0.5, 0.25]
+    const times = []
+    for (const { currentFrame, sampleRate, levels } of window.pttSamples) {
+      const first = Math.max(0, Math.ceil((end - duration) * sampleRate) - currentFrame)
+      const last = Math.min(levels.length, Math.floor(end * sampleRate) - currentFrame + 1)
+      for (let index = first; index < last; index++) {
+        if (Math.abs(levels[index] - targets[times.length]) < 0.03) {
+          times.push((currentFrame + index) / sampleRate)
+          if (times.length === targets.length) return times
+        }
       }
-      return null
     }
-    return window.pttEnvelope.map(({ end }) => [0.25, 0.50, 0.70].map(progress => sampleAt(end - 0.020 * (1 - progress))))
-  })
-  expect([...rising, ...falling]).not.toContain(null)
-  expect(rising[0]).toBeGreaterThan(0)
-  expect(rising[1]).toBeGreaterThan(rising[0])
-  expect(rising[2]).toBeGreaterThan(rising[1])
-  expect(falling[0]).toBeGreaterThan(falling[1])
-  expect(falling[1]).toBeGreaterThan(falling[2])
-  expect(falling[2]).toBeGreaterThan(0)
+    return times
+  }))
+  for (const times of transitions) {
+    expect(times).toHaveLength(3)
+    expect(times[2] - times[0]).toBeGreaterThan(0.001)
+  }
 })
 
 test("keyboard playback volume changes the receive waveform without native volume support", async ({ page }) => {

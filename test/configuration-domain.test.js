@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
@@ -512,6 +513,32 @@ test('a general-purpose output uses the devices and output pins available to its
   const bindings = profileFields(properties, { source: output }, { profile: 'output', equipment: { devices } });
   assert.match(bindings, /<option value="RTS" selected=""/u);
   assert.doesNotMatch(bindings, /<option value="CTS"/u);
+});
+
+test('an output shows its effective port grants while keeping its hwmon channel editable', () => {
+  const { $defs } = JSON.parse(readFileSync(new URL('../contracts/repeater-management.schema.json', import.meta.url), 'utf8'));
+  const options = {
+    profile: 'output',
+    schema: { type: 'object', $defs, properties: { configuration: $defs.output } },
+    effective: { configuration: { allow_ports: ['east'], deny_ports: ['west'] } },
+    equipment: {
+      ports: [{ key: 'east', title: 'East repeater' }, { key: 'west', title: 'West repeater' }],
+      devices: [{ type: 'serial', device: '/dev/ttyUSB0', pins: [{ pin: 'RTS', directions: ['output'] }] }],
+    },
+  };
+  const source = { type: 'hwmon', device: 'board-fan', channel: 'pwm1' };
+  const output = profileFields($defs.output.properties, { source }, options);
+  const allow = html => html.match(/<legend>allow_ports<\/legend>(.*?)<\/fieldset>/u)?.[1];
+  const deny = output.match(/<legend>deny_ports<\/legend>(.*?)<\/fieldset>/u)?.[1];
+  assert.match(allow(output), /checked=""\/>East repeater/u);
+  assert.match(deny, /checked=""\/>West repeater/u);
+  assert.match(output, /selected="">hwmon<\/option>/u);
+  assert.match(output, /<input type="text"[^>]*value="pwm1"/u);
+  assert.doesNotMatch(output, /config-equipment-pin|<option value="RTS"/u);
+
+  const overridden = profileFields($defs.output.properties, { source, allow_ports: [] }, options);
+  assert.match(allow(overridden), /East repeater/u);
+  assert.doesNotMatch(allow(overridden), /checked=""/u);
 });
 
 test('an optional pin keeps its wire domain and provides a usable label when its catalog is absent', () => {

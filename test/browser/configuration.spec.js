@@ -2749,6 +2749,31 @@ test('a permanent link can connect directly when its group projection is unavail
   expect(groupWrites).toHaveLength(0);
 });
 
+test('a permanent link can use an available group while an inherited group is incomplete', async ({ page }) => {
+  const { groupWrites, operations } = await installPortManagement(page, undefined, {
+    connectionStatus: true, phoneAccount: false, permanentGroups: true,
+  });
+  const groups = portPath + 'permanent-groups/';
+  const inherited = effectivePath(groups) + '7c0d2b28-0701-415e-a05c-b641b3216dbd/';
+  const local = groups + '2b733568-8a34-4d4f-a5a4-f572b4431e82/';
+  await page.route('**' + inherited, route => route.fulfill({
+    json: { key: 'site-net', meta: { configuration_revision: 'fixture-1' } },
+  }));
+
+  await page.goto('/?view=configuration&task=accounts&port=' + portId);
+  await chooseAccountAction(page, 'EchoLink', 'Connect Permanent Link');
+  const dialog = page.getByRole('dialog', { name: 'Connect Permanent Link', exact: true });
+  const group = dialog.getByRole('combobox', { name: 'Link Group', exact: true });
+  await expect(group.getByRole('option')).toHaveText(['No group', 'Local crew']);
+  await group.selectOption({ label: 'Local crew' });
+  await dialog.getByRole('textbox', { name: 'Node number', exact: true }).fill('5712');
+  await dialog.getByRole('button', { name: 'Connect Permanent Link', exact: true }).press('Enter');
+  await expect(dialog.getByText(/Active revision.*fixture-2/)).toBeVisible();
+  expect(groupWrites).toEqual([{ method: 'PATCH', path: local, etag: '"fixture-local-group-1"',
+    body: [{ op: 'add', path: '/configuration/remote_node', value: ['55555', '55554', '3005712'] }] }]);
+  expect(operations).toHaveLength(0);
+});
+
 test('closing a permanent group dialog aborts its pending write without starting a direct link', async ({ page }) => {
   const { groupWrites, operations } = await installPortManagement(page, undefined, {
     connectionStatus: true, phoneAccount: false, permanentGroups: true,
@@ -2756,8 +2781,10 @@ test('closing a permanent group dialog aborts its pending write without starting
   const local = portPath + 'permanent-groups/2b733568-8a34-4d4f-a5a4-f572b4431e82/';
   const started = Promise.withResolvers();
   const release = Promise.withResolvers();
+  let attempts = 0;
   await page.route('**' + local, async route => {
     if (route.request().method() !== 'PATCH') return route.fallback();
+    attempts++;
     started.resolve(route.request());
     await release.promise;
     return route.abort();
@@ -2774,6 +2801,7 @@ test('closing a permanent group dialog aborts its pending write without starting
     const request = await started.promise;
     const canceled = page.waitForEvent('requestfailed', event => event === request);
     await expect(submit).toBeDisabled();
+    await submit.evaluate(button => button.form.requestSubmit());
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     await canceled;
@@ -2781,6 +2809,7 @@ test('closing a permanent group dialog aborts its pending write without starting
     release.resolve();
   }
   await expect(accountMenu(page.getByRole('main'), 'EchoLink')).toBeFocused();
+  expect(attempts).toBe(1);
   expect(groupWrites).toHaveLength(0);
   expect(operations).toHaveLength(0);
 });
@@ -2864,7 +2893,7 @@ test('account-wide link actions target the account protocol and update from the 
   const submit = confirm.getByRole('button', { name: 'Disconnect All', exact: true });
   try {
     await expect(submit).toBeDisabled();
-    await submit.press('Enter');
+    await submit.evaluate(button => button.form.requestSubmit());
     expect(operations).toHaveLength(0);
   } finally {
     ownerResponse.resolve();

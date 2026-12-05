@@ -53,7 +53,7 @@ test('Station Equipment keeps port context while opening the shared input collec
   await expect.poll(() => requests).toEqual([input, portAlarms]);
 });
 
-async function installDeviceSettings(page) {
+async function installDeviceSettings(page, serialDevice = '/dev/ttyUSB0') {
   const devices = site + 'devices/';
   const serial = devices + 'adecd507-027c-4d8c-9fc7-a4e5c3ad3de6/';
   const parallelMember = devices + 'f470ecc7-ebe4-4598-abb2-72efa089bbc1/';
@@ -81,7 +81,7 @@ async function installDeviceSettings(page) {
     } },
   } });
   await page.route('**' + serial, route => route.fulfill({ headers: { ETag: '"serial-1"' }, json: {
-    key: 'serial-legacy', configuration: { type: 'serial', device: '/dev/ttyUSB0', baud: 9600 },
+    key: 'serial-legacy', configuration: { type: 'serial', device: serialDevice, baud: 9600 },
     _links: { self: link(serial), profile: serialProfile.relation },
   } }));
   await page.route('**' + parallelMember, route => route.fulfill({ headers: { ETag: '"parallel-2"' }, json: {
@@ -142,6 +142,23 @@ test('Device Settings lists discovered and disconnected devices and opens device
   await expect(dialog.getByRole('spinbutton', { name: 'Base address', exact: true })).toHaveValue('632');
   await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
   expect(writes).toHaveLength(1);
+});
+
+test('Device Settings opens a disconnected serial device with a generic label for an opaque selector', async ({ page }) => {
+  const serialDevice = '/dev/serial/by-id/usb-USB_UART_25d5813b-610c-46e9-9a28-3793292f2b4c-if00-port0';
+  await installDeviceSettings(page, serialDevice);
+  await page.goto('/?view=configuration&task=devices');
+  const table = page.getByRole('table', { name: 'Device Settings', exact: true });
+  const row = table.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'Device', exact: true }) });
+  await expect(row).toContainText('Serial');
+  await expect(row).toContainText('Unavailable');
+
+  const configure = row.getByRole('button', { name: homeActionName('Device', 'Configure') });
+  await configure.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Configure \u2068Device Settings\u2069', exact: true });
+  await expect(dialog.getByRole('spinbutton', { name: 'Baud rate' })).toHaveValue('9600');
+  await dialog.getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(configure).toBeFocused();
 });
 
 test('leaving Device Settings discards an unsaved device draft before returning', async ({ page }) => {

@@ -152,6 +152,62 @@ for (const control of ["port card", "expanded radio pane"]) {
   })
 }
 
+test("signing out on Home cancels a pending radio before signing back in", async ({ page }) => {
+  await installRadio(page)
+  const requested = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const answered = Promise.withResolvers()
+  const status = "/api/v1/status/ports/" + port + "/"
+  let offers = 0
+  page.on("request", request => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === collection) offers++
+  })
+  await page.route("**" + status, async route => {
+    requested.resolve()
+    await release.promise
+    try {
+      await route.fallback()
+    } finally {
+      answered.resolve()
+    }
+  }, { times: 1 })
+  await page.route(url => url.pathname === "/oauth2/sign_out", route => route.fulfill({ status: 204 }))
+  await page.route(url => url.pathname === "/oauth2/start", route => {
+    expect(new URL(route.request().url()).searchParams.get("rd")).toBe("/")
+    return route.fulfill({ status: 302, headers: { Location: "/" } })
+  })
+  const connect = async () => {
+    const card = await openHomePortActions(page)
+    await card.getByRole("menuitem", { name: homeActionName("2 m repeater", "Connect to") }).press("Enter")
+  }
+  try {
+    await page.goto("/")
+    test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
+    await connect()
+    await requested.promise
+    const canceled = page.waitForEvent("requestfailed", request => new URL(request.url()).pathname === status)
+    const station = page.getByRole("banner")
+    await station.getByRole("button", { name: "Sign out", exact: true }).press("Enter")
+    const signIn = station.getByRole("button", { name: "Sign in", exact: true })
+    await expect(signIn).toBeVisible()
+    await canceled
+    release.resolve()
+    await answered.promise
+    await expect(page.getByRole("group", { name: "2 m repeater", exact: true })).toHaveCount(0)
+    expect(offers).toBe(0)
+
+    await signIn.press("Enter")
+    await expect(homeHeading(page)).toHaveText("River County Radio")
+    await expect(radioButton(page, "Push to Talk")).toBeDisabled()
+    expect(offers).toBe(0)
+    await connect()
+    await expect(radioButton(page, "Push to Talk")).toBeEnabled()
+    expect(offers).toBe(1)
+  } finally {
+    release.resolve()
+  }
+})
+
 test("Home roster refresh preserves an active radio until its port is removed", async ({ page }) => {
   await installRadio(page)
   const other = "1c8c415a-5808-48a6-a725-9cfe6c69ac21"

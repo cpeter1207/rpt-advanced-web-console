@@ -181,6 +181,32 @@ test('a rejected scan list write keeps the edited priority for an explicit retry
   expect(calls).toEqual(expected);
 });
 
+test('an accepted scan-list save blocks more changes until its settings can be read', async ({ page }) => {
+  const calls = await scanLists(page);
+  let readable = false;
+  await page.route('**' + target, route => {
+    if (route.request().method() !== 'GET' || !calls.length || readable) return route.fallback();
+    return route.fulfill({ status: 503, json: { error: 'unavailable' } });
+  });
+  const dialog = await listAction(page, 'regional', 'Edit');
+  await dialog.getByRole('spinbutton', { name: 'Priority', exact: true }).fill('1');
+  await save(dialog).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText('The saved settings could not be read. Refresh them before making another change.')).toBeVisible();
+
+  await expect(actions(page, 'regional')).toBeDisabled();
+  await expect(addList(page)).toBeDisabled();
+  readable = true;
+  const refresh = page.getByRole('button', { name: 'Read saved settings', exact: true });
+  await refresh.press('Enter');
+  await expect(refresh).toHaveCount(0);
+  await expect(actions(page, 'regional')).toBeEnabled();
+  await expect(row(page, 'regional').getByRole('cell').nth(2)).toHaveText('1');
+  expect(calls).toEqual([{ etag: '"scans-draft"', patch: [
+    { op: 'replace', path: '/configuration/regional/priority', value: 1 },
+  ] }]);
+});
+
 test('clearing a scan priority override restores the site value after saving the modal', async ({ page }) => {
   const calls = await scanLists(page, 4);
   const dialog = await listAction(page, inheritedName, 'Edit');

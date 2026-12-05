@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from './runner.js';
+import { setField } from '../../src/configuration/authoring.js';
 import { homeActionName, installFixture, openConfigurationTask, openNavigationPage, port } from './fixture.js';
 
 const api = '/api/v1';
@@ -319,14 +320,16 @@ test('shared input editor saves device pins and access rules using exact port ke
   const otherPort = 'd668d486-c0d6-4a82-a2a2-30f1d7d2c3c4';
   const other = selected.replace(port, otherPort);
   const ports = api + '/configuration/ports/';
-  const source = {
-    type: 'object', properties: { type: { type: 'string', enum: ['gpiod', 'parallel', 'interface'] },
-      device: { type: 'string' }, pin: { type: 'string' }, line: { type: 'string' },
-      node: { type: 'string' }, property: { type: 'string' } },
-  };
-  const portList = { type: 'array', items: { type: 'string' } };
-  const member = profile('input', resourceSchema('input', { source, allow_ports: portList, deny_ports: portList }));
+  const { source, allow_ports, deny_ports } = $defs.input.properties;
+  const member = profile('input', {
+    ...resourceSchema('input', { source, allow_ports, deny_ports }),
+    $defs: { inputSource: $defs.inputSource, nodeName: $defs.nodeName },
+  });
   const writes = [];
+  let configuration = {
+    source: { type: 'parallel', device: '/dev/parport0', pin: '10' }, allow_ports: ['two-METERS / north', 'retired-port'],
+    deny_ports: [],
+  };
   await installFixture(page, { resources: {
     [api + '/']: { _links: { 'rpt:site': link(site), 'rpt:ports': link(ports), describedby: link(health) } },
     [ports]: { _links: { item: [link(selected), link(other)] } },
@@ -345,13 +348,15 @@ test('shared input editor saves device pins and access rules using exact port ke
   } });
   await page.route('**' + item, route => {
     if (route.request().method() === 'PATCH') {
-      writes.push(route.request().postDataJSON());
-      return route.fulfill({ status: 202, json: { desired_revision: 'input-2' } });
+      const patch = route.request().postDataJSON();
+      writes.push(patch);
+      for (const { op, path, value } of patch) {
+        configuration = setField(configuration, path.split('/').slice(2), op === 'remove' ? undefined : value);
+      }
+      return route.fulfill({ status: 202, json: { desired_revision: 'input-' + (writes.length + 1) } });
     }
-    return route.fulfill({ headers: { ETag: '"equipment-1"' }, json: { key: 'door', configuration: {
-      source: { type: 'parallel', device: '/dev/parport0', pin: '10' }, allow_ports: ['two-METERS / north', 'retired-port'],
-      deny_ports: [],
-    }, _links: { self: link(item), profile: member.relation } } });
+    return route.fulfill({ headers: { ETag: '"equipment-' + (writes.length + 1) + '"' },
+      json: { key: 'door', configuration, _links: { self: link(item), profile: member.relation } } });
   });
   await page.goto('/?view=configuration&task=inputs&port=' + port);
   const panel = page.getByRole('main').locator('.workspace-page');
@@ -385,6 +390,21 @@ test('shared input editor saves device pins and access rules using exact port ke
     { op: 'add', path: '/configuration/deny_ports/0', value: 'uhf-West' },
     { op: 'replace', path: '/configuration/source/pin', value: '12' },
   ]]);
+
+  await expect(device).toBeEnabled();
+  await expect(pins).toHaveValue('12');
+  await device.selectOption('');
+  await expect(pins).toHaveCount(0);
+  const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === item
+    && response.request().method() === 'GET' && response.headers().etag === '"equipment-3"');
+  const save = dialog.getByRole('button', { name: 'Save', exact: true });
+  await save.press('Enter');
+  await refreshed;
+  await expect(save).toBeDisabled();
+  await expect(device).toHaveValue('');
+  await expect(main).toBeChecked();
+  await expect(denied.getByRole('checkbox', { name: 'Auxiliary' })).toBeChecked();
+  expect(writes.slice(1)).toEqual([[{ op: 'remove', path: '/configuration/source' }]]);
 });
 
 test('a port alarm override changes only edited fields, leaving the site alarm intact', async ({ page }) => {

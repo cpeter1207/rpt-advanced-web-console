@@ -87,7 +87,6 @@ export function MemoryTable({ value, schema, path, required, context, renderFiel
     if (!saving) setEditor(null);
   };
   const save = async (rows, focus = null) => {
-    if (blocked) return false;
     setSaving(true);
     setFailure(null);
     try {

@@ -15,10 +15,11 @@ const messageDefinitions = { messageTemplate: $defs.messageTemplate, fluentPatte
   decibels: $defs.decibels, frequency: $defs.frequency };
 
 async function editableResource(page, { name, rel, target, collection, key, schema, definitions, configuration,
-  effectiveStatus, effectiveDocument, otherMembers = [], canCreate = false, afterPatch, language }) {
+  effectiveStatus, effectiveDocument, otherMembers = [], canCreate = false, afterPatch, language, speechVoices }) {
   const openapi = api + 'openapi.json';
   const profile = api + 'profiles/' + name + '/';
   const schemaPath = api + 'schemas/' + name + '/';
+  const voiceCatalog = api + 'speech/voices/';
   const section = collection ?? target;
   const effective = target.replace('/configuration/', '/effective/');
   const calls = [];
@@ -28,7 +29,10 @@ async function editableResource(page, { name, rel, target, collection, key, sche
   const roster = collection && { _links: { self: link(collection),
     item: [target, ...additional.map(([href]) => href)].map(link) } };
   await installFixture(page, { resources: {
-    [api]: { _links: { 'rpt:site': link(site), describedby: link(openapi) } },
+    [api]: { _links: { 'rpt:site': link(site), describedby: link(openapi),
+      ...(speechVoices && { 'rpt:speech-voices': link(voiceCatalog) }) } },
+    ...(speechVoices && { [voiceCatalog]: { upload_supported: false, _embedded: { item: speechVoices },
+      _links: { self: link(voiceCatalog) } } }),
     [site]: { configuration: { name: 'Fixture station', ...(language && { language }) }, _links: {
       'rpt:sections': [link(section)], [rel]: link(section),
     } },
@@ -37,6 +41,7 @@ async function editableResource(page, { name, rel, target, collection, key, sche
     [profile]: { profile: name, _links: { describedby: link(schemaPath) } },
     [schemaPath]: form,
     [openapi]: { paths: {
+      ...(speechVoices && { [voiceCatalog]: { get: {} } }),
       ...(canCreate && { [collection]: { get: {}, post: {
         parameters: [{ in: 'header', name: 'If-Match', required: true }],
         requestBody: { content: {
@@ -421,6 +426,39 @@ test('a Message Part can use the General speech level while keeping its other sp
   await panel.getByRole('button', { name: 'Save', exact: true }).press('Enter');
   await expect.poll(() => calls).toEqual([{ etag: '"named-draft"', body: [
     { op: 'remove', path: '/configuration/speech/level_db' },
+  ] }]);
+});
+
+test('a localized Message Part selects an installed model without changing its language forms', async ({ page }) => {
+  const collection = site + 'telemetry/messages/';
+  const key = 'net-welcome-with-voice';
+  const forms = { text: 'The net is starting.', tts: 'The net is starting now.', morse: 'NET START' };
+  const speechVoices = [
+    { id: 'amy', provider: 'sherpa', name: 'Amy', model: '/voices/amy.onnx', ready: true },
+    { id: 'lessac', provider: 'sherpa', name: 'Lessac', model: '/voices/lessac.onnx', ready: true },
+  ];
+  const calls = await editableResource(page, {
+    name: 'message', rel: 'rpt:messages', collection,
+    target: collection + '71243aed-cc06-435b-9c90-18a53528de52/', key,
+    schema: $defs.message, definitions: messageDefinitions, language: 'en-US', speechVoices,
+    configuration: { locales: { 'en-US': forms, 'fr-FR': { text: 'Le réseau commence.' } },
+      speech: { timing: { speed: 'slow' } } },
+  });
+  await page.goto('/?view=configuration');
+  const parts = await openConfigurationTask(page, 'Station', 'Message Parts');
+  await chooseAccountAction(page, key, 'Edit', parts.getByRole('table', { name: 'Message Parts', exact: true }));
+  const panel = page.getByRole('dialog', { name: key, exact: true });
+  await messageSection(panel, 'Speech').press('Enter');
+  await expect(panel.getByRole('textbox', { name: 'Speech text', exact: true })).toHaveValue(forms.tts);
+  const provider = panel.getByRole('combobox', { name: 'Text-to-speech provider', exact: true });
+  await expect(provider.locator('option:checked')).toHaveText('Use default voice');
+  await provider.selectOption({ label: 'Sherpa' });
+  const model = panel.getByRole('combobox', { name: 'Model', exact: true });
+  await model.selectOption({ label: 'Lessac' });
+  await expect(panel.getByRole('button', { name: 'Manage speech models', exact: true })).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls).toEqual([{ etag: '"named-draft"', body: [
+    { op: 'add', path: '/configuration/speech/model', value: speechVoices[1].model },
   ] }]);
 });
 

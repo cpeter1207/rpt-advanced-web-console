@@ -38,7 +38,7 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
   normalizeAudio = value => value, configuredPort = false, beforePortRead, denyAudioWrite = false, generalRadio = false, changeRadioAfterSiteWrite = false,
   uncertainAudioWrite = false, beforeAudioReceipt, receiptRevision, portReceiptLocation,
   removePortOnInterfaceSave = false, interfaceTxAssignments = false, generalTelemetry = false,
-  speechVoices, uploadSpeechModels = false, multiport, factoryProfiles, factoryRadio } = {}) {
+  speechVoices, discoverSpeechVoices = true, uploadSpeechModels = false, multiport, factoryProfiles, factoryRadio } = {}) {
   const calls = [];
   let revision = 1;
   const site = { name: 'Fixture station', ...(multiport != null && { multiport }) };
@@ -119,7 +119,7 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
   const metadata = () => ({ configuration_revision: 'fixture-' + revision });
   const resources = {
     [mount + '/']: () => ({ _links: { 'rpt:site': link(sitePath), 'rpt:ports': link(portsPath), describedby: link('openapi.json'),
-      ...(speechVoices && { 'rpt:speech-voices': link(speechVoicesPath) }),
+      ...(speechVoices && discoverSpeechVoices && { 'rpt:speech-voices': link(speechVoicesPath) }),
     } }),
     ...(speechVoices && {
       [speechVoicesPath]: () => ({ upload_supported: false,
@@ -454,23 +454,34 @@ test('General Settings filters installed voices by provider and saves one teleme
   await expect(voice.locator('option:checked')).toHaveText('SLT');
 });
 
-for (const readable of [true, false]) {
-  test((readable ? 'an empty' : 'an inaccessible') + ' speech catalog leaves other telemetry settings editable', async ({ page }) => {
-    const calls = await installAuthoring(page, { generalTelemetry: true, speechVoices: installedSpeechVoices });
-    await page.route('**' + speechVoicesPath, route => readable
-      ? route.fulfill({ json: { _links: { self: link(speechVoicesPath) }, upload_supported: false } })
-      : route.fulfill({ status: 403, json: { error: 'forbidden' } }));
-    const catalog = page.waitForResponse(response => new URL(response.url()).pathname === speechVoicesPath);
+for (const catalogState of ['empty', 'inaccessible', 'unadvertised']) {
+  test('The ' + catalogState + ' speech catalog leaves other telemetry settings editable', async ({ page }) => {
+    const calls = await installAuthoring(page, {
+      generalTelemetry: true, speechVoices: installedSpeechVoices, discoverSpeechVoices: catalogState !== 'unadvertised',
+    });
+    const catalogRequests = [];
+    await page.route('**' + speechVoicesPath, route => {
+      catalogRequests.push(route.request().method());
+      return catalogState === 'inaccessible'
+        ? route.fulfill({ status: 403, json: { error: 'forbidden' } })
+        : route.fulfill({ json: { _links: { self: link(speechVoicesPath) }, upload_supported: false } });
+    });
+    const catalog = catalogState === 'unadvertised' ? null
+      : page.waitForResponse(response => new URL(response.url()).pathname === speechVoicesPath);
     await page.goto('/?view=configuration');
     await catalog;
     const main = page.getByRole('main');
     const provider = main.getByRole('combobox', { name: 'Text-to-speech provider', exact: true });
     const error = main.getByRole('alert').filter({ hasText: 'Could not load installed voices.' });
-    if (readable) {
+    if (catalogState === 'unadvertised') {
+      await expect(error).toHaveCount(0);
+      await expect(provider).toHaveCount(0);
+      await expect(main.getByRole('textbox', { name: 'Speech voice', exact: true })).toHaveValue(installedSpeechVoices[0].model);
+    } else if (catalogState === 'empty') {
       await expect(error).toHaveCount(0);
       await expect(provider.locator('option:checked')).toHaveText('Current controller voice');
     } else await expect(error).toBeVisible();
-    await expect(provider).toBeDisabled();
+    if (catalogState !== 'unadvertised') await expect(provider).toBeDisabled();
     const level = main.getByRole('spinbutton', { name: 'Speech level (dB)', exact: true });
     await level.fill('-3');
     await main.getByRole('button', { name: 'Save', exact: true }).press('Enter');
@@ -478,6 +489,7 @@ for (const readable of [true, false]) {
     expect(calls).toEqual([expect.objectContaining({ method: 'PATCH', pathname: telemetryPath, body: [
       { op: 'replace', path: '/configuration/speech/level_db', value: -3 },
     ] })]);
+    if (catalogState === 'unadvertised') expect(catalogRequests).toHaveLength(0);
   });
 }
 
@@ -554,6 +566,8 @@ test('General Settings uploads paired voice files in conditional chunks and remo
     await upload.press('Enter');
     await expect(dialog.getByRole('progressbar')).toBeVisible();
     await expect(dialog.getByRole('button', { name: 'Close', exact: true })).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(dialog.getByRole('progressbar')).toBeVisible();
   } finally {
     firstChunk.resolve();
   }
@@ -2494,10 +2508,20 @@ test('link dialogs preserve the node number, operating mode and exact network de
     }
     const parameter = dialog.getByLabel(/node number/i);
     const modeField = dialog.getByRole('combobox', { name: 'Operating mode', exact: true });
+    const submit = dialog.getByRole('button', { name: title, exact: true });
     await expect(modeField.locator('option:checked')).toHaveText('Receive and transmit');
     await modeField.selectOption({ label: mode });
+    if (command === 'connect') {
+      for (const invalid of ['0', '4294967296']) {
+        await parameter.fill(invalid);
+        await submit.press('Enter');
+        await expect(dialog.getByRole('alert')).toHaveText('Enter a valid node number for this account.');
+        await expect(parameter).toHaveAttribute('aria-invalid', 'true');
+        expect(operations).toHaveLength(0);
+      }
+    }
     await parameter.fill(node);
-    await dialog.getByRole('button', { name: /^(Connect|Connect Link|Connect Permanent Link)$/i }).press('Enter');
+    await submit.press('Enter');
     await expect(dialog.getByText(/Completed/i)).toBeVisible();
     expect(operations.at(-1)).toMatchObject({
       create: '*', path: expect.stringMatching(new RegExp('^' + requestPath + '[0-9a-f-]{36}/$')),

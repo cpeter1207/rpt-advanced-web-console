@@ -306,7 +306,7 @@ for (const required of [true, false]) {
   });
 }
 
-test('moving a memory down does not reclaim focus after the operator moves away', async ({ page }) => {
+test('a pending memory reorder ignores a repeat press and respects changed focus', async ({ page }) => {
   const calls = await rigFixture(page);
   const started = Promise.withResolvers();
   const release = Promise.withResolvers();
@@ -330,6 +330,10 @@ test('moving a memory down does not reclaim focus after the operator moves away'
     await table.getByRole('menuitem', { name: 'Move down', exact: true }).press('Enter');
     await started.promise;
     await expect(trigger).toBeDisabled();
+    await trigger.scrollIntoViewIfNeeded();
+    const bounds = await trigger.boundingBox();
+    await page.mouse.click(bounds.x + 5, bounds.y + bounds.height / 2);
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false');
     await back.focus();
     await expect(back).toBeFocused();
     expect(calls).toHaveLength(0);

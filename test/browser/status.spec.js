@@ -277,6 +277,10 @@ test("Shows only selected-port public telemetry while audio is playing", async (
   await expect(toast).toHaveCount(0);
   playback("16", "playing", { category: "courtesy" });
   await expect(toast).toHaveText("Courtesy tone");
+  playback("16", "finished", { category: "courtesy" });
+  playback("17", "playing");
+  await expect(toast).toHaveText("Controller message");
+  await expect(heading).toBeFocused();
   await openNavigationPage(page, "Home");
   await expect(toast).toHaveCount(0);
 });

@@ -307,6 +307,22 @@ test("iOS speaker graph failure keeps the original remote stream playable", asyn
   expect(await captures(page)).toBe(1)
 })
 
+test("Audio element allocation failure still leaves native WebRTC playback available", async ({ page }) => {
+  await installIOSPlayback(page)
+  await page.addInitScript(() => {
+    window.Audio = class {
+      constructor() {
+        throw new DOMException("Fixture hidden audio element unavailable", "NotSupportedError")
+      }
+    }
+  })
+  const audio = await connectHome(page)
+  await allowPlayback(page, audio)
+  await expect.poll(() => audio.evaluate(element => element.srcObject?.getAudioTracks()[0]?.readyState)).toBe("live")
+  expect(await page.evaluate(() => window.iosPlayback.attempts.length)).toBe(0)
+  expect(await captures(page)).toBe(1)
+})
+
 test("an explicit speaker gesture resumes a suspended receive graph", async ({ page }) => {
   await installIOSPlayback(page, { requireContextGesture: true })
   const audio = await connectHome(page)

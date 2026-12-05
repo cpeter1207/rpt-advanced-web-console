@@ -165,3 +165,30 @@ test('port Station can edit and remove a mailbox while dummy, blank, and changed
   await expect.poll(() => writes.at(-1).method).toBe('DELETE');
   await expect(table.getByRole('rowheader', { name: '8421' })).toHaveCount(0);
 });
+
+test('a mailbox PIN schema with only a pattern keeps bounds and preserves leading zeros', async ({ page }) => {
+  const writes = await installMailboxes(page);
+  const advertised = structuredClone(create);
+  advertised.properties.configuration.properties.pin = { type: 'string', writeOnly: true, pattern: '^[0-9]{4,32}$' };
+  await page.route('**' + createUrl, route => route.fulfill({ json: advertised }));
+  await page.goto('/');
+  const panel = await openNavigationPage(page, 'Station', 'Mailboxes');
+  await panel.getByRole('button', { name: 'Add mailbox', exact: true }).press('Enter');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Mailbox number', { exact: true }).fill('0512');
+  await dialog.getByLabel('Callsign', { exact: true }).fill('N0NEW');
+  await dialog.getByLabel('First name', { exact: true }).fill('Alex');
+  const pin = dialog.getByLabel('PIN', { exact: true });
+  const save = dialog.getByRole('button', { name: 'Save', exact: true });
+  await expect(pin).toHaveAttribute('maxlength', '32');
+  await pin.fill('042');
+  await save.press('Enter');
+  await expect(dialog.getByRole('alert')).toContainText(/Enter .*4.* to .*32.* digits\./);
+  expect(writes).toEqual([]);
+
+  await pin.fill('0042');
+  await save.press('Enter');
+  await expect.poll(() => writes).toEqual([{ method: 'POST', body: {
+    key: '0512', configuration: { first_name: 'Alex', callsign: 'N0NEW', pin: '0042' },
+  } }]);
+});

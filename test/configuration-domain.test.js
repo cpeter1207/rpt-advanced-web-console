@@ -16,7 +16,7 @@ const app = await createServer({
 after(() => app.close());
 
 // Load the authored JSX with the application's compiler and exercise its domain functions directly.
-const { settingPathFilter } = await app.ssrLoadModule('/src/configuration/tasks.jsx');
+const { settingPathFilter, updateCollectionRoster } = await app.ssrLoadModule('/src/configuration/tasks.jsx');
 const { DeviceTable, EquipmentSourceFields, PortAccessChoices, deviceDefaults, deviceRows, deviceSettingsField, discoveredDevices } =
   await app.ssrLoadModule('/src/configuration/equipment.jsx');
 const { Editor, Feedback, OperationReceipt, editorData, scopeResource } = await app.ssrLoadModule('/src/configuration/resource.jsx');
@@ -63,6 +63,22 @@ test('the Settings workspace leaves categories without a visible editor out of n
     if (previous) Object.defineProperty(globalThis, 'window', previous);
     else delete globalThis.window;
   }
+});
+
+test('a collection edit applies to the current roster or the first visible readback', () => {
+  const original = { body: { key: 'opening-net' } };
+  const published = { body: { key: 'closing-net' } };
+  const latest = { body: { key: 'evening-net' } };
+  const visible = { version: 1, items: [original], projected: [original] };
+  const current = { version: 2, items: [original, latest], projected: [latest] };
+  const afterSave = roster => ({ items: [...roster.items, published] });
+  assert.deepEqual(updateCollectionRoster(undefined, visible, afterSave), {
+    version: 1, items: [original, published], projected: [original],
+  });
+  assert.deepEqual(updateCollectionRoster(current, visible, afterSave), {
+    version: 2, items: [original, latest, published], projected: [latest],
+  });
+  assert.deepEqual(current.items, [original, latest]);
 });
 
 test('Settings projections keep interface ownership and timing on their designated pages', () => {

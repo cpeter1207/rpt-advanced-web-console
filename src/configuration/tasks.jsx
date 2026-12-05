@@ -254,6 +254,12 @@ async function projectedMembers(api, collection, signal) {
   }
 }
 
+/** Apply a member edit to the latest roster, starting from the visible readback. */
+export function updateCollectionRoster(current, visible, change) {
+  const roster = current ?? visible;
+  return { ...roster, ...change(roster) };
+}
+
 function CollectionSettings({ resource, task, member, title, api, entry, t, label, scope, visible, onSaved, onMembersReadback,
   onReadback, ...props }) {
   // Mailboxes shadow a complete identity, including its own PIN. They cannot be sparse overrides.
@@ -307,12 +313,11 @@ function CollectionSettings({ resource, task, member, title, api, entry, t, labe
     ? current : refreshed ?? current;
   if (!loaded) return <Progress result={result} t={t} />;
   const readMember = (onReadback || columns) && ((fresh, effective) => {
-    setCurrent(previous => {
-      const roster = previous ?? loaded;
+    setCurrent(previous => updateCollectionRoster(previous, loaded, roster => {
       const projected = roster.projected.filter(item => item.body.key !== fresh.body.key);
       if (effective) projected.push(effective);
-      return { ...roster, projected, items: roster.items.map(item => item.url === fresh.url ? fresh : item) };
-    });
+      return { projected, items: roster.items.map(item => item.url === fresh.url ? fresh : item) };
+    }));
     onReadback?.(fresh);
   });
   const { collection, items, inherited, projected, rowMethods, canCreate } = loaded;
@@ -342,10 +347,9 @@ function CollectionSettings({ resource, task, member, title, api, entry, t, labe
   const changed = target => (receipt, method) => {
     onSaved(receipt, method);
     if (method === 'DELETE') {
-      setCurrent(previous => {
-        const roster = previous ?? loaded;
-        return { ...roster, items: roster.items.filter(item => memberKey(item) !== target) };
-      });
+      setCurrent(previous => updateCollectionRoster(previous, loaded, roster => ({
+        items: roster.items.filter(item => memberKey(item) !== target),
+      })));
     }
     if (target !== newMember && active?.key === target && inheriting) setSelection(target);
     close();
@@ -385,7 +389,7 @@ function CollectionSettings({ resource, task, member, title, api, entry, t, labe
       <label>
         {t('config-task-choose-member')}
         <select value={active.resource.url} onChange={event => {
-          setSelection(named.find(({ resource }) => resource.url === event.target.value)?.key ?? null);
+          setSelection(named.find(({ resource }) => resource.url === event.target.value)?.key);
         }}>
           {named.map(({ resource, title }) => <option value={resource.url} key={resource.url}>{title}</option>)}
         </select>
@@ -490,6 +494,7 @@ function useAutomationReferences(task, api, entry, owner, scope, t, label, onSav
   const macros = options('macros');
   if (task === 'command') return { macros, loadTelemetryOptions };
   const messages = options('messages');
+  const creatable = new Map(Object.entries(references).filter(([, source]) => source?.canCreate));
   const currentMessage = macro => messages.find(message => {
     const selected = macros.find(item => item.key === macro);
     return selected && uses(selected, warningAction(message));
@@ -519,13 +524,12 @@ function useAutomationReferences(task, api, entry, owner, scope, t, label, onSav
   }
   return {
     macros, groups, currentMessage, configureWarning,
-    messages: references.macros.canCreate ? messages : messages.filter(message =>
+    messages: creatable.has('macros') ? messages : messages.filter(message =>
       macros.some(macro => uses(macro, warningAction(message)))),
     create(kind, close, select, fail) {
-      const source = references[kind];
-      if (!source?.canCreate) return;
+      const source = creatable.get(kind);
       const title = t(kind === 'macros' ? 'config-task-add-macro' : 'config-task-add-message');
-      return <SettingsModal title={title} t={t} onClose={close} showClose={false}>
+      return source && <SettingsModal title={title} t={t} onClose={close} showClose={false}>
         <SettingsEditor api={api} entry={entry} resource={source.collection} scope={scope} task={kind}
           title={title} t={t} label={label} create Heading={null} namedMember={{ dismiss: close }} onSaved={async (receipt, method) => {
             onSaved(receipt, method);
@@ -543,7 +547,7 @@ function useAutomationReferences(task, api, entry, owner, scope, t, label, onSav
           }} />
       </SettingsModal>;
     },
-    canCreate(kind) { return references[kind]?.canCreate && (kind !== 'messages' || references.macros.canCreate); },
+    canCreate(kind) { return creatable.has(kind) && (kind !== 'messages' || creatable.has('macros')); },
   };
 }
 

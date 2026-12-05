@@ -139,7 +139,14 @@ for (const control of ["port card", "expanded radio pane"]) {
         ? card.getByRole("button", { name: homeActionName("2 m repeater", "Disconnect from") })
         : radioButton(page, "Disconnect")
       await expect(disconnect).toBeEnabled()
-      await disconnect.press("Enter")
+      if (control === "expanded radio pane") {
+        await disconnect.focus()
+        await disconnect.evaluate(button => {
+          // Two native activations can be queued against the pending button.
+          button.click()
+          button.click()
+        })
+      } else await disconnect.press("Enter")
       await expect(disconnect).toHaveCount(0)
       if (control === "expanded radio pane") await expect(homeHeading(page)).toBeFocused()
       reply.resolve()

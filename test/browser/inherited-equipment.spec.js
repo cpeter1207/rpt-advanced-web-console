@@ -233,6 +233,23 @@ async function openSensor(page, list, label) {
   return editor;
 }
 
+test('a read-only site sensor can be selected and viewed without write controls', async ({ page }) => {
+  const { writes } = await installEquipment(page);
+  await page.goto('/?view=configuration');
+  const list = await openConfigurationTask(page, 'Equipment', 'Sensors');
+  const roster = list.getByRole('combobox', { name: 'Select a member', exact: true });
+  const editor = await openSensor(page, list, outsideName);
+  await expect(roster.locator('option:checked')).toHaveText(outsideName);
+  await expect(editor.getByText('Precision', { exact: true })).toBeVisible();
+  await expect(editor.getByRole('spinbutton', { name: 'Precision', exact: true })).toHaveCount(0);
+  await expect(editor.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
+  await expect(editor.getByRole('button', { name: 'Remove resource', exact: true })).toHaveCount(0);
+  await editor.getByRole('button', { name: 'Close', exact: true }).press('Enter');
+  await expect(editor).toHaveCount(0);
+  await expect(list.getByRole('button', { name: /Edit.*Outside temperature/ })).toBeFocused();
+  expect(writes).toEqual([]);
+});
+
 test('saving an inherited sensor creates a sparse port override and removing it reveals the site settings', async ({ page }) => {
   const { writes } = await installEquipment(page);
   await page.goto('/?view=configuration&port=' + port);

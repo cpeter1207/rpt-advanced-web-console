@@ -384,13 +384,13 @@ function CollectionSettings({ resource, task, member, title, api, entry, t, labe
       : named.length > 0 && <>
       <label>
         {t('config-task-choose-member')}
-        <select value={active?.resource.url ?? ''} onChange={event => {
+        <select value={active.resource.url} onChange={event => {
           setSelection(named.find(({ resource }) => resource.url === event.target.value)?.key ?? null);
         }}>
           {named.map(({ resource, title }) => <option value={resource.url} key={resource.url}>{title}</option>)}
         </select>
       </label>
-      {active && <button type="button" onClick={() => setOpened(active.key)}>{t('config-edit-member', { name: active.title })}</button>}
+      <button type="button" onClick={() => setOpened(active.key)}>{t('config-edit-member', { name: active.title })}</button>
     </>}
     {!columns && addButton}
     {visible && creating && announcementCapture ? <VoiceRecordingDialog title={addTitle} submitLabel={t('config-saved-submit')}

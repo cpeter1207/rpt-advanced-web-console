@@ -706,6 +706,17 @@ test("refreshing Home retains its scope when the port roster is temporarily unav
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
+test("Home omits feed controls when the controller offers no status snapshot", async ({ page }) => {
+  await installFixture(page, { resources: { "/api/v1/status/": { _links: {} } } });
+  await page.goto("/");
+  const main = page.getByRole("main");
+  await expect(portCard(page)).toBeVisible();
+  await expect(main.getByText("Controller status is unavailable.", { exact: true })).toBeVisible();
+  await expect(main.getByRole("button", { name: "Refresh status" })).toHaveCount(0);
+  await expect(main.getByRole("button", { name: "Pause status updates" })).toHaveCount(0);
+  await expect(cpuReading(page)).toHaveText("Unavailable");
+});
+
 test("a missing selected-port snapshot clears held status and leaves the surviving port selectable", async ({ page }) => {
   const { streams, retire } = await aggregateStatus(page);
   const main = page.getByRole("main");

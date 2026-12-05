@@ -196,13 +196,11 @@ export function useStatus({
   const enabled = selectionKey !== 'null' && snapshotHref;
   const scoped = state.key === key && enabled ? state : { ...empty, phase: enabled ? 'loading' : 'unavailable' };
   function refresh() {
-    if (!enabled) return;
     requestedRefresh.current = { key, readRoster: !portId && view === 'overview' };
     setState((current) => ({ ...current, phase: 'loading' }));
     restart();
   }
   function togglePause() {
-    if (!scoped.cut) return;
     const held = { cut: scoped.cut, at: performance.now(), stale: scoped.phase === 'stale' };
     setState((current) => current.key === key && current.cut
       ? { ...current, held: current.held ? null : held, telemetryFault: null }

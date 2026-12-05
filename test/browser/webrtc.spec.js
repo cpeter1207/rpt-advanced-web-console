@@ -256,9 +256,11 @@ test("returning to another port's Diagnostics preserves the active radio diagnos
   const other = "1c8c415a-5808-48a6-a725-9cfe6c69ac21"
   const ports = "/api/v1/configuration/ports/"
   const descriptor = "/api/v1/status/ports/" + other + "/"
-  await page.route("**" + ports, route => route.fulfill({ json: {
-    _links: { item: [port, other].map(id => ({ href: ports + id + "/" })) },
-  } }))
+  const roster = Promise.withResolvers()
+  await page.route("**" + ports, async route => {
+    await roster.promise
+    return route.fulfill({ json: { _links: { item: [port, other].map(id => ({ href: ports + id + "/" })) } } })
+  })
   await page.route("**" + ports + other + "/", route => route.fulfill({ json: {
     id: other, configuration: { name: "70 cm repeater" }, _links: { "rpt:status": { href: descriptor } },
   } }))
@@ -266,10 +268,16 @@ test("returning to another port's Diagnostics preserves the active radio diagnos
     "rpt:status-snapshot": { href: "/api/v1/status/snapshot/?port=" + other },
   } } }))
   const original = "/?view=diagnostics&port=" + other
-  await page.goto(original)
-  test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
-  await expect(page.getByRole("heading", { name: "Diagnostics", level: 1, exact: true })).toBeVisible()
-  await page.getByRole("banner").getByRole("button", { name: "Home", exact: true }).press("Enter")
+  try {
+    await page.goto(original)
+    test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
+    await expect(page.getByRole("heading", { name: "Diagnostics", level: 1, exact: true })).toBeVisible()
+    await expect(page.getByRole("navigation", { name: "Menu", exact: true })).toHaveAttribute("aria-busy", "true")
+  } finally {
+    roster.resolve()
+  }
+  await openNavigationPage(page, "Home")
+  await expect(homeHeading(page)).toBeVisible()
   const active = await openHomePortActions(page)
   await active.getByRole("menuitem", { name: homeActionName("2 m repeater", "Connect to") }).press("Enter")
   await expect(radioButton(page, "Push to Talk")).toBeEnabled()

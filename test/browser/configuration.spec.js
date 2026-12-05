@@ -1699,6 +1699,31 @@ test('a normalized save displays the controller value without replaying the draf
   expect(calls).toHaveLength(1);
 });
 
+test('port Settings reads general metadata when a fresh port no longer advertises its requested editor', async ({ page }) => {
+  const calls = await installAuthoring(page, { configuredPort: true });
+  let portReads = 0;
+  const interfaceReads = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === interfacePath) interfaceReads.push(request.url());
+  });
+  await page.route('**' + portPath, route => {
+    if (route.request().method() !== 'GET' || ++portReads === 1) return route.fallback();
+    return route.fulfill({ headers: { ETag: validator(1) }, json: {
+      id: portId, key: 'fixture-port', configuration: { name: 'Fixture port', inherit_from: 'site' },
+      meta: { configuration_revision: 'fixture-1' },
+      _links: { self: link(portPath), profile: link(profilePath('port')),
+        'rpt:effective': link(effectivePort), 'rpt:status': link(portStatusPath) },
+    } });
+  });
+  await page.goto('/?view=configuration&task=interface&port=' + portId);
+  const panel = page.getByRole('main');
+  await expect(panel.getByRole('textbox', { name: 'Port display name', exact: true })).toHaveValue('Fixture port');
+  await expect(panel.getByRole('heading', { name: 'Port settings', exact: true })).toBeVisible();
+  expect(portReads).toBeGreaterThan(1);
+  expect(interfaceReads).toEqual([]);
+  expect(calls).toHaveLength(0);
+});
+
 test('create and remove a port through the advertised collection and member', async ({ page }) => {
   const rosterRefresh = Promise.withResolvers();
   let refreshRequested = false;

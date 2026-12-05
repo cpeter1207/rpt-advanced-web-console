@@ -1346,6 +1346,7 @@ test("diagnostics names registrations from port accounts and recovers account la
     asl: "4e79627d-8ca5-4be1-a582-601ef842a658",
     echoPrimary: "78902d7d-e82b-4531-bbb0-a13d0d9c3ce4",
     echoSecondary: "557655e6-a744-4e70-86bd-2362727d20f8",
+    echoIdentity: "144186e9-b4bf-471f-b655-53ce26b7995c",
     phone: "e89c1785-2a3c-4b9a-bf67-1a33205f660f",
   };
   const memberHref = (id) => echolink + id + "/";
@@ -1359,17 +1360,18 @@ test("diagnostics names registrations from port accounts and recovers account la
       } },
       [allstarlink]: { configuration: { members: [ids.asl] } },
       [phonepatch]: { configuration: { members: [ids.phone] } },
-      [echolink]: { configuration: { members: [ids.echoPrimary, ids.echoSecondary] }, _links: {
-        item: [{ href: memberHref(ids.echoSecondary) }, { href: memberHref(ids.echoPrimary) }],
+      [echolink]: { configuration: { members: [ids.echoPrimary, ids.echoSecondary, ids.echoIdentity] }, _links: {
+        item: [ids.echoSecondary, ids.echoPrimary, ids.echoIdentity].map(id => ({ href: memberHref(id) })),
       } },
       [memberHref(ids.echoPrimary)]: { id: ids.echoPrimary, configuration: { name: "County dispatch" } },
+      [memberHref(ids.echoIdentity)]: { id: ids.echoIdentity, key: "Club relay" },
       [memberHref(ids.echoSecondary)]: { id: ids.echoSecondary, configuration: { name: "Account " + ids.echoSecondary, callsign: "W1EX-R" } },
     },
     statusSnapshot: (selection, snapshot) => {
       if (selection.ports.includes(port)) Object.assign(snapshot.status.ports[port], {
         link_registrations: { registrations: {
           [ids.echoSecondary]: { state: "unavailable", registered: false },
-          [ids.asl]: registration, [ids.echoPrimary]: registration,
+          [ids.asl]: registration, [ids.echoPrimary]: registration, [ids.echoIdentity]: registration,
         } },
         phone_patch: { registrations: {} },
       });
@@ -1387,7 +1389,7 @@ test("diagnostics names registrations from port accounts and recovers account la
   await expect(page.getByRole("heading", { name: "Diagnostics", exact: true, level: 1 })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Account registrations" })).toBeVisible();
   await expect(page.getByRole("table", { name: "Link service registration", exact: true })).toHaveCount(0);
-  for (const service of [/EchoLink.*County dispatch/, "EchoLink", "Phone patch"]) {
+  for (const service of [/EchoLink.*County dispatch/, /EchoLink.*Club relay/, "EchoLink", "Phone patch"]) {
     const observed = page.getByRole("table", { name: service, exact: typeof service === "string" });
     await expect(observed.getByRole("columnheader")).toHaveText(["Registration detail", "Value"]);
     await expect(observed.getByRole("rowheader", { name: "Registered", exact: true })).toBeVisible();

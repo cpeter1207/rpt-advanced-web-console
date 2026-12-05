@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import {
   applySettingEdits, credentialFields, credentialPatch, draftPatch, fieldDefault, fieldValidationMessage,
   fieldsAt, invalidSettingFields, isObject, pointer, portOnlySetting,
-  rebaseDraft, recordSettingEdit, resetSettingPaths, schemaNode, setField, settingsRevisionMatches, validCredentialValue,
+  rebaseDraft, recordSettingEdit, resetSettingPaths, schemaNode, setField, setNewEventField, settingsRevisionMatches, validCredentialValue,
 } from './authoring.js';
 import { isUuid } from '../display-names.js';
 import { operationNeedsAttention } from '../hal/operations.js';
@@ -467,13 +467,8 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
   const update = (path, value, remove) => {
     previewChanged();
     if (direct) setEdits(current => recordSettingEdit(current, formDraft(current).display, path, value, { remove, baseline }));
-    else setDraft(current => {
-      const clearingEnd = create && profile === 'event' && path[0] === 'end'
-        && (value === '' || value === undefined);
-      if (!clearingEnd) return setField(current, path, value);
-      const next = setField(current, path, undefined);
-      return Object.keys(next.end ?? {}).length ? next : setField(next, ['end'], undefined);
-    });
+    else setDraft(current => create && profile === 'event'
+      ? setNewEventField(current, path, value) : setField(current, path, value));
   };
   const readBack = async (target, signal, allowNoComparison = false) => {
     const fresh = await api.get(target, { signal });

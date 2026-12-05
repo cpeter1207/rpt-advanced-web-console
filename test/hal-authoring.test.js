@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   actionVariants, activeObjectSchema, credentialFields, credentialPatch, draftPatch, fieldDefault,
-  fieldsAt, invalidSettingFields, objectProperties, rebaseDraft, scalarVariants, schemaNode, setField, validCredentialValue,
+  fieldsAt, invalidSettingFields, objectProperties, rebaseDraft, scalarVariants, schemaNode, setField, setNewEventField,
+  validCredentialValue,
 } from '../src/configuration/authoring.js';
 
 test('field validation reports localized constraints without echoing invalid settings', () => {
@@ -23,6 +24,20 @@ test('field validation reports localized constraints without echoing invalid set
     { id: 'name', name: 'Display name', message: 'config-invalid-long 12' },
     { id: 'extra', name: 'config-invalid-field', message: 'config-required-value' },
   ]);
+});
+
+test('new event authoring retains other fields when clearing an optional end', () => {
+  const start = { at: 'every day at 19:00', macro: 'open-net' };
+  const event = { key: 'evening-net', start };
+  const ending = { at: 'every day at 20:00', macro: 'close-net' };
+  const paired = setNewEventField(event, ['end'], ending);
+  assert.deepEqual(setNewEventField(paired, ['end', 'at'], ''), { ...event, end: { macro: 'close-net' } });
+  const onlyTime = setNewEventField(paired, ['end', 'macro'], undefined);
+  assert.deepEqual(setNewEventField(onlyTime, ['end', 'at'], ''), event);
+  assert.deepEqual(setNewEventField(paired, ['end'], undefined), event);
+  assert.deepEqual(setNewEventField(paired, ['sequence_number'], 2), { ...paired, sequence_number: 2 });
+  assert.equal(paired.start, start);
+  assert.equal(paired.end, ending);
 });
 
 const contract = JSON.parse(readFileSync(new URL('../contracts/repeater-management.schema.json', import.meta.url), 'utf8'));

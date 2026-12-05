@@ -19,6 +19,14 @@ export function setField(body, path, value) {
   return updated;
 }
 
+/** Clearing the last End field keeps a new event start-only. */
+export function setNewEventField(draft, path, value) {
+  const clearsEnd = path[0] === 'end' && (value === '' || value === undefined);
+  if (!clearsEnd) return setField(draft, path, value);
+  const next = setField(draft, path, undefined);
+  return Object.keys(next.end ?? {}).length ? next : setField(next, ['end'], undefined);
+}
+
 /** Produce one JSON Patch against the read resource's sparse authoring representation. */
 export function draftPatch(previous, draft, path = []) {
   if (Object.is(previous, draft)) return [];

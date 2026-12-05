@@ -51,7 +51,9 @@ function transmitIndicators(port, stale) {
     quality: requestQuality = radio?.quality,
   } = port?.radio_signals?.transmit ?? {};
 
-  const ptt = indicator(observed ?? serviced ?? rendered, feedbackQuality, stale);
+  // Explicit null expires the compact sample even if the stream retains its last edge.
+  const softwareFeedback = radio?.feedback === null ? undefined : serviced ?? rendered;
+  const ptt = indicator(observed ?? softwareFeedback, feedbackQuality, stale);
   // Older controllers report the encoder's policy bit even while their PTT request is idle.
   const tone = encoded ?? (toneRequested === true ? requested : toneRequested);
   return [

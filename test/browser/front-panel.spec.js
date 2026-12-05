@@ -509,6 +509,22 @@ test("transmit lamps distinguish readback, feedback and idle or active requests"
   await expect(ptt).toHaveText("Off");
   feedback(null, false, true);
   await expect(ptt).toHaveText("On");
+  request(false);
+  await expect(ctcss).toHaveText("Off");
+  await expect(ptt).toHaveText("On");
+  emit(port, "radio.changed", {
+    quality: "valid", physical_ptt: null, transmit_key_requested: false, feedback: null,
+  });
+  await expect(ptt).toHaveText("Off");
+  feedback(true, null, null, "valid");
+  await expect(ptt).toHaveText("On");
+  feedback(null, false, true);
+  await expect(ptt).toHaveText("Off");
+  emit(port, "radio.changed", {
+    quality: "valid", physical_ptt: null, transmit_key_requested: false,
+    feedback: { quality: "unavailable", rendered_ptt: false, serviced_ptt: true },
+  });
+  await expect(ptt).toHaveText("On");
   feedback(false, true, true, "valid");
   await expect(ptt).toHaveText("Off");
 

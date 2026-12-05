@@ -840,6 +840,52 @@ test('removing a voice waits for the controller to advertise its member URL', as
   expect(configurationCalls).toHaveLength(0);
 });
 
+test('browser Back cancels a pending speech upload when moving to port settings', async ({ page }) => {
+  const calls = await installAuthoring(page, {
+    configuredPort: true, multiport: true, generalTelemetry: true,
+    speechVoices: installedSpeechVoices, uploadSpeechModels: true,
+  });
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const writes = [];
+  await page.route('**' + speechVoicesPath + '**', async route => {
+    const request = route.request();
+    if (request.method() === 'GET') return route.fulfill({ json: {
+      upload_supported: true, _links: { self: link(speechVoicesPath) }, _embedded: { item: installedSpeechVoices },
+    } });
+    writes.push(request.method());
+    if (request.method() !== 'POST') return route.fulfill({ status: 405 });
+    started.resolve(request);
+    await release.promise;
+    return route.abort();
+  });
+
+  await page.goto('/?view=configuration&port=' + portId);
+  await expect(page.getByRole('heading', { name: 'Port settings', exact: true })).toBeVisible();
+  await openNavigationPage(page, 'Settings', 'General Settings');
+  await page.getByRole('button', { name: 'Manage speech models', exact: true }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Manage speech models', exact: true });
+  await dialog.getByLabel('Model (.onnx)', { exact: true })
+    .setInputFiles({ name: 'test.onnx', mimeType: 'application/octet-stream', buffer: Buffer.from([1, 2, 3]) });
+  await dialog.getByLabel('Model settings (.onnx.json)', { exact: true })
+    .setInputFiles({ name: 'test.onnx.json', mimeType: 'application/json', buffer: Buffer.from('{}') });
+  try {
+    await dialog.getByRole('button', { name: 'Upload', exact: true }).press('Enter');
+    const pending = await started.promise;
+    const canceled = page.waitForEvent('requestfailed', request => request === pending);
+    await expect(dialog.getByRole('progressbar')).toBeVisible();
+    for (let index = 0; index < 3 && !new URL(page.url()).searchParams.has('port'); index++) await page.goBack();
+    await expect(page.getByRole('heading', { name: 'Port settings', exact: true })).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    await canceled;
+  } finally {
+    release.resolve();
+  }
+  expect(writes).toEqual(['POST']);
+  expect(calls).toHaveLength(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
 test('General Settings does not remove the only single-mode port', async ({ page }) => {
   const calls = await installAuthoring(page, { configuredPort: true, generalRadio: true, multiport: false });
   await page.goto('/?view=configuration&port=' + portId);

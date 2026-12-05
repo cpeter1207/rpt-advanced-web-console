@@ -22,7 +22,7 @@ const create = { ...schema, title: 'mailbox-collection-create', properties: {
 const conditioned = { parameters: [{ name: 'If-Match', in: 'header', required: true }] };
 const memberMetadata = { first_name: 'Pat', callsign: 'N0CALL' };
 
-async function installMailboxes(page, scope = 'site') {
+async function installMailboxes(page, scope = 'site', creationSchema = create) {
   const list = (scope === 'site' ? site : portPath) + 'mailboxes/';
   const url = list + memberId + '/';
   const address = scope === 'site' ? '/configuration/site/mailboxes/' : '/configuration/ports/{port}/mailboxes/';
@@ -36,7 +36,7 @@ async function installMailboxes(page, scope = 'site') {
       _links: { 'rpt:mailboxes': link(portPath + 'mailboxes/') } },
     [profile]: { profile: 'mailbox', _links: { describedby: link(schemaUrl) } },
     [schemaUrl]: schema,
-    [createUrl]: create,
+    [createUrl]: creationSchema,
     [openapi]: { servers: [{ url: prefix }], paths: {
       [address]: { get: {}, post: { ...conditioned, requestBody: {
         content: { 'application/hal+json': { schema: { $ref: createUrl } } },
@@ -100,6 +100,29 @@ test('site Station uses a mailbox table and a validated write-only password fiel
   await expect.poll(() => writes).toEqual([{ method: 'POST', body: {
     key: '0512', configuration: { first_name: 'Alex', callsign: 'N0NEW', pin: '0042' },
   } }]);
+});
+
+test('a legacy hash-only mailbox profile explains why a new mailbox cannot be saved', async ({ page }) => {
+  const { pin: _pin, ...identity } = configuration.properties;
+  // Controller d380b718 accepts a stored PHC hash but does not have a PIN authoring field.
+  const pin_hash = { type: 'string', maxLength: 256, pattern: '^\\$argon2id\\$v=19\\$', writeOnly: true };
+  const legacy = { ...create, properties: { ...create.properties,
+    configuration: { ...configuration, properties: { ...identity, pin_hash } },
+  } };
+  const writes = await installMailboxes(page, 'site', legacy);
+  await page.goto('/');
+  const panel = await openNavigationPage(page, 'Station', 'Mailboxes');
+  const add = panel.getByRole('button', { name: 'Add mailbox', exact: true });
+  await add.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Add mailbox', exact: true });
+  await expect(dialog.getByRole('alert')).toHaveText('This controller cannot set a mailbox PIN from the console.');
+  await expect(dialog.locator('input[type=password]')).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Discard', exact: true }).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(add).toBeFocused();
+  await expect(panel.getByRole('rowheader', { name: '8421', exact: true })).toBeVisible();
+  expect(writes).toHaveLength(0);
 });
 
 test('port Station can edit and remove a mailbox while dummy, blank, and changed PINs stay distinct', async ({ page }) => {

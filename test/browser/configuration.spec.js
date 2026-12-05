@@ -731,6 +731,7 @@ test('a voice upload that remains incomplete is reported and never selected', as
   const member = speechVoicesPath + 'voice-draft/';
   const writes = [];
   let draft;
+  let creates = 0;
   await page.route('**' + speechVoicesPath + '**', route => {
     const request = route.request();
     const { pathname } = new URL(request.url());
@@ -743,6 +744,7 @@ test('a voice upload that remains incomplete is reported and never selected', as
     const body = request.postDataJSON();
     writes.push({ method, pathname, etag: request.headers()['if-match'], body });
     if (method === 'POST' && pathname === speechVoicesPath) {
+      if (++creates === 1) return route.fulfill({ status: 201, json: {} });
       draft = { id: 'voice-draft', provider: 'sherpa', name: 'voice-draft', model: '/voices/voice-draft.onnx',
         sample_rate_hz: 22050, managed: true, ready: false, _links: { self: link(member) } };
       return route.fulfill({ status: 201, headers: { ETag: '"voice-upload-start"' }, json: draft });
@@ -766,8 +768,16 @@ test('a voice upload that remains incomplete is reported and never selected', as
   await dialog.getByLabel('Model settings (.onnx.json)', { exact: true }).setInputFiles({
     name: 'voice-draft.onnx.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(modelConfig)),
   });
-  await dialog.getByRole('button', { name: 'Upload', exact: true }).press('Enter');
-  await expect(dialog.getByRole('alert')).toHaveText('The controller could not complete the model change.');
+  const upload = dialog.getByRole('button', { name: 'Upload', exact: true });
+  const alert = dialog.getByRole('alert');
+  const create = { method: 'POST', pathname: speechVoicesPath, etag: undefined,
+    body: { configuration: { name: 'voice-draft', bytes: bytes.length, model_config: modelConfig } } };
+  await upload.press('Enter');
+  await expect(alert).toHaveText('The controller could not complete the model change.');
+  await expect(upload).toBeEnabled();
+  expect(writes).toEqual([create]);
+  await upload.press('Enter');
+  await expect(alert).toHaveText('The controller could not complete the model change.');
   const row = dialog.getByRole('row').filter({
     has: page.getByRole('rowheader', { name: /voice-draft.*\(incomplete\)/ }),
   });
@@ -779,8 +789,8 @@ test('a voice upload that remains incomplete is reported and never selected', as
   await expect(main.getByRole('option', { name: 'voice-draft', exact: true })).toHaveCount(0);
   expect(configurationCalls).toHaveLength(0);
   expect(writes).toEqual([
-    { method: 'POST', pathname: speechVoicesPath, etag: undefined,
-      body: { configuration: { name: 'voice-draft', bytes: bytes.length, model_config: modelConfig } } },
+    create,
+    create,
     { method: 'PATCH', pathname: member, etag: '"voice-upload-start"', body: [
       { op: 'test', path: '/offset', value: 0 },
       { op: 'add', path: '/chunk', value: bytes.toString('base64') },

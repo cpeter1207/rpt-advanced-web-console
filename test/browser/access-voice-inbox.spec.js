@@ -655,6 +655,34 @@ test('Messages marks a message read only after completed playback and closes the
   await expect.poll(() => requests.closed).toHaveLength(2);
 });
 
+test('Messages skips unavailable recordings and leaves them unread', async ({ page }) => {
+  const { requests, messages } = await installVoiceFixture(page);
+  const [first, last] = messages;
+  const missing = new URL('../1470d083-a753-4374-b12b-49271934bf17/', 'https://fixture.invalid' + first._links.self.href).pathname;
+  const between = { unread: true, saved: false, received_at_ms: first.received_at_ms + 1000 };
+  messages.splice(1, 0, hal(missing, between), { ...between, received_at_ms: first.received_at_ms + 2000 });
+  const trailing = new URL('../019ca424-f7f7-4585-9a61-6eda4c252dae/', 'https://fixture.invalid' + last._links.self.href).pathname;
+  messages.push(hal(trailing, { ...between, saved: true, received_at_ms: last.received_at_ms + 1000 }));
+  const panel = await openMailbox(page);
+  const inbox = panel.getByRole('table', { name: 'Inbox', exact: true });
+  const actions = inbox.getByRole('button', { name: /^Actions for message received/ });
+  await expect(actions).toHaveCount(3);
+  await actions.nth(1).press('Enter');
+  await expect(page.getByRole('menuitem', { name: 'Play', exact: true })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await actions.first().press('Enter');
+  await page.getByRole('menuitem', { name: 'Play', exact: true }).press('Enter');
+  const player = page.getByRole('dialog', { name: 'Play', exact: true });
+  await expect(player.locator('audio')).toHaveAttribute('src', new RegExp(first._links['rpt:voice-audio'].href + '$'));
+  await player.getByRole('button', { name: 'Skip', exact: true }).press('Enter');
+  await expect(player.locator('audio')).toHaveAttribute('src', new RegExp(last._links['rpt:voice-audio'].href + '$'));
+  await expect.poll(() => requests.edits).toEqual([{ href: last._links.self.href, etag: '"message-revision"',
+    body: [{ op: 'replace', path: '/unread', value: false }] }]);
+  await expect(inbox.getByRole('cell', { name: 'Unread', exact: true })).toHaveCount(2);
+  await player.getByRole('button', { name: 'Skip', exact: true }).press('Enter');
+  await expect(player).toHaveCount(0);
+});
+
 test('Messages uses a PIN only when the controller advertises a required PIN', async ({ page }) => {
   const { requests } = await installVoiceFixture(page, { legacyPin: true });
   const collection = mount + '/voice-messaging/sessions/';

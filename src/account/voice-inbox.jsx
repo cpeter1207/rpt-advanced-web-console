@@ -8,17 +8,14 @@ import { VoiceRecordingDialog } from './voice-recording.jsx';
 const timestamp = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 
-function MessageTable({ api, inbox, items, title, open, t }) {
+function MessageTable({ items, title, open, t }) {
   if (!items.length) return null;
   return <table>
     <caption>{title}</caption>
     <thead><tr><th scope="col">{t('voice-received')}</th><th scope="col">{t('voice-state')}</th>
       <th scope="col">{t('access-actions')}</th></tr></thead>
     <tbody>{items.map(item => {
-      const entry = { body: item, url: inbox.url };
-      const target = api.links(entry, 'self')[0];
-      const audio = api.links(entry, 'rpt:voice-audio')[0];
-      if (!target || !Number.isFinite(item.received_at_ms)) return null;
+      const { target, audio } = item;
       const date = timestamp.format(item.received_at_ms);
       return <tr key={target}><th scope="row">{date}</th><td>{t(item.unread ? 'voice-unread' : 'voice-read')}</td>
         <td><ActionMenu t={t} title={t('voice-actions', { date })} items={[
@@ -64,7 +61,14 @@ export function VoiceInbox({ api, entry, t, onInboxChanged }) {
   const result = useRead(signal => session ? api.get(session, { signal }) : Promise.resolve(null), [api, session, change]);
   const inbox = result.data;
   const deposits = api.links(inbox, 'rpt:voice-deposits')[0];
-  const items = inbox?.body?._embedded?.items ?? [];
+  const items = (inbox?.body?._embedded?.items ?? []).flatMap(item => {
+    const entry = { body: item, url: inbox.url };
+    const target = api.links(entry, 'self')[0];
+    if (!target || !Number.isFinite(item.received_at_ms)) return [];
+    return [{ ...item, target, audio: api.links(entry, 'rpt:voice-audio')[0] }];
+  });
+  const inboxMessages = items.filter(item => !item.saved);
+  const savedMessages = items.filter(item => item.saved);
 
   useEffect(() => {
     if (!opening || !url) return undefined;
@@ -156,8 +160,8 @@ export function VoiceInbox({ api, entry, t, onInboxChanged }) {
     {sent && <p role="status">{t('voice-sent')}</p>}
     {!inbox && !result.error && <p>{t('access-loading')}</p>}
     {inbox && items.length === 0 && <p>{t('voice-empty')}</p>}
-    <MessageTable api={api} inbox={inbox} items={items.filter(item => !item.saved)} title={t('voice-inbox')} open={open} t={t} />
-    <MessageTable api={api} inbox={inbox} items={items.filter(item => item.saved)} title={t('voice-saved')} open={open} t={t} />
+    <MessageTable items={inboxMessages} title={t('voice-inbox')} open={open} t={t} />
+    <MessageTable items={savedMessages} title={t('voice-saved')} open={open} t={t} />
     {action?.key === 'deposit' && <VoiceRecordingDialog t={t} title={t('voice-deposit')} submitLabel={t('voice-send')}
       submit={(fields, { pcm }) => api.write(entry, deposits, 'POST', { body: { number: fields.get('number'), pcm_s16le_8000: pcm } })}
       close={sent => {
@@ -173,11 +177,10 @@ export function VoiceInbox({ api, entry, t, onInboxChanged }) {
       <MessagePlayer key={action.target} src={action.audio} t={t} onEnded={() => update('read', action.target)} />
       <Feedback error={error} t={t} />
       <button type="button" onClick={() => {
-        const rows = [...items.filter(item => !item.saved), ...items.filter(item => item.saved)];
-        const index = rows.findIndex(item => api.links({ body: item, url: inbox.url }, 'self')[0] === action.target);
-        const next = rows[index + 1];
-        const entry = next && { body: next, url: inbox.url };
-        setAction(entry ? { key: 'play', target: api.links(entry, 'self')[0], audio: api.links(entry, 'rpt:voice-audio')[0] } : undefined);
+        const rows = [...inboxMessages, ...savedMessages];
+        const index = rows.findIndex(item => item.target === action.target);
+        const next = rows.slice(index + 1).find(item => item.audio);
+        setAction(next && { key: 'play', target: next.target, audio: next.audio });
       }}>{t('voice-skip')}</button>
       <button type="button" onClick={() => setAction(undefined)}>{t('config-close-dialog')}</button>
     </SettingsModal>}

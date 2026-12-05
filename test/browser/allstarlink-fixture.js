@@ -20,7 +20,7 @@ export function allStarLinkFixture(page, options) {
 }
 
 export async function protocolAccountFixture(page, service, {
-  configuration, replacement, passwordConfigured = true, inheritedStaticNodes, staticNodeCodecs,
+  configuration, replacement, passwordConfigured = true, inheritedStaticNodes, staticNodeCodecs, directoryFileSchema,
 } = {}) {
   const displayName = { allstarlink: 'AllStarLink', echolink: 'EchoLink', 'phone-patch': 'PhonePatch' }[service];
   const resourceName = service === 'phone-patch' ? 'Phone patch' : displayName;
@@ -41,6 +41,7 @@ export async function protocolAccountFixture(page, service, {
   const document = (name, properties) => ({ title: name, type: 'object', $defs, required: ['configuration'],
     properties: { configuration: { type: 'object', properties } } });
   const { processing: _processing, echolink: _echolink, ...allStarLinkFields } = $defs.allstarlink.properties;
+  if (directoryFileSchema) allStarLinkFields.directory_file_contents = directoryFileSchema;
   if (staticNodeCodecs) {
     const staticNodes = $defs.allstarlinkStaticNodes;
     const node = staticNodes.additionalProperties;

@@ -141,6 +141,28 @@ test('removing a saved AllStarLink directory file preserves its separate server 
   ] }]);
 });
 
+test('an AllStarLink directory schema without a length limit still caps uploads', async ({ page }) => {
+  const { editor, writes } = await allStarLinkFixture(page, {
+    configuration: { callsign: 'N0CALL', node_number: 123457 },
+    directoryFileSchema: { type: 'string', pattern: '^[^\\u0000]*$' },
+  });
+  await editor.locator('summary').filter({ hasText: /^Directory$/ }).press('Enter');
+  const upload = editor.getByLabel('Upload directory file', { exact: true });
+  const save = editor.getByRole('button', { name: 'Save', exact: true });
+  await upload.setInputFiles({ name: 'oversized.conf', mimeType: 'text/plain', buffer: Buffer.alloc(524289, 0x61) });
+  await expect(editor.getByRole('alert')).toContainText('512');
+  await expect(save).toBeDisabled();
+  expect(writes).toEqual([]);
+
+  const contents = '[extnodes]\n; portable directory\n';
+  await upload.setInputFiles({ name: 'extnodes.conf', mimeType: 'text/plain', buffer: Buffer.from(contents) });
+  await expect(editor.getByRole('alert')).toHaveCount(0);
+  await save.press('Enter');
+  await expect.poll(() => writes).toEqual([{ method: 'PATCH', patch: [
+    { op: 'add', path: '/configuration/directory_file_contents', value: contents },
+  ] }]);
+});
+
 for (const obsoleteReadFails of [false, true]) test('a slow AllStarLink directory upload cannot replace a newer file when the old read '
   + (obsoleteReadFails ? 'fails' : 'succeeds'), async ({ page }) => {
   await page.addInitScript(obsoleteReadFails => {

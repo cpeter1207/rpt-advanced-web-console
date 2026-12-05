@@ -6,7 +6,8 @@ import { consoleLocalization, createLocalization, selectLocale } from "../src/lo
 import { rigModelLabel } from "../src/configuration/presentation.js";
 import { draftPatch } from "../src/configuration/authoring.js";
 import { createHalClient } from "../src/hal/client.js";
-import { locationFor, readLocation, discoverConsole, discoverPorts, describePort, consoleViews, adoptConsoleMetadata } from "../src/navigation.js";
+import { locationFor, readLocation, discoverConsole, discoverPorts, describePort, consoleViews, adoptConsoleMetadata,
+  adoptConsolePorts, observeNavigationRead, replaceCurrent } from "../src/navigation.js";
 
 const mappingSource = readFileSync(new URL("../contracts/controller-react-fluent-mapping.tsv", import.meta.url), "utf8");
 const schema = JSON.parse(readFileSync(new URL("../contracts/repeater-management.schema.json", import.meta.url), "utf8"));
@@ -238,4 +239,42 @@ test("settings readback adopts only the active console's matching resource and r
   assert.equal(updated.ports[0], fresh);
   assert.equal(updated.ports[1], second);
   assert.deepEqual(current.ports, [first, second]);
+});
+
+test("retired navigation reads cannot publish either a result or an error", async () => {
+  const owner = new AbortController();
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const received = [];
+  const accepted = result => received.push(result);
+  const rejected = error => received.push(error.message);
+  const reading = [first, second].map(({ promise }) => observeNavigationRead(promise, owner.signal, accepted, rejected));
+  owner.abort();
+  first.resolve("retired result");
+  second.reject(new Error("retired error"));
+  await Promise.all(reading);
+  assert.deepEqual(received, []);
+
+  const current = new AbortController();
+  await observeNavigationRead(Promise.resolve("new resource"), current.signal, accepted, rejected);
+  await observeNavigationRead(Promise.reject(new Error("read unavailable")), current.signal, accepted, rejected);
+  assert.deepEqual(received, ["new resource", "read unavailable"]);
+});
+
+test("a roster read and pending action only replace the state they originally owned", () => {
+  const entry = { url: "/api/v1/" };
+  const replacementEntry = { ...entry };
+  const port = { body: { id: uuid } };
+  const current = { entry: replacementEntry, ports: [port] };
+  assert.equal(adoptConsolePorts(current, entry, []), current);
+  assert.equal(adoptConsolePorts(null, entry, []), null);
+  assert.deepEqual(adoptConsolePorts(current, replacementEntry, []), { entry: replacementEntry, ports: [] });
+
+  const first = { id: uuid, requested: true };
+  const retried = { ...first };
+  const connected = { id: uuid, descriptor: { url: "/api/v1/status/" } };
+  assert.equal(replaceCurrent(retried, first, null), retried);
+  assert.equal(replaceCurrent(retried, first, connected), retried);
+  assert.equal(replaceCurrent(retried, retried, connected), connected);
+  assert.equal(replaceCurrent(retried, retried, null), null);
 });

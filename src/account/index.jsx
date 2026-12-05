@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Feedback, useRead } from '../configuration/resource.jsx';
 import { HalError } from '../hal/client.js';
+import { replaceCurrent } from '../navigation.js';
 import { AccessProfiles } from './profiles.jsx';
 import { accessCapability, accessMembers } from './service.js';
 
@@ -127,7 +128,7 @@ function AccessCollection({ api, entry, family, t }) {
       family={family} t={t} onChanged={method => {
         setVersion(value => value + 1);
         if (method === 'DELETE') add.current?.focus();
-      }} onClose={() => setAction(current => current === action ? undefined : current)} />}
+      }} onClose={() => setAction(current => replaceCurrent(current, action, undefined))} />}
   </section>;
 }
 

@@ -65,6 +65,26 @@ export function adoptConsoleMetadata(current, entry, fresh) {
   return { ...current, ports };
 }
 
+/** Install a refreshed roster only in the discovery that requested it. */
+export function adoptConsolePorts(current, entry, ports) {
+  return current?.entry === entry ? { ...current, ports } : current;
+}
+
+/** Finish an action without replacing a successor queued in the meantime. */
+export function replaceCurrent(current, owner, replacement) {
+  return current === owner ? replacement : current;
+}
+
+/** Report success or failure only while the navigation read is still active. */
+export function observeNavigationRead(read, signal, onValue, onError) {
+  return read.then(value => {
+    signal.throwIfAborted();
+    onValue(value);
+  }).catch(error => {
+    if (!signal.aborted) onError(error);
+  });
+}
+
 /** Load port identities and links from the discovered controller entry point. */
 export async function discoverConsole(api, href, signal) {
   const entry = await api.get(href, { signal });

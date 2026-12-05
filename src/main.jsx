@@ -11,7 +11,8 @@ import { consoleLocalization } from "./localization.js";
 import { browserIceServers } from "./ice-config.js";
 import { accountLink, browserCsrfToken } from "./browser-auth.js";
 import { isUuid, publicName } from "./display-names.js";
-import { adoptConsoleMetadata, describePort, discoverConsole, discoverPorts, locationFor, normalizeRoute, readLocation } from "./navigation.js";
+import { adoptConsoleMetadata, adoptConsolePorts, describePort, discoverConsole, discoverPorts,
+  locationFor, normalizeRoute, observeNavigationRead, readLocation, replaceCurrent } from "./navigation.js";
 import { configurationMenu, singlePortSettings } from "./configuration/navigation.js";
 import { SectionNavigation } from "./section-navigation.jsx";
 import { ControlIcon } from "./icons.jsx";
@@ -117,16 +118,14 @@ function Console() {
 
   useEffect(() => {
     if (signedOut) return undefined;
-    const controller = new AbortController();
-    discoverConsole(api, meta("rpt-api-root") ?? "/api/v1/", controller.signal).then((value) => {
-      if (!controller.signal.aborted) {
-        setResources(value);
-        setDiscovery("ready");
-      }
-    }).catch(() => {
-      if (!controller.signal.aborted) setDiscovery("failed");
-    });
-    return () => controller.abort();
+    const request = new AbortController();
+    const { signal } = request;
+    const read = discoverConsole(api, meta("rpt-api-root") ?? "/api/v1/", signal);
+    void observeNavigationRead(read, signal, value => {
+      setResources(value);
+      setDiscovery("ready");
+    }, () => setDiscovery("failed"));
+    return () => request.abort();
   }, [api, retry, signedOut]);
 
   useEffect(() => {
@@ -200,7 +199,7 @@ function Console() {
   const updatePorts = useCallback((roster) => {
     const ports = roster.filter(({ body }) => isUuid(body?.id));
     setConnectedPort(current => current && ports.some(({ body }) => body.id === current.id) ? current : null);
-    setResources((current) => current?.entry === entry ? { ...current, ports } : current);
+    setResources(current => adoptConsolePorts(current, entry, ports));
   }, [entry]);
   const refreshPorts = useCallback(async (signal) => {
     const ports = await discoverPorts(api, entry, signal);
@@ -281,7 +280,8 @@ function Console() {
     async function readStatus() {
       try {
         const value = portStatusHref ? await api.get(portStatusHref, { signal }) : undefined;
-        if (!signal.aborted) setPortStatus({ scope, value });
+        signal.throwIfAborted();
+        setPortStatus({ scope, value });
       } catch (error) {
         if (signal.aborted) return;
         if (error.status === 404) {
@@ -330,18 +330,16 @@ function Console() {
     if (!pinned?.requested || pinned.descriptor) return;
     const request = new AbortController();
     const { signal } = request;
+    const adopt = next => setConnectedPort(current => replaceCurrent(current, pinned, next));
     const fail = key => {
-      if (!signal.aborted) {
-        setHomeRadioFailure(key);
-        setConnectedPort(current => current === pinned ? null : current);
-      }
+      setHomeRadioFailure(key);
+      adopt(null);
     };
-    api.follow(pinned.resource, "rpt:status", { signal }).then(descriptor => {
-      if (signal.aborted) return;
-      if (api.links(descriptor, "rpt:webrtc-sessions").length) {
-        setConnectedPort(current => current === pinned ? { ...current, descriptor } : current);
-      } else fail("radio-no-session");
-    }).catch(error => fail(error?.status === 403 ? "radio-phase-denied" : "radio-phase-unavailable"));
+    const read = api.follow(pinned.resource, "rpt:status", { signal });
+    void observeNavigationRead(read, signal, descriptor => {
+      if (api.links(descriptor, "rpt:webrtc-sessions").length) adopt({ ...pinned, descriptor });
+      else fail("radio-no-session");
+    }, error => fail(error?.status === 403 ? "radio-phase-denied" : "radio-phase-unavailable"));
     return () => request.abort();
   }, [api, pinned]);
   const radioPort = pinned?.id ?? port?.body.id;

@@ -1,5 +1,5 @@
 import { expect, test } from "./runner.js"
-import { homeActionName, openHomePortActions, openNavigationPage } from "./fixture.js"
+import { homeActionName, openHomePortActions, openNavigationPage, port } from "./fixture.js"
 import { collection, installRadio, member } from "./radio-fixture.js"
 
 test.use({
@@ -14,15 +14,15 @@ const captures = page => page.evaluate(() => window.radioFixture.state().microph
 
 async function installIOSPlayback(page, {
   failSource = false, failBridgeConnection = false, denyBridgePlayback = false, requireSpeakerGesture = false, feedTone = false,
-  deferBridgePlayback = false, requireContextGesture = false, denyAttachedBridgePlayback = false,
+  deferBridgePlayback = false, requireContextGesture = false, denyAttachedBridgePlayback = false, speakerDevicesVisible = false,
 } = {}) {
   await installRadio(page)
   await page.addInitScript(({ failSource, failBridgeConnection, denyBridgePlayback, requireSpeakerGesture, feedTone,
-    deferBridgePlayback, requireContextGesture, denyAttachedBridgePlayback }) => {
+    deferBridgePlayback, requireContextGesture, denyAttachedBridgePlayback, speakerDevicesVisible }) => {
     const receiver = { deviceId: "receiver", groupId: "earpiece", label: "Receiver", kind: "audiooutput" }
     const speaker = { deviceId: "speaker", groupId: "loudspeaker", label: "Speaker", kind: "audiooutput" }
     Object.defineProperty(navigator.mediaDevices, "enumerateDevices", {
-      value: async () => window.radioFixture?.state().microphoneRequests
+      value: async () => speakerDevicesVisible || window.radioFixture?.state().microphoneRequests
         ? [{ ...receiver, deviceId: "default", label: "Default - Receiver" }, receiver, speaker] : [],
     })
     let inSpeakerGesture = false
@@ -168,7 +168,7 @@ async function installIOSPlayback(page, {
       },
     }
   }, { failSource, failBridgeConnection, denyBridgePlayback, requireSpeakerGesture, feedTone,
-    deferBridgePlayback, requireContextGesture, denyAttachedBridgePlayback })
+    deferBridgePlayback, requireContextGesture, denyAttachedBridgePlayback, speakerDevicesVisible })
 }
 
 async function connectHome(page) {
@@ -429,6 +429,31 @@ for (const unavailable of ["failBridgeConnection", "denyBridgePlayback"]) {
   })
 }
 
+
+test("a trusted speaker gesture routes audio while browser playback approval is still pending", async ({ page }) => {
+  await installIOSPlayback(page, { requireSpeakerGesture: true, deferBridgePlayback: true, speakerDevicesVisible: true })
+  await page.goto("/?port=" + port)
+  test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
+  const panel = radio(page)
+  await panel.getByRole("button", { name: "Connect", exact: true }).press("Enter")
+  await expect(panel.getByRole("button", { name: "Push to Talk", exact: true })).toBeEnabled()
+  const audio = panel.locator("audio")
+  await expect.poll(() => page.evaluate(() => window.iosPlayback.denied())).toBeGreaterThan(0)
+  await expect.poll(() => page.evaluate(() => window.iosPlayback.attempts.length)).toBe(1)
+  await expect(audio).toHaveJSProperty("srcObject", null)
+  await panel.getByRole("button", { name: "Use speaker", exact: true }).press("Enter")
+  await expect(audio).toHaveJSProperty("sinkId", "speaker")
+  await expect(audio).toHaveJSProperty("srcObject", null)
+
+  await page.evaluate(() => window.iosPlayback.finishBridgePlayback(true))
+  await expect.poll(() => audio.evaluate(element => window.iosPlayback.graph(element)))
+    .toEqual({ state: "running", input: "live", output: "live", connected: true })
+  await allowPlayback(page, audio)
+  await expect(audio).toHaveJSProperty("sinkId", "speaker")
+  await expect(panel.getByText(/Audio playback could not start|Select Play audio/)).toHaveCount(0)
+  expect(await page.evaluate(() => window.iosPlayback.attempts.length)).toBe(1)
+  expect(await captures(page)).toBe(1)
+})
 
 test("iOS retries a denied automatic Speaker route directly from a trusted playback gesture", async ({ page }) => {
   await installIOSPlayback(page, { requireSpeakerGesture: true })

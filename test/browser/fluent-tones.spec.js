@@ -1134,6 +1134,10 @@ test('changing a DTMF mapping action preserves its command and lock requirement'
   await expect(command).toHaveValue('*79');
   await expect(protection).toBeChecked();
   await expect(action).toHaveValue('link_status');
+  const save = dialog.getByRole('button', { name: 'Save', exact: true });
+  await expect(save).toBeDisabled();
+  await save.evaluate(button => button.form.requestSubmit());
+  expect(fixture.writes).toHaveLength(0);
   await action.selectOption('rx_mute_toggle');
   await expect(command).toHaveValue('*79');
   await expect(protection).toBeChecked();
@@ -1146,10 +1150,44 @@ test('changing a DTMF mapping action preserves its command and lock requirement'
   await fixture.save([
     { op: 'replace', path: '/configuration/mappings/local~1console~0admin/action', value: 'rx_mute_toggle' },
     { op: 'add', path: '/configuration/mappings/local~1console~0admin/target', value: 'phone_patch' },
-  ], dialog.getByRole('button', { name: 'Save', exact: true }), true);
+  ], save, true);
   await expect(dialog).toHaveCount(0);
   await expect(sibling).toContainText('Disabled');
   await fixture.save([{ op: 'add', path: '/configuration/mappings/status', value: { binding_enabled: false } }]);
+});
+
+test('DTMF command saving accepts only one submission while the controller responds', async ({ page }) => {
+  const key = 'net-check';
+  const fixture = await installDtmfCommands(page, { [key]: { action: 'link_status', command: '*791', protected: true } });
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route('**' + dtmfTarget, async route => {
+    if (route.request().method() === 'PATCH') {
+      started.resolve();
+      await release.promise;
+    }
+    return route.fallback();
+  });
+  await chooseDtmfAction(page, fixture.row(key), 'Edit');
+  const dialog = page.getByRole('dialog', { name: 'Edit Command', exact: true });
+  const save = dialog.getByRole('button', { name: 'Save', exact: true });
+  await dialog.getByRole('textbox', { name: 'Command', exact: true }).fill('*792');
+  try {
+    await save.press('Enter');
+    await started.promise;
+    await expect(save).toBeDisabled();
+    await save.evaluate(button => button.form.requestSubmit());
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeVisible();
+  } finally {
+    release.resolve();
+  }
+  await expect(dialog).toHaveCount(0);
+  await expect(fixture.row(key)).toContainText('*792');
+  expect(fixture.writes).toEqual([{
+    method: 'PATCH', path: dtmfTarget, etag: '"commands-1"',
+    body: [{ op: 'replace', path: '/configuration/mappings/net-check/command', value: '*792' }],
+  }]);
 });
 
 test('DTMF command sections collapse and Add and Edit share the command details', async ({ page }) => {

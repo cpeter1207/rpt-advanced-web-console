@@ -3,8 +3,27 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   actionVariants, activeObjectSchema, credentialFields, credentialPatch, draftPatch, fieldDefault,
-  fieldsAt, objectProperties, rebaseDraft, scalarVariants, schemaNode, setField, validCredentialValue,
+  fieldsAt, invalidSettingFields, objectProperties, rebaseDraft, scalarVariants, schemaNode, setField, validCredentialValue,
 } from '../src/configuration/authoring.js';
+
+test('field validation reports localized constraints without echoing invalid settings', () => {
+  const t = (key, parameters) => [key, ...Object.values(parameters ?? {})].join(' ');
+  const fields = invalidSettingFields({ elements: [
+    {
+      id: 'name', dataset: {}, willValidate: true, value: 'An overlong name',
+      labels: [{ textContent: 'Display name' }], maxLength: 12, validity: { valid: false, tooLong: true },
+    },
+    {
+      id: 'extra', dataset: {}, willValidate: true, labels: [],
+      validity: { valid: false, valueMissing: true },
+    },
+    { id: 'disabled', dataset: {}, willValidate: false, validity: { valid: false, valueMissing: true } },
+  ] }, t);
+  assert.deepEqual(fields, [
+    { id: 'name', name: 'Display name', message: 'config-invalid-long 12' },
+    { id: 'extra', name: 'config-invalid-field', message: 'config-required-value' },
+  ]);
+});
 
 const contract = JSON.parse(readFileSync(new URL('../contracts/repeater-management.schema.json', import.meta.url), 'utf8'));
 

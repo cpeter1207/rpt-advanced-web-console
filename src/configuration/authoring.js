@@ -270,6 +270,37 @@ export function credentialPatch(fields, read) {
   });
 }
 
+export function fieldValidationMessage(input, t) {
+  const { validity } = input;
+  if (validity.valueMissing) return t('config-required-value');
+  if (validity.customError) return input.validationMessage;
+  if (validity.rangeUnderflow || validity.rangeOverflow || validity.badInput) {
+    return t('config-invalid-number');
+  }
+  if (validity.stepMismatch) return t('config-invalid-step', { step: Number(input.step) || 1 });
+  if (validity.tooShort) return t('config-invalid-short', { length: input.minLength });
+  if (validity.tooLong) return t('config-invalid-long', { length: input.maxLength });
+  return t('config-invalid-format');
+}
+
+/** Describe invalid settings without retaining their submitted values. */
+export function invalidSettingFields(form, t) {
+  const invalid = [];
+  for (const input of form.elements) {
+    const { configLabel, configIssue } = input.dataset;
+    if (configIssue) {
+      invalid.push({ id: input.id, name: configLabel, message: configIssue });
+    } else if (input.willValidate && !input.validity.valid) {
+      invalid.push({
+        id: input.id,
+        name: input.labels?.[0]?.textContent ?? t('config-invalid-field'),
+        message: fieldValidationMessage(input, t),
+      });
+    }
+  }
+  return invalid;
+}
+
 export function validCredentialValue({ key, valueType, minLength = 4, maxLength = 32, pattern }, value) {
   if (typeof value !== 'string' || !value.length) return false;
   if (valueType === 'hash') return validHash(value, key);

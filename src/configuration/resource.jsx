@@ -2,7 +2,8 @@ import { ControlIcon } from "../icons.jsx";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  applySettingEdits, credentialFields, credentialPatch, draftPatch, fieldDefault, fieldsAt, isObject, pointer, portOnlySetting,
+  applySettingEdits, credentialFields, credentialPatch, draftPatch, fieldDefault, fieldValidationMessage,
+  fieldsAt, invalidSettingFields, isObject, pointer, portOnlySetting,
   rebaseDraft, recordSettingEdit, resetSettingPaths, schemaNode, setField, settingsRevisionMatches, validCredentialValue,
 } from './authoring.js';
 import { isUuid } from '../display-names.js';
@@ -302,36 +303,6 @@ export async function editorData(api, entry, resource, signal, create, context) 
   ]);
   return { schema, methods, profile: profileName ?? schema?.title, ...readings, context,
     rigControlOptions: rigOptions };
-}
-
-function fieldMessage(input, t) {
-  const { validity } = input;
-  if (validity.valueMissing) return t('config-required-value');
-  if (validity.customError) return input.validationMessage;
-  if (validity.rangeUnderflow || validity.rangeOverflow || validity.badInput) {
-    return t('config-invalid-number');
-  }
-  if (validity.stepMismatch) return t('config-invalid-step', { step: Number(input.step) || 1 });
-  if (validity.tooShort) return t('config-invalid-short', { length: input.minLength });
-  if (validity.tooLong) return t('config-invalid-long', { length: input.maxLength });
-  return t('config-invalid-format');
-}
-
-function invalidSettingFields(form, t) {
-  const invalid = [];
-  for (const input of form.elements) {
-    const { configLabel, configIssue } = input.dataset;
-    if (configIssue) {
-      invalid.push({ id: input.id, name: configLabel, message: configIssue });
-    } else if (input.willValidate && !input.validity.valid) {
-      invalid.push({
-        id: input.id,
-        name: input.labels?.[0]?.textContent ?? t('config-invalid-field'),
-        message: fieldMessage(input, t),
-      });
-    }
-  }
-  return invalid;
 }
 
 function useSettingsPreview({ api, entry, collection, form, payload, edit }) {
@@ -728,7 +699,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
     if (input?.dataset.configLabel !== undefined || !fieldMessages.has(id)) return;
     const remaining = fieldErrors.flatMap(field => {
       if (field.id !== id) return [field];
-      return input && !input.validity.valid ? [{ ...field, message: fieldMessage(input, t) }] : [];
+      return input && !input.validity.valid ? [{ ...field, message: fieldValidationMessage(input, t) }] : [];
     });
     setFieldErrors(remaining);
     if (!remaining.length) setError(null);

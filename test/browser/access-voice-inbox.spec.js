@@ -813,6 +813,7 @@ async function installVoiceCapture(page, denyFirst = false, input = {}) {
         this.port.addEventListener('message', event => {
           recording.chunks++;
           if (event.data.some(sample => Math.abs(sample) > 0.01)) recording.signalChunks++;
+          if (input.dropFrames) event.stopImmediatePropagation();
         });
         this.port.start();
       }
@@ -889,6 +890,27 @@ test('Messages requests microphone access only on Record and sends completed pri
   expect(samples.length).toBeGreaterThan(0);
   expect(samples.length % 2).toBe(0);
   expect(samples.some(sample => sample !== 0)).toBe(true);
+});
+
+test('Messages leaves Send disabled if the audio capture produces no frames', async ({ page }) => {
+  const { requests } = await installVoiceFixture(page);
+  await installVoiceCapture(page, false, { dropFrames: true });
+  const panel = await openMailbox(page);
+  await panel.getByRole('button', { name: 'Leave a message', exact: true }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Leave a message', exact: true });
+  const record = dialog.getByRole('button', { name: 'Record', exact: true });
+  const send = dialog.getByRole('button', { name: 'Send', exact: true });
+  await dialog.getByLabel('Destination mailbox number').fill('0052');
+  await record.press('Enter');
+  await expect.poll(() => page.evaluate(() => window.voiceFixtureCapture.recordings[0]?.chunks ?? 0))
+    .toBeGreaterThan(3);
+  await dialog.getByRole('button', { name: 'Stop recording', exact: true }).press('Enter');
+  await expect(record).toBeEnabled();
+  await expect(send).toBeDisabled();
+  expect(await page.evaluate(() => window.voiceFixtureCapture.track.readyState)).toBe('ended');
+  await dialog.locator('form').evaluate(form => form.requestSubmit());
+  await expect(dialog).toBeVisible();
+  expect(requests.deposits).toEqual([]);
 });
 
 for (const [scope, sampleRate] of [['site', 48000], ['port', 8000]]) {

@@ -516,10 +516,10 @@ function ObjectFields({ schema, value, effective, context, path, update, skipAct
       const current = fieldsAt(value, stage.tokens) ?? resolved;
       const editing = { ...context, update: edit };
       if (descriptor.type === 'object' || descriptor.properties) {
-        const properties = inlineProperties ?? descriptor.properties;
-        const defaults = Object.fromEntries(Object.entries(properties ?? {})
+        const schema = { ...descriptor, properties: inlineProperties ?? descriptor.properties };
+        const defaults = Object.fromEntries([...objectProperties(schema, [])]
           .map(([key, node]) => [key, schemaNode(root, node).default]));
-        return <ObjectFields schema={{ ...descriptor, properties }} path={tokens} value={{ ...defaults, ...resolved, ...current }}
+        return <ObjectFields schema={schema} path={tokens} value={{ ...defaults, ...resolved, ...current }}
           effective={resolved} context={editing} update={edit} />;
       }
       return <Field node={stage.node} name={name} path={tokens} value={current ?? descriptor.default}

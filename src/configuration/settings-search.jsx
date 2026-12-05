@@ -121,7 +121,7 @@ export function SettingsSearch({ api, entry, owner, site, scope, sections, parts
   const results = query.trim() ? <section className="port-settings-results" aria-labelledby={heading}
     aria-busy={loading || undefined}>
     <h2 id={heading}>{t('config-settings-search-results')}</h2>
-    {index.error && <Feedback error={index.error} t={t} />}
+    <Feedback error={index.error} t={t} />
     {index.data?.unavailable && <p role="alert">{t('config-settings-search-partial')}</p>}
     {matches.length > 0 ? <ul>
       {matches.map(result => <li key={JSON.stringify([result.target, result.title, result.trail])}>

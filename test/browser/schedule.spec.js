@@ -622,6 +622,9 @@ test('retrying a stale warning selection reuses the matching macro saved by anot
   const time = start.getByLabel('Start time', { exact: true });
   const warning = start.getByRole('combobox', { name: 'Warning message', exact: true });
   await time.fill('19:05');
+  await warning.selectOption('current');
+  await expect(warning.locator('option:checked')).toHaveText(/existing/u);
+  expect(writes).toHaveLength(0);
   await warning.selectOption({ label: 'notice' });
   await expect(start.getByRole('alert')).toHaveText('The event reference could not be updated.');
   await expect(warning.locator('option:checked')).toHaveText(/existing/u);

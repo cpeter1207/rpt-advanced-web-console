@@ -207,6 +207,15 @@ test('adding a memory defaults to a mode supported by the selected rig', async (
   });
   await page.goto('/?view=configuration&task=memories&port=' + port);
   const table = page.getByRole('table', { name: 'Memories', exact: true });
+  await table.getByRole('button', { name: /Actions for.*Memory.*1/u }).press('Enter');
+  await table.getByRole('menuitem', { name: 'Edit', exact: true }).press('Enter');
+  const existing = page.getByRole('dialog', { name: /Edit memory.*1/i });
+  const existingMode = existing.getByRole('combobox', { name: 'Operating mode', exact: true });
+  await expect(existingMode.locator('option:checked')).toHaveText('FM');
+  await existingMode.selectOption('current');
+  await expect(existingMode.locator('option:checked')).toHaveText('FM');
+  await existing.getByRole('button', { name: 'Discard', exact: true }).press('Enter');
+  expect(calls).toHaveLength(0);
   await page.getByRole('button', { name: 'Add memory', exact: true }).press('Enter');
   const dialog = page.getByRole('dialog', { name: 'Add memory', exact: true });
   const mode = dialog.getByRole('combobox', { name: 'Operating mode', exact: true });

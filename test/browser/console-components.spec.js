@@ -51,6 +51,90 @@ function Editor() {
 `);
 }
 
+test('an optional number restores its retained draft after a DOM-only reset', async ({ page }) => {
+  await mountDraft(page, { timing: definitions.input.properties.timing }, {
+    configuration: 'Configuration', timing: 'Timing', debounce_ms: 'Debounce',
+  });
+  const debounce = page.getByRole('spinbutton', { name: 'Debounce', exact: true });
+  const draft = page.getByLabel('Draft request', { exact: true });
+  await debounce.fill('24');
+  await expect(draft).toHaveText('{"configuration":{"timing":{"debounce_ms":24}}}');
+  await debounce.evaluate(input => { input.value = ''; });
+  await expect(debounce).toHaveValue('');
+  await debounce.press('Tab');
+  await expect(debounce).toHaveValue('24');
+  await expect(draft).toHaveText('{"configuration":{"timing":{"debounce_ms":24}}}');
+});
+
+test('a refreshed profile keeps newly returned permitted modes visible', async ({ page }) => {
+  const schema = { type: 'object', properties: {
+    configuration: { type: 'object', properties: { modes: definitions.radio.properties.limits.properties.modes } },
+  } };
+  await mountEditor(page, `
+import { useState } from 'react';
+import { ProfileFields } from './src/configuration/fields.jsx';
+const schema = ${JSON.stringify(schema)};
+const label = ({ key, value }) => value ?? key;
+const t = (key, args) => key === 'config-row' ? 'Mode ' + args.index : key;
+function Editor() {
+  const [modes, setModes] = useState(['FM']);
+  return <>
+    <button type="button" onClick={() => setModes(['FM', 'USB'])}>Read current settings</button>
+    <ProfileFields schema={schema} draft={{ configuration: { modes } }} label={label} t={t}
+      profile="limits" update={(_path, value) => setModes(value)} />
+  </>;
+}
+`);
+  const first = page.getByRole('combobox', { name: 'Mode 1', exact: true });
+  const second = page.getByRole('combobox', { name: 'Mode 2', exact: true });
+  await expect(first.locator('option:checked')).toHaveText('FM');
+  const firstId = await first.getAttribute('id');
+  await expect(second).toHaveCount(0);
+  await page.getByRole('button', { name: 'Read current settings', exact: true }).press('Enter');
+  await expect(first).toHaveAttribute('id', firstId);
+  await expect(first.locator('option:checked')).toHaveText('FM');
+  await expect(second.locator('option:checked')).toHaveText('USB');
+});
+
+test('the saved equipment device survives a repeated selection while undiscovered', async ({ page }) => {
+  await mountEditor(page, `
+import { useState } from 'react';
+import { EquipmentSourceFields } from './src/configuration/equipment.jsx';
+const devices = [{ type: 'parallel', device: '/dev/parport0', pins: [{ pin: '12', directions: ['input'] }] }];
+const saved = { type: 'parallel', device: '/dev/parport1', pin: '10' };
+function Editor() {
+  const [source, setSource] = useState(saved);
+  return <>
+    <EquipmentSourceFields source={source} devices={devices} direction="input" name="Input source"
+      t={key => key === 'config-equipment-device' ? 'Device' : key} update={setSource} />
+    <output aria-label="Input source draft">{JSON.stringify(source)}</output>
+  </>;
+}
+`);
+  const device = page.getByRole('combobox', { name: 'Device', exact: true });
+  const draft = page.getByLabel('Input source draft', { exact: true });
+  await expect(device.locator('option:checked')).toHaveText('/dev/parport1');
+  await device.selectOption('current');
+  await expect(draft).toHaveText('{"type":"parallel","device":"/dev/parport1","pin":"10"}');
+  await device.selectOption({ label: '/dev/parport0' });
+  await expect(draft).toHaveText('{"type":"parallel","device":"/dev/parport0"}');
+});
+
+test('the memory table handles missing frequency and an unrecognized mode in controller data', async ({ page }) => {
+  await mountEditor(page, `
+import { MemoryTable } from './src/configuration/memories.jsx';
+const label = ({ value }) => value === undefined ? 'Operating mode' : ({ FM: 'FM' })[value];
+const t = key => ({ 'config-not-set': 'Not set', 'config-memory-table': 'Memories' })[key] ?? key;
+function Editor() {
+  return <MemoryTable value={[{ frequency: 146.52, mode: 'FM' }, { mode: 'CW' }]} schema={{}}
+    context={{ t, label, readOnly: true, collectionCommit: { blocked: true } }} />;
+}
+`);
+  const table = page.getByRole('table', { name: 'Memories', exact: true });
+  await expect(table.getByRole('row').nth(1).getByRole('cell')).toContainText(['146.52', 'FM']);
+  await expect(table.getByRole('row').nth(2).getByRole('cell')).toContainText(['Not set', 'Not set']);
+});
+
 test('an optional pin can be selected and cleared from a new draft', async ({ page }) => {
   const pinSchema = { oneOf: [{ type: 'object', properties: {
     domain: { const: 'parallel' }, pin: { type: 'integer', minimum: 2 },

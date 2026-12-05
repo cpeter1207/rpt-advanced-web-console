@@ -21,12 +21,16 @@ const { DeviceTable, EquipmentSourceFields, PortAccessChoices, deviceDefaults, d
 const { Feedback, editorData, scopeResource } = await app.ssrLoadModule('/src/configuration/resource.jsx');
 const { ProfileFields } = await app.ssrLoadModule('/src/configuration/fields.jsx');
 const { ConfigurationCollectionTable, collectionColumns } = await app.ssrLoadModule('/src/configuration/collection-table.jsx');
+const { ActionMenu } = await app.ssrLoadModule('/src/configuration/action-menu.jsx');
 const { accountCreationDefaults } = await app.ssrLoadModule('/src/configuration/protocol-accounts.jsx');
 const { SpeechVoiceSetting } = await app.ssrLoadModule('/src/configuration/speech-voices.jsx');
 const { CodecOrder } = await app.ssrLoadModule('/src/configuration/codec-order.jsx');
 const { accountStatus, accountConnectionOptions, AccountOperationFeedback } =
   await app.ssrLoadModule('/src/configuration/account-connections.jsx');
 const { Diagnostics } = await app.ssrLoadModule('/src/status/index.jsx');
+const { Fields } = await app.ssrLoadModule('/src/status/display.jsx');
+const { Meters } = await app.ssrLoadModule('/src/status/meters.jsx');
+const { SiteResources } = await app.ssrLoadModule('/src/status/site-overview.jsx');
 const { MessageLocale, MessageTemplateInput } = await app.ssrLoadModule('/src/configuration/message-parts.jsx');
 const { readScheduleTime, writeScheduleTime } = await app.ssrLoadModule('/src/configuration/schedule-builder.jsx');
 const localized = key => key;
@@ -606,4 +610,61 @@ test('the calendar model waits for required date and time fields and uses ordina
   const daily = readScheduleTime('every day at 10:00');
   assert.equal(writeScheduleTime(daily), 'every day at 10:00');
   assert.equal(writeScheduleTime({ ...daily, interval: '0' }), undefined);
+});
+
+test('server-rendered component contracts', async context => {
+  const display = {
+    t: (key, { chain, stage, signal, name, value } = {}) => [key, chain, stage, signal, name, value].filter(Boolean).join(' '),
+    field: key => key,
+    text: (key, value) => value ?? 'Unavailable',
+    number: new Intl.NumberFormat('en-US'),
+  };
+  await context.test('an empty action menu renders nothing and one immediate action renders a button', () => {
+    const actions = items => render(ActionMenu, { title: 'Actions', items });
+    assert.equal(actions([]), '');
+    const button = actions([{ key: 'refresh', label: 'Refresh' }]);
+    assert.match(button, /^<button type="button".*>Refresh<\/button>$/s);
+    assert.doesNotMatch(button, /aria-haspopup=|role="menuitem"/);
+  });
+  await context.test('the last codec is protected when the advertised schema omits its minimum', () => {
+    const codecs = value => render(CodecOrder, {
+      schema: { type: 'array', items: { enum: ['opus', 'ulaw'] } }, value,
+      context: { root: {}, label: ({ value }) => value, t: (key, { name } = {}) => name ? key + ' ' + name : key },
+    });
+    assert.match(codecs(['opus']), /<button type="button" disabled="">config-asl-codec-remove opus<\/button>/);
+    const pair = codecs(['opus', 'ulaw']);
+    for (const codec of ['opus', 'ulaw']) {
+      assert.match(pair, new RegExp('<button type="button">config-asl-codec-remove ' + codec + '</button>'));
+    }
+  });
+  await context.test('a caption survives when diagnostics has only hidden metadata', () => {
+    const fields = record => render(Fields, {
+      caption: 'Linked receiver', record, visibleCaption: true, display, headers: ['status-column-indicator'],
+    });
+    const metadata = { quality: 'warming', age_ms: 250, rms_window_ms: 100 };
+    assert.equal(fields(metadata), '<strong>Linked receiver</strong>');
+    const withState = fields({ ...metadata, state: 'listening' });
+    assert.match(withState, /<caption>Linked receiver<\/caption>/);
+    assert.match(withState, /<th scope="row">state<\/th><td>listening<\/td>/);
+    assert.doesNotMatch(withState, />[^<]*(quality|age_ms|window_ms)/);
+  });
+  await context.test('meters label individual channels without exposing the internal stage identifier', () => {
+    const internal = '25d5813b-610c-46e9-9a28-3793292f2b4c';
+    const portId = '79985449-47db-4b33-afb8-80dd5beee5cf';
+    const graph = { chain_id: 'local_rx', stages: [{ id: internal, signals: ['left', 'right'] }] };
+    const status = { ports: { [portId]: { graphs: { [graph.chain_id]: graph } } } };
+    const meter = render(Meters, { cut: { status }, portId, display });
+    for (const channel of ['left', 'right']) {
+      assert.match(meter, new RegExp('>status-stage-channel-name status-chain-local-rx status-stage ' + channel + '</option>'));
+    }
+    assert.doesNotMatch(meter, new RegExp('>[^<]*' + internal));
+  });
+  await context.test('site bandwidth keeps readable rates when an interface has no public name', () => {
+    const internal = 'a403831a-5de2-4807-9db5-607ad4d19f66';
+    const interfaces = { [internal]: { quality: 'valid', rx_bps: '400000', tx_bps: '2000000' } };
+    const network = render(SiteResources, { resources: { network: { interfaces } }, display, locale: 'en-US' });
+    assert.match(network, /status-site-network-rx status-unnamed-interface<\/th><td>status-bandwidth-kbps 400<\/td>/);
+    assert.match(network, /status-site-network-tx status-unnamed-interface<\/th><td>status-bandwidth-mbps 2<\/td>/);
+    assert.doesNotMatch(network, new RegExp(internal));
+  });
 });

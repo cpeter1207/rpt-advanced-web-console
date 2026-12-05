@@ -390,6 +390,44 @@ test('an inherited settings editor only accepts a current projection linked back
   await assert.rejects(read(), error => error === response);
 });
 
+test('a denied site default preserves the readable port projection and blocks comparison', async () => {
+  const signal = new AbortController().signal;
+  const resource = { body: { configuration: { input_gain_db: 4 }, meta: { configuration_revision: 'rev-1' } } };
+  const descriptor = { body: { profile: 'rx-audio' } };
+  const projection = { body: { effective: { input_gain_db: 4 }, meta: { configuration_revision: 'rev-1' } } };
+  const schema = { body: { type: 'object', properties: { configuration: { type: 'object',
+    properties: { input_gain_db: { type: 'number' } },
+  } } } };
+  const denied = Object.assign(new Error('access denied'), { status: 403 });
+  let denyPort = false;
+  let siteReads = 0;
+  const api = {
+    methods: async () => new Set(['PATCH']),
+    async follow(target, relation, options) {
+      assert.equal(options.signal, signal);
+      if (target === descriptor && relation === 'describedby') return schema;
+      assert.equal(target, resource);
+      if (relation === 'profile') return descriptor;
+      assert.equal(relation, 'rpt:effective');
+      if (denyPort) throw denied;
+      return projection;
+    },
+  };
+  const read = () => editorData(api, {}, resource, signal, false, {
+    scope: 'port',
+    async loadSiteResource(cancel) { assert.equal(cancel, signal); siteReads++; throw denied; },
+  });
+  const visible = await read();
+  assert.equal(visible.schema, schema.body);
+  assert.equal(visible.effective, projection);
+  assert.equal(visible.siteEffective, undefined);
+  assert.equal(visible.comparisonBlocked, true);
+
+  denyPort = true;
+  await assert.rejects(read(), error => error === denied);
+  assert.equal(siteReads, 1);
+});
+
 test('an interrupted site fallback aborts the retired settings read', async () => {
   const resource = { body: { configuration: {} } };
   const task = { body: { profile: 'radio' } };

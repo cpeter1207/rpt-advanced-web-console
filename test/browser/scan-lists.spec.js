@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from './runner.js';
-import { setField } from '../../src/configuration/authoring.js';
+import { pointer, setField } from '../../src/configuration/authoring.js';
 import { installFixture, openConfigurationTask, openPortConfiguration, port } from './fixture.js';
 
 const { $defs } = JSON.parse(readFileSync(new URL('../../contracts/repeater-management.schema.json', import.meta.url), 'utf8'));
@@ -14,18 +14,18 @@ const schema = mount + '/schemas/scan-lists/';
 const inheritedName = 'night/watch~plan';
 const link = href => ({ href });
 
-async function scanLists(page, localPriority = 2) {
+async function scanLists(page, localPriority = 2, name = inheritedName) {
   const openapi = mount + '/openapi.json';
   const calls = [];
   let configuration = {
-    [inheritedName]: { priority: localPriority }, regional: { selector: 8, members: [1, 2], priority: 2 },
+    [name]: { priority: localPriority }, regional: { selector: 8, members: [1, 2], priority: 2 },
   };
-  const defaults = { [inheritedName]: { selector: 7, members: [2, 4], priority: 2 } };
+  const defaults = { [name]: { selector: 7, members: [2, 4], priority: 2 } };
   const siteScans = site + 'scan-lists/';
   const siteEffective = siteScans.replace('/configuration/', '/effective/');
   const meta = { configuration_revision: 'scans-1' };
   const effectiveMeta = { ...meta, sources: {
-    '/night~1watch~0plan/members': { kind: 'resource', href: siteScans },
+    [pointer([name, 'members'])]: { kind: 'resource', href: siteScans },
   } };
   let etag = '"scans-draft"';
   let revision = 0;
@@ -33,7 +33,7 @@ async function scanLists(page, localPriority = 2) {
     [mount + '/']: { _links: { 'rpt:site': link(site), 'rpt:ports': link(mount + '/configuration/ports/'), describedby: link(openapi) } },
     [site]: { _links: { 'rpt:scan-lists': link(siteScans) } },
     [siteScans]: { configuration: defaults, meta, _links: { 'rpt:effective': link(siteEffective) } },
-    [siteEffective]: { effective: defaults, meta },
+    [siteEffective]: { effective: defaults, meta: effectiveMeta },
     [portRoute]: { id: port, key: 'two-meters', configuration: { name: '2 m repeater' }, _links: {
       self: link(portRoute), 'rpt:scan-lists': link(target), 'rpt:sections': [link(target)],
     } },
@@ -45,7 +45,7 @@ async function scanLists(page, localPriority = 2) {
     } } } },
   } });
   await page.route('**' + effective, route => route.fulfill({ json: {
-    effective: { ...configuration, [inheritedName]: { ...defaults[inheritedName], ...configuration[inheritedName] } },
+    effective: { ...configuration, [name]: { ...defaults[name], ...configuration[name] } },
     meta: effectiveMeta,
   } }));
   await page.route('**' + target, route => {
@@ -207,20 +207,23 @@ test('an accepted scan-list save blocks more changes until its settings can be r
   ] }]);
 });
 
-test('clearing a scan priority override restores the site value after saving the modal', async ({ page }) => {
-  const calls = await scanLists(page, 4);
-  const dialog = await listAction(page, inheritedName, 'Edit');
-  const priority = dialog.getByRole('spinbutton', { name: 'Priority', exact: true });
-  await expect(priority).toHaveValue('4');
-  await priority.fill('');
-  expect(calls).toHaveLength(0);
-  await save(dialog).press('Enter');
-  await expect(dialog).toHaveCount(0);
-  await expect(row(page, inheritedName).getByRole('cell').nth(2)).toHaveText('2');
-  expect(calls).toEqual([{ etag: '"scans-draft"', patch: [
-    { op: 'remove', path: '/configuration/night~1watch~0plan/priority' },
-  ] }]);
-});
+for (const [name, path] of [
+  [inheritedName, '/configuration/night~1watch~0plan/priority'],
+  ['configuration', '/configuration/configuration/priority'],
+]) {
+  test('clearing a scan priority override restores the site value for ' + name, async ({ page }) => {
+    const calls = await scanLists(page, 4, name);
+    const dialog = await listAction(page, name, 'Edit');
+    const priority = dialog.getByRole('spinbutton', { name: 'Priority', exact: true });
+    await expect(priority).toHaveValue('4');
+    await priority.fill('');
+    expect(calls).toHaveLength(0);
+    await save(dialog).press('Enter');
+    await expect(dialog).toHaveCount(0);
+    await expect(row(page, name).getByRole('cell').nth(2)).toHaveText('2');
+    expect(calls).toEqual([{ etag: '"scans-draft"', patch: [{ op: 'remove', path }] }]);
+  });
+}
 
 test('restoring an edited scan list to its original values saves without a write', async ({ page }) => {
   const calls = await scanLists(page);

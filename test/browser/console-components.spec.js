@@ -169,6 +169,84 @@ function Editor() {
   expect(writes).toEqual([]);
 });
 
+test('closing a Permanent Link dialog aborts its pending group receipt and restores focus', async ({ page }) => {
+  await mountEditor(page, `
+import { useState } from 'react';
+import { AccountConnectionDialog } from './src/configuration/account-connections.jsx';
+
+const labels = {
+  'config-account-connect-permanent': 'Connect Permanent Link',
+  'config-account-node-number': 'Node number', 'config-account-link-group': 'Link group',
+};
+const t = key => labels[key] ?? key;
+const owner = {};
+const meta = { configuration_revision: 'fixture-revision' };
+const collection = { url: '/api/v1/configuration/ports/port/permanent-groups/',
+  etag: '"fixture-groups"', body: { meta } };
+const effective = { body: { meta } };
+const member = { body: { meta, key: 'site-net', effective: { group_name: 'Site net', remote_node: ['23456'] } } };
+const pending = Promise.withResolvers();
+let write;
+const api = {
+  follow(resource, relation) {
+    if (resource === owner && relation === 'rpt:permanent-groups') return Promise.resolve(collection);
+    if (resource === collection && relation === 'rpt:effective') return Promise.resolve(effective);
+    throw new Error('Unexpected resource relation');
+  },
+  methods: () => Promise.resolve(new Set(['POST'])),
+  links: (resource, relation) => resource === effective && relation === 'item' ? ['group-projection'] : [],
+  get: url => url === 'group-projection' ? Promise.resolve(member) : Promise.reject(new Error('Unadvertised group')),
+  write(_entry, target, method, { etag, signal, body }) {
+    if (write) throw new Error('Unexpected second group write');
+    write = { url: target.url, method, etag, signal, body };
+    return pending.promise;
+  },
+};
+window.permanentFixture = {
+  started: () => Boolean(write),
+  submitted() {
+    const { signal, ...request } = write;
+    return { ...request, aborted: signal.aborted };
+  },
+  deliver: () => pending.resolve({ body: { desired_revision: 'retired-receipt' } }),
+};
+function Editor() {
+  const [visible, setVisible] = useState(false);
+  const actions = { available: true, variant: () => undefined, submit: () => { throw new Error('Unexpected command'); } };
+  return <>
+    <button type="button" onClick={() => setVisible(true)}>Open permanent link</button>
+    {visible && <AccountConnectionDialog family="allstarlink" dialog={{ kind: 'connect', command: 'connect_permanent' }}
+      status={{ connections: [] }} {...{ actions, api, owner, t }} label={() => undefined} onClose={() => setVisible(false)} />}
+  </>;
+}
+`);
+  const open = page.getByRole('button', { name: 'Open permanent link', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Connect Permanent Link', exact: true });
+  const group = dialog.getByRole('combobox', { name: 'Link group', exact: true });
+  const submit = dialog.getByRole('button', { name: 'Connect Permanent Link', exact: true });
+  await open.press('Enter');
+  await group.selectOption({ label: 'Site net' });
+  await dialog.getByRole('textbox', { name: 'Node number', exact: true }).fill('34567');
+  await submit.press('Enter');
+  await page.waitForFunction(() => window.permanentFixture.started());
+  await expect(submit).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(open).toBeFocused();
+  expect(await page.evaluate(() => window.permanentFixture.submitted())).toMatchObject({
+    url: '/api/v1/configuration/ports/port/permanent-groups/', method: 'POST', etag: '"fixture-groups"', aborted: true,
+    body: { key: 'site-net', configuration: { group_name: 'Site net', remote_node: ['23456', '34567'] } },
+  });
+  await open.press('Enter');
+  await expect(group).toHaveValue('');
+  await page.evaluate(async () => {
+    window.permanentFixture.deliver();
+    await new Promise(requestAnimationFrame);
+  });
+  await expect(submit).toBeEnabled();
+  await expect(dialog).not.toContainText('config-saved');
+});
+
 test('a refreshed unread count wins over a late successful response from its retired request', async ({ page }) => {
   await mountEditor(page, `
 import { useEffect, useState } from 'react';

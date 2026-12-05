@@ -166,3 +166,105 @@ function Editor() {
   await expect(page.locator('output')).toHaveText('{"action":"connect","parameter":"23456","mode":"monitor"}');
   expect(writes).toEqual([]);
 });
+
+test('a refreshed unread count wins over a late successful response from its retired request', async ({ page }) => {
+  await mountEditor(page, `
+import { useEffect, useState } from 'react';
+import { useUnreadMessages } from './src/account/unread.js';
+
+const entry = {};
+const retired = Promise.withResolvers();
+let oldSignal;
+const api = {
+  links: () => ['/api/v1/voice-messaging/'],
+  get(_href, { signal }) {
+    if (oldSignal) return Promise.resolve({ body: { unread_count: 3 } });
+    oldSignal = signal;
+    return retired.promise;
+  },
+};
+window.unreadFixture = {
+  started: () => Boolean(oldSignal),
+  aborted: () => oldSignal.aborted,
+  deliver: () => retired.resolve({ body: { unread_count: 8 } }),
+};
+function Editor() {
+  const { count, refresh } = useUnreadMessages(api, entry);
+  const [delivered, setDelivered] = useState(false);
+  useEffect(() => { void retired.promise.then(() => setDelivered(true)); }, []);
+  return <>
+    <output aria-label="Unread messages">{count}</output>
+    <button type="button" onClick={refresh}>Refresh</button>
+    <output aria-label="Retired response">{delivered ? 'Received' : 'Pending'}</output>
+  </>;
+}
+`);
+  const unread = page.getByLabel('Unread messages', { exact: true });
+  await page.waitForFunction(() => window.unreadFixture.started());
+  await expect(unread).toHaveText('0');
+  await page.getByRole('button', { name: 'Refresh', exact: true }).press('Enter');
+  await expect(unread).toHaveText('3');
+  expect(await page.evaluate(() => window.unreadFixture.aborted())).toBe(true);
+  await page.evaluate(() => window.unreadFixture.deliver());
+  await expect(page.getByLabel('Retired response', { exact: true })).toHaveText('Received');
+  await expect(unread).toHaveText('3');
+});
+
+test('a newer status snapshot stays visible after the previous response finishes', async ({ page }) => {
+  await mountEditor(page, `
+import { useEffect, useState } from 'react';
+import { useStatus } from './src/status/use-status.js';
+import { statusSelection } from './src/status/wire.js';
+
+const oldPath = '/api/v1/status/snapshot/old/';
+const newPath = '/api/v1/status/snapshot/current/';
+const old = Promise.withResolvers();
+const decoded = Promise.withResolvers();
+let oldSignal;
+const response = name => Response.json({
+  snapshot_id: name, boot_id: 'fixture-boot', state_cursor: '1', monotonic_ms: '10',
+  page_index: 0, complete: true, selection: statusSelection({ view: 'overview' }),
+  status: { site: { identity: { name } } },
+});
+window.fetch = async (url, { signal }) => {
+  const path = new URL(url).pathname;
+  if (path === newPath) return response('Current station');
+  if (path !== oldPath) throw new Error('Unexpected snapshot URL');
+  oldSignal = signal;
+  return old.promise;
+};
+window.snapshotFixture = {
+  started: () => Boolean(oldSignal),
+  aborted: () => oldSignal.aborted,
+  deliver() {
+    const previous = response('Previous station');
+    const json = previous.json.bind(previous);
+    previous.json = async () => {
+      const body = await json();
+      setTimeout(decoded.resolve, 0);
+      return body;
+    };
+    old.resolve(previous);
+  },
+};
+function Editor() {
+  const [current, setCurrent] = useState(false);
+  const [delivered, setDelivered] = useState(false);
+  const { cut } = useStatus({ view: 'overview', snapshotHref: current ? newPath : oldPath });
+  useEffect(() => { void decoded.promise.then(() => setDelivered(true)); }, []);
+  return <>
+    <output aria-label="Station name">{cut?.status.site.identity.name}</output>
+    <button type="button" onClick={() => setCurrent(true)}>Switch source</button>
+    <output aria-label="Retired snapshot">{delivered ? 'Received' : 'Pending'}</output>
+  </>;
+}
+`);
+  const station = page.getByLabel('Station name', { exact: true });
+  await page.waitForFunction(() => window.snapshotFixture.started());
+  await page.getByRole('button', { name: 'Switch source' }).press('Enter');
+  await expect(station).toHaveText('Current station');
+  expect(await page.evaluate(() => window.snapshotFixture.aborted())).toBe(true);
+  await page.evaluate(() => window.snapshotFixture.deliver());
+  await expect(page.getByLabel('Retired snapshot', { exact: true })).toHaveText('Received');
+  await expect(station).toHaveText('Current station');
+});

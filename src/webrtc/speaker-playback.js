@@ -15,11 +15,11 @@ export function useSpeakerPlayback(input, gain) {
   const stop = useCallback(() => {
     const bridge = active.current
     if (!bridge) return
-    active.current = null
     const { input, receiver, context, source, level, stream, update } = bridge
+    context.removeEventListener("statechange", update)
+    active.current = null
     receiver.pause()
     receiver.srcObject = null
-    context.removeEventListener("statechange", update)
     source.disconnect()
     level.disconnect()
     for (const track of stream.getTracks()) track.stop()
@@ -52,7 +52,6 @@ export function useSpeakerPlayback(input, gain) {
 
     const bridge = { input, receiver, context, source, level, stream: destination.stream, update }
     function update() {
-      if (active.current !== bridge) return
       const running = context.state === "running"
       setOutput({ input, bridge: running ? bridge : null, waiting: !running && context.state !== "closed" })
     }

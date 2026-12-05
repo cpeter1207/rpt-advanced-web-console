@@ -3298,6 +3298,43 @@ test('Disconnect All waits for a valid owner and announces a rejected operation'
     action: { action: 'disconnect_all', link_type: 'echolink' } }]);
 });
 
+test('Disconnect All submits once when the confirmation form is invoked again while pending', async ({ page }) => {
+  const { operations, statusReady } = await installPortManagement(page, undefined, {
+    connectionStatus: true, phoneAccount: false,
+  });
+  await page.goto('/?view=configuration&task=accounts&port=' + portId);
+  await statusReady;
+  let ownerReads = 0;
+  await page.route('**' + statusPath, route => {
+    ownerReads++;
+    return route.fallback();
+  });
+  const inFlight = Promise.withResolvers();
+  const complete = Promise.withResolvers();
+  await page.route('**' + requestPath + '**', async route => {
+    if (route.request().method() !== 'PUT') return route.fallback();
+    inFlight.resolve();
+    await complete.promise;
+    return route.fallback();
+  });
+  await chooseAccountAction(page, 'EchoLink', 'Disconnect All');
+  const dialog = page.getByRole('dialog', { name: 'Disconnect All', exact: true });
+  const submit = dialog.getByRole('button', { name: 'Disconnect All', exact: true });
+  await expect(submit).toBeEnabled();
+  const readsBeforeSubmit = ownerReads;
+  try {
+    await submit.press('Enter');
+    await inFlight.promise;
+    await expect(submit).toBeDisabled();
+    await submit.evaluate(button => button.form.requestSubmit());
+  } finally {
+    complete.resolve();
+  }
+  await expect(dialog.getByText(/Operation state.*Completed/i)).toBeVisible();
+  expect(ownerReads).toBe(readsBeforeSubmit + 1);
+  expect(operations).toHaveLength(1);
+});
+
 test('Disconnect All disables its confirmation when the last matching connection closes', async ({ page }) => {
   const { operations, statusReady, updateLink } = await installPortManagement(page, undefined, {
     connectionStatus: true, phoneAccount: false,

@@ -40,7 +40,10 @@ async function rigFixture(page, selectedPort = false, { readOnlyMemories = false
     frequency, mode: 'FM', offset: { enabled: false, direction: 'plus', frequency: 0 },
     tx_ctcss: { enabled: false, frequency: 100 }, rx_ctcss: { enabled: false, frequency: 100 },
   }));
-  if (readOnlyMemories) entries[1].offset = { enabled: true, direction: 'minus', frequency: 5 };
+  if (readOnlyMemories) {
+    entries[0].offset = { enabled: true, direction: 'plus', frequency: 0.6 };
+    entries[1].offset = { enabled: true, direction: 'minus', frequency: 5 };
+  }
   const sections = {
     ...(selectedPort && { control: [radio.properties.control, { enabled: true, backend: 'hamlib',
       hamlib: { model: rig.model, device: '/dev/ttyUSB0' },
@@ -401,7 +404,9 @@ test('read-only memories display signed offsets and offer viewing without write 
   const calls = await rigFixture(page, false, { readOnlyMemories: true });
   await page.goto('/?view=configuration&task=memories');
   const table = page.getByRole('table', { name: 'Memories', exact: true });
+  const first = table.getByRole('row').filter({ has: page.getByRole('rowheader', { name: '1', exact: true }) });
   const second = table.getByRole('row').filter({ has: page.getByRole('rowheader', { name: '2', exact: true }) });
+  await expect(first.getByRole('cell', { name: '0.6', exact: true })).toBeVisible();
   await expect(second.getByRole('cell', { name: '-5', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Add memory', exact: true })).toHaveCount(0);
   const view = second.getByRole('button', { name: 'View', exact: true });
@@ -472,6 +477,7 @@ test('a rejected memory save keeps its edited frequency until the operator retri
     await save.press('Enter');
     await started.promise;
     await expect(save).toBeDisabled();
+    await save.evaluate(button => button.form.requestSubmit());
     await page.keyboard.press('Escape');
     await expect(dialog).toBeVisible();
   } finally {

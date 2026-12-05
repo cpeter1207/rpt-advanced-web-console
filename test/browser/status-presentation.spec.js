@@ -35,6 +35,38 @@ test("Diagnostics keeps an opaque telemetry reason out of the public status tabl
   await expect(main).not.toContainText(reason);
 });
 
+test("Diagnostics preserves link meters and masks embedded connection identifiers", async ({ page }) => {
+  const id = "8fd247d5-ba11-4325-a076-4d817e670bc6";
+  const chain = "link:" + id + ":egress";
+  const stage = "opus_encoder_input";
+  const signal = "mono";
+  await installFixture(page, { statusSnapshot: (selection, snapshot) => {
+    if (!selection.ports.includes(port)) return snapshot;
+    const owner = snapshot.status.ports[port];
+    const entity = { type: "link", id, generation: "1" };
+    owner.links = { [id]: { type: "webrtc", state: "connected", connection_generation: "1",
+      name: "Browser radio", media: { source_name: chain, sent_packets: 15 } } };
+    owner.graphs = { [chain]: { chain_id: chain, direction: "egress", entity, graph_generation: "1",
+      stages: [{ id: stage, state: "active", signals: [signal] }] } };
+    owner.meters = { [chain + ":" + stage + ":" + signal]: {
+      port_id: port, chain_id: chain, stage_id: stage, signal, entity,
+      graph_generation: "1", measurement_epoch: "1", monotonic_ms: snapshot.monotonic_ms,
+      freshness_ms: 10000, quality: "valid", signal_state: "present", peak_dbfs: -17,
+    } };
+    return snapshot;
+  } });
+  await page.goto("/?view=diagnostics&port=" + port);
+  const main = page.getByRole("main");
+  await expect(main.getByRole("table", { name: "Browser radio", exact: true })).toBeVisible();
+  const diagnostics = main.getByRole("table", { name: "Media counters", exact: true });
+  await expect(diagnostics.getByRole("row").filter({ hasText: "source_name" }).getByRole("cell"))
+    .toHaveText("Unavailable");
+  await expect(main.getByRole("combobox", { name: "Meter stage" }).locator("option:checked"))
+    .toHaveText(/Audio path.*Opus encoder input/);
+  await expect(main.getByRole("meter", { name: "Peak (dBFS)" })).toHaveAttribute("aria-valuetext", "-17");
+  await expect(main).not.toContainText(id);
+});
+
 test("diagnostics keyboard controls reflow with enlarged and spaced text", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   await installFixture(page);

@@ -158,6 +158,7 @@ test('protected and last accounts can be edited and duplicate usernames have act
   });
   const reads = [];
   const writes = [];
+  const finishEdit = Promise.withResolvers();
   await page.route('**' + mount + users, route => {
     if (route.request().method() === 'GET') return route.fulfill({ json: list(mount + users, [user]) });
     const body = route.request().postDataJSON();
@@ -165,7 +166,7 @@ test('protected and last accounts can be edited and duplicate usernames have act
     if (body.username === 'owner') return route.fulfill({ status: 409, json: { error: 'account_exists' } });
     return route.fulfill({ status: 201, json: hal(mount + users + body.username + '/') });
   });
-  await page.route('**' + href, route => {
+  await page.route('**' + href, async route => {
     const etag = '"managed-account"';
     if (route.request().method() === 'GET') {
       reads.push(href);
@@ -173,6 +174,7 @@ test('protected and last accounts can be edited and duplicate usernames have act
     }
     expect(route.request().headers()['if-match']).toBe(etag);
     writes.push(route.request().postDataJSON());
+    await finishEdit.promise;
     return route.fulfill({ headers: { ETag: etag }, json: user });
   });
 
@@ -196,8 +198,17 @@ test('protected and last accounts can be edited and duplicate usernames have act
   await mailbox.getByLabel('Mailbox PIN', { exact: true }).fill('7654');
   await editor.getByRole('checkbox', { name: 'Operator', exact: true }).check();
   await editor.getByRole('checkbox', { name: 'Net crew', exact: true }).check();
-  await editor.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  const save = editor.getByRole('button', { name: 'Save', exact: true });
+  try {
+    await save.press('Enter');
+    await expect(save).toBeDisabled();
+    await expect.poll(() => writes.length).toBe(1);
+    await editor.locator('form').evaluate(form => form.requestSubmit());
+  } finally {
+    finishEdit.resolve();
+  }
   await expect(editor).toHaveCount(0);
+  expect(writes).toHaveLength(1);
   expect(writes[0]).toEqual(expect.arrayContaining([
     { op: 'add', path: '/first_name', value: 'Chris' },
     { op: 'add', path: '/roles', value: [roleId] },

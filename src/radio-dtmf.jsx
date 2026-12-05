@@ -1,9 +1,9 @@
 import { ControlIcon } from "./icons.jsx";
 import { useEffect, useId, useRef, useState } from 'react';
 import { schemaNode } from './configuration/authoring.js';
-import { Feedback, useRead } from './configuration/resource.jsx';
+import { Feedback, OperationReceipt, useRead } from './configuration/resource.jsx';
 import { HalError } from './hal/client.js';
-import { discoverOperationRequest, operationNeedsAttention, operationOwner, retryPortOperation, sameOperationOwner, submitPortOperation } from './hal/operations.js';
+import { discoverOperationRequest, operationOwner, retryPortOperation, sameOperationOwner, submitPortOperation } from './hal/operations.js';
 
 const visibleStates = new Set(['submitted', 'completed', 'rejected', 'indeterminate']);
 
@@ -64,9 +64,7 @@ export function RadioDtmf({ api, entry, portId, status, t, label }) {
   return <section aria-labelledby={title}>
     <h2 id={title}>{t('radio-dtmf-title')}</h2>
     <Feedback error={error} t={t} />
-    {receipt && <p role={operationNeedsAttention(receipt) ? 'alert' : undefined}>
-      {t('connections-receipt', { state: label({ key: 'state', value: receipt }) ?? receipt })}
-    </p>}
+    <OperationReceipt state={receipt} t={t} label={label} />
     <form onSubmit={send} aria-busy={busy}>
       <label htmlFor={input}>{t('radio-dtmf-sequence')}</label>{' '}
       <input id={input} name="digits" type="text" required readOnly={busy} autoComplete="off" autoCapitalize="none"

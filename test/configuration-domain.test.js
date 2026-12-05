@@ -19,7 +19,7 @@ after(() => app.close());
 const { settingPathFilter } = await app.ssrLoadModule('/src/configuration/tasks.jsx');
 const { DeviceTable, EquipmentSourceFields, PortAccessChoices, deviceDefaults, deviceRows, deviceSettingsField, discoveredDevices } =
   await app.ssrLoadModule('/src/configuration/equipment.jsx');
-const { Feedback, editorData, scopeResource } = await app.ssrLoadModule('/src/configuration/resource.jsx');
+const { Feedback, OperationReceipt, editorData, scopeResource } = await app.ssrLoadModule('/src/configuration/resource.jsx');
 const { ProfileFields } = await app.ssrLoadModule('/src/configuration/fields.jsx');
 const { ConfigurationCollectionTable, collectionColumns } = await app.ssrLoadModule('/src/configuration/collection-table.jsx');
 const { ActionMenu } = await app.ssrLoadModule('/src/configuration/action-menu.jsx');
@@ -253,6 +253,18 @@ test('account operation receipts display a public fallback for an unrecognized s
   }));
   assert.match(feedback, /connections-receipt config-not-set/u);
   assert.doesNotMatch(feedback, /vendor-specific/u);
+});
+
+test('radio operation receipts announce failure and retain untranslated state text', () => {
+  const localized = { submitted: 'Submitted', rejected: 'Rejected', indeterminate: 'Indeterminate' };
+  const receipt = state => renderToStaticMarkup(createElement(OperationReceipt, {
+    state, label: ({ value }) => localized[value], t: (key, { state }) => key + ' ' + state,
+  }));
+  assert.equal(receipt(undefined), '');
+  assert.equal(receipt('submitted'), '<p>connections-receipt Submitted</p>');
+  assert.equal(receipt('controller-queued'), '<p>connections-receipt controller-queued</p>');
+  assert.equal(receipt('rejected'), '<p role="alert">connections-receipt Rejected</p>');
+  assert.equal(receipt('indeterminate'), '<p role="alert">connections-receipt Indeterminate</p>');
 });
 
 test('diagnostics render monitored and new link types, output status, and unnamed records without displaying UUIDs', () => {

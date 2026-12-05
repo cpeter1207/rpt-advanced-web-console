@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { schemaNode } from './configuration/authoring.js';
-import { Feedback, useRead } from './configuration/resource.jsx';
+import { Feedback, OperationReceipt, useRead } from './configuration/resource.jsx';
 import { HalError } from './hal/client.js';
 import { canChooseRigMode, readEffectiveRigControl, readRigOptions, rigModelCapabilities, rigModes } from './rig-control/capabilities.js';
-import { discoverOperationRequest, operationNeedsAttention, operationOwner, sameOperationOwner, submitPortOperation } from './hal/operations.js';
+import { discoverOperationRequest, operationOwner, sameOperationOwner, submitPortOperation } from './hal/operations.js';
 
 const modes = ['FM', 'AM', 'USB', 'LSB'];
 
@@ -75,9 +75,7 @@ export function RemoteRig({ api, entry, port, status, revision, t, label }) {
   return <section>
     <h2>{t('radio-rig')}</h2>
     <Feedback error={error} t={t} />
-    {receipt && <p role={operationNeedsAttention(receipt) ? 'alert' : undefined}>
-      {t('connections-receipt', { state: label({ key: 'state', value: receipt }) ?? receipt })}
-    </p>}
+    <OperationReceipt state={receipt} t={t} label={label} />
     {offsets?.length > 0 && <form onSubmit={submit} aria-busy={busy}>
       <label>{t('radio-rig-frequency')} <input name="frequency" type="number" inputMode="decimal" required
         min={schemaNode(data.request.schema, data.frequency.properties.frequency_mhz).multipleOf}

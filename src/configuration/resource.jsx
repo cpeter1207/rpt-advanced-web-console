@@ -7,6 +7,7 @@ import {
   rebaseDraft, recordSettingEdit, resetSettingPaths, schemaNode, setField, settingsRevisionMatches, validCredentialValue,
 } from './authoring.js';
 import { isUuid } from '../display-names.js';
+import { operationNeedsAttention } from '../hal/operations.js';
 import { readRigOptions } from '../rig-control/capabilities.js';
 import { FieldError, fieldErrorAttributes, ProfileFields } from './fields.jsx';
 import { messageProfiles } from './message-parts.jsx';
@@ -94,6 +95,13 @@ export function Feedback({ error, t, fields = [] }) {
         control?.focus();
       }}>{name}</button>{' · '}{message}</li>)}</ul>}
   </div>;
+}
+
+export function OperationReceipt({ state, t, label }) {
+  if (!state) return null;
+  return <p role={operationNeedsAttention(state) ? 'alert' : undefined}>
+    {t('connections-receipt', { state: label({ key: 'state', value: state }) ?? state })}
+  </p>;
 }
 
 function validateCredentialInput(input, field, t) {

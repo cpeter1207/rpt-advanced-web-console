@@ -630,6 +630,31 @@ test('an unsupported authored setting can be removed while available settings ar
   assert.match(readOnly, /config-off/u);
 });
 
+test('parrot variants accept equivalent boolean enum and excluded-field schemas', () => {
+  const { $defs } = JSON.parse(readFileSync(new URL('../contracts/repeater-management.schema.json', import.meta.url), 'utf8'));
+  const variants = $defs.linkCommandAction.oneOf.filter(row => row.properties?.action?.const === 'set_parrot')
+    .map(row => ({ ...row, properties: { ...row.properties, enabled: { enum: [row.properties.enabled.const] }, timing: false } }));
+  const properties = { actions: { ...$defs.commandMacro.properties.actions, items: { oneOf: variants } } };
+  const options = {
+    profile: 'macro',
+    schema: { type: 'object', $defs, properties: { configuration: { type: 'object', properties } } },
+  };
+  for (const [enabled, index] of [[true, 0], [false, 1]]) {
+    const authoring = profileFields(properties, { actions: [{ action: 'set_parrot', enabled }] }, options);
+    assert.match(authoring, new RegExp('<option value="' + index + '" selected="">' + enabled + '</option>', 'u'));
+    assert.doesNotMatch(authoring, />timing</u);
+  }
+});
+
+test('a controller may lock output polarity while leaving the output switch editable', () => {
+  const { $defs } = JSON.parse(readFileSync(new URL('../contracts/repeater-management.schema.json', import.meta.url), 'utf8'));
+  const { active_level, enabled } = $defs.output.properties;
+  const editor = profileFields({ active_level: { ...active_level, readOnly: true }, enabled },
+    { active_level: 'high', enabled: true }, { profile: 'output' });
+  assert.match(editor, /<input [^>]*type="checkbox"[^>]*checked=""\/?>/u);
+  assert.doesNotMatch(editor, /active_level|<select/u);
+});
+
 test('a scheduled event displays Start before End even when the schema advertises End first', () => {
   const boundary = { type: 'object', properties: { macro: { type: 'string' } } };
   const editor = render(ProfileFields, {

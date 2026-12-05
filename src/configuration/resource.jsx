@@ -2,7 +2,7 @@ import { ControlIcon } from "../icons.jsx";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  applySettingEdits, credentialFields, credentialPatch, draftPatch, fieldDefault, fieldValidationMessage,
+  applySettingEdits, clearValidationError, credentialFields, credentialPatch, draftPatch, fieldDefault, fieldValidationMessage,
   fieldsAt, invalidSettingFields, isObject, pointer, portOnlySetting,
   rebaseDraft, recordSettingEdit, resetSettingPaths, schemaNode, setField, setNewEventField, settingsRevisionMatches, validCredentialValue,
 } from './authoring.js';
@@ -111,7 +111,8 @@ function validateCredentialInput(input, field, t) {
   }
 }
 
-function SecretEdit({ field, flags, create, name, t, fieldMessages, clearFieldError }) {
+/** Edit one supported write-only credential after its parent admits the field. */
+export function SecretEdit({ field, flags, create, name, t, fieldMessages, clearFieldError }) {
   const id = useId();
   const valueId = id + '-value';
   const message = fieldMessages.get(valueId);
@@ -446,7 +447,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
     });
     if (remaining.length !== fieldErrors.length) {
       setFieldErrors(remaining);
-      if (remaining.length === 0) setError(current => current?.code === 'invalid_fields' ? null : current);
+      if (remaining.length === 0) setError(clearValidationError);
     }
   }, [draft, edits, fieldErrors]);
   const patch = showSecrets && !create ? [] : draftPatch(baseline, localDraft);
@@ -705,7 +706,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
       return input && !input.validity.valid ? [{ ...field, message: fieldValidationMessage(input, t) }] : [];
     });
     setFieldErrors(remaining);
-    if (!remaining.length) setError(null);
+    if (!remaining.length) setError(clearValidationError);
   };
   const updateFieldErrors = event => {
     updateFieldError(event.target.id, event.target);

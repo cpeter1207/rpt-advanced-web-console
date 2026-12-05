@@ -2,11 +2,18 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
-  applySettingEdits, draftPatch, pendingSettingDefault, recordSettingEdit, resetSettingPaths, settingsRevisionMatches,
+  applySettingEdits, clearValidationError, draftPatch, pendingSettingDefault, recordSettingEdit, resetSettingPaths, settingsRevisionMatches,
 } from '../src/configuration/authoring.js';
 
 const document = configuration => ({ configuration });
 const edit = (key, value) => ({ path: ['configuration', key], value });
+
+test('resolving field validation does not dismiss a newer request error', () => {
+  const rejectedSave = { code: 'readback_failed' };
+  assert.equal(clearValidationError({ code: 'invalid_fields' }), null);
+  assert.equal(clearValidationError(rejectedSave), rejectedSave);
+  assert.equal(clearValidationError(null), null);
+});
 
 test('matching site values remove only the touched typed overrides', () => {
   const initial = document({ gain: -8.25, enabled: true, name: 'Untouched' });

@@ -309,6 +309,11 @@ export function invalidSettingFields(form, t) {
   return invalid;
 }
 
+/** Retire an obsolete field error without hiding a separate request failure. */
+export function clearValidationError(error) {
+  return error?.code === 'invalid_fields' ? null : error;
+}
+
 export function validCredentialValue({ key, valueType, minLength = 4, maxLength = 32, pattern }, value) {
   if (typeof value !== 'string' || !value.length) return false;
   if (valueType === 'hash') return validHash(value, key);

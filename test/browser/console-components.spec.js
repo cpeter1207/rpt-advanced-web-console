@@ -532,3 +532,37 @@ function Editor() {
   await expect(warning).toHaveValue('item:current');
   await expect(macro).toHaveText('current-macro');
 });
+
+test('an optional write-only legacy credential starts omitted and retains its input constraints', async ({ page }) => {
+  const pinHash = definitions.mailbox.properties.pin_hash;
+  await mountEditor(page, `
+import { credentialFields } from './src/configuration/authoring.js';
+import { SecretEdit } from './src/configuration/resource.jsx';
+
+const [field] = credentialFields({ type: 'object', properties: { pin_hash: ${JSON.stringify(pinHash)} } });
+const messages = {
+  'config-credential-choice': 'Credential intent', 'config-credential-omit': 'Omit',
+  'config-credential-replace': 'Replace', 'config-credential-clear': 'Clear',
+  'config-pin-hash-help': 'Enter a PHC hash for this legacy credential.',
+  'config-credential-invalid': 'The credential format is invalid.',
+};
+const t = key => messages[key] ?? key;
+function Editor() {
+  return <SecretEdit {...{ field, t }} create name="Stored credential" fieldMessages={new Map()} clearFieldError={() => {}} />;
+}
+`);
+  const intent = page.getByRole('combobox', { name: 'Credential intent', exact: true });
+  const password = page.getByLabel('Stored credential', { exact: true });
+  await expect(intent.locator('option:checked')).toHaveText('Omit');
+  await expect(intent.getByRole('option', { name: 'Clear', exact: true })).toHaveCount(0);
+  await expect(password).toHaveCount(0);
+  await intent.press('ArrowDown');
+  await expect(password).toHaveAttribute('type', 'password');
+  await expect(password).toHaveAttribute('maxlength', String(pinHash.maxLength));
+  await expect(password).toHaveAccessibleDescription('Enter a PHC hash for this legacy credential.');
+  await expect(password).toHaveValue('');
+  await password.fill('invalid fixture data');
+  await expect(password).toHaveJSProperty('validationMessage', 'The credential format is invalid.');
+  await intent.press('Home');
+  await expect(password).toHaveCount(0);
+});

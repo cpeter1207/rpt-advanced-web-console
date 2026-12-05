@@ -395,7 +395,7 @@ test('event editors select named macros and reuse a configured warning message a
   const calls = await scheduledEvent(page, {
     start: { at: initial, macro: 'old',
       warnings: [{ at: 'every day at 18:55 in America/Chicago', macro: 'old' }] },
-    end: { at: 'every day at 20:00 in America/Chicago', macro: 'old' },
+    end: { at: 'every day at 20:00 in America/Chicago', macro: 'alternate' },
   }, undefined, refs, {
     [macros]: nestedCreate('macro', $defs.commandMacro),
     [messages]: nestedCreate('message', $defs.message),
@@ -423,7 +423,18 @@ test('event editors select named macros and reuse a configured warning message a
   await startTime.fill(initial);
   await start.getByRole('combobox', { name: 'Start macro' }).selectOption({ label: 'alternate' });
   await start.getByRole('combobox', { name: 'Warning message' }).selectOption({ label: 'net-opening' });
-  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  const endMacro = (await openEnd(dialog)).getByRole('combobox', { name: 'End macro', exact: true });
+  const save = dialog.getByRole('button', { name: 'Save', exact: true });
+  await expect(endMacro).toHaveValue('item:alternate');
+  await endMacro.selectOption({ label: 'Choose an option' });
+  await expect(endMacro).toHaveValue('');
+  await save.press('Enter');
+  await expect(endMacro).toHaveAccessibleDescription('Provide a value for this field.');
+  await dialog.getByRole('alert').getByRole('button', { name: 'End macro', exact: true }).press('Enter');
+  await expect(endMacro).toBeFocused();
+  expect(calls).toHaveLength(0);
+  await endMacro.selectOption({ label: 'alternate' });
+  await save.press('Enter');
   await expect.poll(() => calls[0]?.body).toEqual([
     { op: 'replace', path: '/start/macro', value: 'alternate' },
     { op: 'replace', path: '/start/warnings/0/macro', value: 'warning' },

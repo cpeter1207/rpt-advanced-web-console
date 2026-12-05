@@ -916,7 +916,7 @@ function EventReference({ value, update, name, warning, context, required }) {
           const item = choices.find(row => row.key === key);
           if (item) void chooseMessage(item);
         } else {
-          update(key || undefined);
+          update(key || undefined, !key);
           context.clearFieldError?.(id);
         }
       }}>

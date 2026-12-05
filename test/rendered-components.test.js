@@ -19,8 +19,10 @@ test('server-rendered component contracts', async context => {
           import { CodecOrder } from './src/configuration/codec-order.jsx';
           import { Fields } from './src/status/display.jsx';
           import { Meters } from './src/status/meters.jsx';
+          import { SiteResources } from './src/status/site-overview.jsx';
           const display = {
-            t: (key, { chain, stage, signal } = {}) => [key, chain, stage, signal].filter(Boolean).join(' '),
+            t: (key, { chain, stage, signal, name, value } = {}) =>
+              [key, chain, stage, signal, name, value].filter(Boolean).join(' '),
             field: key => key,
             text: (key, value) => value ?? 'Unavailable',
             number: new Intl.NumberFormat('en-US'),
@@ -42,6 +44,9 @@ test('server-rendered component contracts', async context => {
             const status = { ports: { [port]: { graphs: { [graph.chain_id]: graph } } } };
             return renderToStaticMarkup(<Meters cut={{ status }} portId={port} display={display} />);
           };
+          export const renderSiteResources = interfaces => renderToStaticMarkup(
+            <SiteResources resources={{ network: { interfaces } }} display={display} locale="en-US" />
+          );
         `,
         loader: 'jsx',
         resolveDir: fileURLToPath(new URL('../', import.meta.url)),
@@ -53,7 +58,7 @@ test('server-rendered component contracts', async context => {
       loader: { '.css': 'empty' },
       outfile: fixture,
     });
-    const { renderActions, renderCodecs, renderFields, renderMeters } = createRequire(import.meta.url)(fixture);
+    const { renderActions, renderCodecs, renderFields, renderMeters, renderSiteResources } = createRequire(import.meta.url)(fixture);
     await context.test('an empty action menu renders nothing and one immediate action renders a button', () => {
       assert.equal(renderActions([]), '');
       const button = renderActions([{ key: 'refresh', label: 'Refresh' }]);
@@ -83,6 +88,13 @@ test('server-rendered component contracts', async context => {
         assert.match(meter, new RegExp('>status-stage-channel-name status-chain-local-rx status-stage ' + channel + '</option>'));
       }
       assert.doesNotMatch(meter, new RegExp('>[^<]*' + internal));
+    });
+    await context.test('site bandwidth keeps readable rates when an interface has no public name', () => {
+      const internal = 'a403831a-5de2-4807-9db5-607ad4d19f66';
+      const network = renderSiteResources({ [internal]: { quality: 'valid', rx_bps: '400000', tx_bps: '2000000' } });
+      assert.match(network, /status-site-network-rx status-unnamed-interface<\/th><td>status-bandwidth-kbps 400<\/td>/);
+      assert.match(network, /status-site-network-tx status-unnamed-interface<\/th><td>status-bandwidth-mbps 2<\/td>/);
+      assert.doesNotMatch(network, new RegExp(internal));
     });
   } finally {
     await rm(fixture, { force: true });

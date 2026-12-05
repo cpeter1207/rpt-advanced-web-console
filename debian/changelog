@@ -1,3 +1,10 @@
+rpt-advanced-console (0.1.0~alpha3) unstable; urgency=medium
+
+  * Show PTT and CTCSS as on or off from the available transmit status.
+  * Ignore an idle CTCSS request when the controller only reports tone policy.
+
+ -- Codex <codex@users.noreply.github.com>  Sat, 05 Dec 2026 23:15:00 +0000
+
 rpt-advanced-console (0.1.0~alpha2) unstable; urgency=medium
 
   * Publish the station console and matching source as independent releases.

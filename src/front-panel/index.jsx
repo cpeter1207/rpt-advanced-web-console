@@ -37,17 +37,26 @@ function receiveIndicators(port, stale) {
 }
 
 function transmitIndicators(port, stale) {
-  const physical = port?.radio_signals?.physical_transmit;
-  const transmit = port?.radio_signals?.transmit;
-  let tone = indicator(transmit?.ctcss_encoded, transmit?.quality, stale);
-  // Encode requests have their own state when device readback is absent.
-  if (tone === "unavailable") {
-    if (transmit?.ctcss_requested === true) tone = "requested";
-    if (transmit?.ctcss_requested === false) tone = "idle";
-  }
+  const radio = port?.radio;
+  const {
+    physical_ptt: observed = radio?.physical_ptt,
+    serviced_ptt: serviced = radio?.feedback?.serviced_ptt,
+    rendered_ptt: rendered = radio?.feedback?.rendered_ptt,
+    quality: feedbackQuality = radio?.feedback?.quality,
+  } = port?.radio_signals?.physical_transmit ?? {};
+  const {
+    transmit_key_requested: requested = radio?.transmit_key_requested,
+    ctcss_requested: toneRequested,
+    ctcss_encoded: encoded,
+    quality: requestQuality = radio?.quality,
+  } = port?.radio_signals?.transmit ?? {};
+
+  const ptt = indicator(observed ?? serviced ?? rendered, feedbackQuality, stale);
+  // Older controllers report the encoder's policy bit even while their PTT request is idle.
+  const tone = encoded ?? (toneRequested === true ? requested : toneRequested);
   return [
-    ["ptt", indicator(physical?.physical_ptt, physical?.quality, stale)],
-    ["ctcss", tone],
+    ["ptt", ptt === "unavailable" ? indicator(requested, requestQuality, stale) : ptt],
+    ["ctcss", indicator(tone, requestQuality, stale)],
   ];
 }
 

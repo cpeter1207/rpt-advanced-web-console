@@ -140,9 +140,16 @@ test('settings search keeps working when account discovery and one radio schema 
   await openSearch('callsign');
   await expect(echoCallsign).toBeVisible();
 
-  for (const url of [protocols, input]) {
-    await page.route('**' + url, route => route.fulfill({ status: 503, json: { error: 'unavailable' } }));
-  }
+  const unavailable = route => route.fulfill({ status: 503, json: { error: 'unavailable' } });
+  await page.route('**' + protocols, unavailable);
+  await openSearch('callsign');
+  await expect(results.getByRole('alert')).toHaveText('Some settings could not be checked.');
+  await expect(echoCallsign).toHaveCount(0);
+  await search.fill('gain');
+  await expect(results.getByRole('button', { name: /output gain/i })).toBeVisible();
+  await expect(results.getByRole('button', { name: /input gain/i })).toBeVisible();
+
+  await page.route('**' + input, unavailable);
   await openSearch('gain');
   await expect(results.getByRole('alert')).toHaveText('Some settings could not be checked.');
   await expect(results.getByRole('button', { name: /output gain/i })).toBeVisible();

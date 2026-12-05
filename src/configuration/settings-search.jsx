@@ -54,6 +54,7 @@ async function readSchema(api, entry, editor, url, signal) {
 async function readSchemas(api, entry, owner, site, scope, sources, menu, label, t, signal) {
   const accounts = menu.find(({ choice }) => choice.key === 'accounts' && !choice.target?.view);
   let accountSources = [];
+  let unavailable = false;
   if (accounts) {
     try {
       const accountOwner = accounts.choice.owner ?? owner;
@@ -65,12 +66,12 @@ async function readSchemas(api, entry, owner, site, scope, sources, menu, label,
         }));
     } catch {
       signal.throwIfAborted();
+      unavailable = true;
     }
   }
   const settings = [...sources, ...accountSources].filter(({ editor }) => editor.href || editor.resource?.url);
   const results = [];
   const cached = new Map();
-  let unavailable = false;
   for (let offset = 0; offset < settings.length; offset += 5) {
     signal.throwIfAborted();
     const batch = await Promise.allSettled(settings.slice(offset, offset + 5).map(async source => {

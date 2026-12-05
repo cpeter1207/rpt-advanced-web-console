@@ -371,6 +371,49 @@ function Editor() {
   await expect(display).toHaveText('Live');
 });
 
+test('a pending Home roster read cannot consume a newer Refresh request', async ({ page }) => {
+  await mountEditor(page, `
+import { startTransition } from 'react';
+import { useStatus } from './src/status/use-status.js';
+import { statusSelection } from './src/status/wire.js';
+
+const previous = Promise.withResolvers();
+let rosterReads = 0;
+const refreshPorts = () => ++rosterReads === 1 ? previous.promise : Promise.resolve([]);
+window.rosterReads = () => rosterReads;
+window.fetch = async url => {
+  if (new URL(url).pathname !== '/api/v1/status/snapshot/') throw new Error('Unexpected station snapshot URL');
+  const name = ['Initial station', 'Earlier refresh', 'Current station'][rosterReads];
+  return Response.json({
+    snapshot_id: name, boot_id: 'fixture-boot', state_cursor: '1', monotonic_ms: '10',
+    page_index: 0, complete: true, selection: statusSelection({ view: 'overview' }),
+    status: { site: { identity: { name } } },
+  });
+};
+function Editor() {
+  const status = useStatus({ view: 'overview', snapshotHref: '/api/v1/status/snapshot/', refreshPorts });
+  const refresh = () => {
+    startTransition(status.refresh);
+    // The earlier roster response was already queued while the next refresh
+    // was pending. Deliver it before the transition commits.
+    if (rosterReads === 1) previous.resolve([]);
+  };
+  return <>
+    <output aria-label="Station name">{status.cut?.status.site.identity.name}</output>
+    <button type="button" onClick={refresh}>Refresh</button>
+  </>;
+}
+`);
+  const station = page.getByLabel('Station name', { exact: true });
+  const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
+  await expect(station).toHaveText('Initial station');
+  await refresh.press('Enter');
+  await expect.poll(() => page.evaluate(() => window.rosterReads())).toBe(1);
+  await refresh.press('Enter');
+  await expect(station).toHaveText('Current station');
+  expect(await page.evaluate(() => window.rosterReads())).toBe(2);
+});
+
 test('reselecting a telemetry category keeps current options when the old read resolves', async ({ page }) => {
   const telemetry = definitions.macroControlAction.oneOf.find(option => option.properties.action.const === 'set_telemetry_enabled');
   await mountEditor(page, `

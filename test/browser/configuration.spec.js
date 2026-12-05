@@ -38,7 +38,7 @@ const publishedFactoryProfiles = ['simplex', 'repeater', 'sa818-simplex'];
 
 async function installAuthoring(page, { stale = false, changes, audioReadStatus, effectiveAudioStatus, patchAudio = true,
   normalizeAudio = value => value, configuredPort = false, beforePortRead, denyAudioWrite = false, generalRadio = false, changeRadioAfterSiteWrite = false,
-  uncertainAudioWrite = false, beforeAudioReceipt, receiptRevision, portReceiptLocation,
+  uncertainAudioWrite = false, beforeAudioReceipt, audioNoContent = false, receiptRevision, portReceiptLocation,
   removePortOnInterfaceSave = false, interfaceTxAssignments = false, generalTelemetry = false,
   speechVoices, discoverSpeechVoices = true, uploadSpeechModels = false, multiport, factoryProfiles, factoryRadio } = {}) {
   const calls = [];
@@ -284,6 +284,7 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
         },
       } });
       await beforeAudioReceipt?.();
+      if (audioNoContent) return route.fulfill({ status: 204 });
       return route.fulfill({ status: 202, json: receipt(audioPath, sitePath) });
     }
     if (method === 'PATCH' && pathname === interfacePath) {
@@ -1697,6 +1698,27 @@ test('a normalized save displays the controller value without replaying the draf
   await expect(page.getByText('Some settings were normalized or ignored. Review the updated settings.')).toBeVisible();
   await expect(page.getByRole('checkbox', { name: 'Enable receive audio' })).toBeChecked();
   expect(calls).toHaveLength(1);
+});
+
+test('a saved settings change without an activation receipt still loads its current values', async ({ page }) => {
+  const calls = await installAuthoring(page, { audioNoContent: true });
+  const reads = [];
+  page.on('request', request => {
+    if (request.method() === 'GET') reads.push(new URL(request.url()).pathname);
+  });
+  await saveAudioChange(page);
+  const enable = page.getByRole('checkbox', { name: 'Enable receive audio', exact: true });
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  await expect.poll(() => reads.filter(path => path === audioPath).length).toBeGreaterThan(1);
+  await expect(enable).toBeEnabled();
+  await expect(enable).not.toBeChecked();
+  await expect(save).toBeDisabled();
+  await expect(page.getByText('Activation pending.', { exact: true })).toHaveCount(0);
+  expect(reads).not.toContain(changesPath);
+  expect(calls).toEqual([{
+    method: 'PATCH', pathname: audioPath, etag: validator(1), csrf: undefined,
+    body: [{ op: 'replace', path: '/configuration/enabled', value: false }],
+  }]);
 });
 
 test('port Settings reads general metadata when a fresh port no longer advertises its requested editor', async ({ page }) => {

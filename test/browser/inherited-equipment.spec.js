@@ -32,9 +32,10 @@ test('a fan blocks duplicate PTT port keys and preserves their exact spelling af
   const fanSchema = api + '/schemas/fan/';
   const upper = 'Hill /~North';
   const lower = 'hill /~North';
-  const registered = [[port, upper], [outside, lower]];
+  const east = 'East';
+  const registered = [[port, upper], [outside, lower], [override, east]];
   const writes = [];
-  let settings = { ptt_nodes: [upper, lower], timing: { run_on_ms: 3000 } };
+  let settings = { ptt_nodes: [upper, lower, east], timing: { run_on_ms: 3000 } };
   await installFixture(page, { resources: {
     [api + '/']: { _links: { 'rpt:site': link(site), 'rpt:ports': link(ports), describedby: link(openapi) } },
     [site]: { configuration: { name: 'Fixture station' }, _links: { 'rpt:fans': link(fans) } },
@@ -80,17 +81,24 @@ test('a fan blocks duplicate PTT port keys and preserves their exact spelling af
   const nodes = panel.getByRole('group', { name: 'PTT nodes', exact: true });
   const first = nodes.getByRole('textbox').nth(0);
   const second = nodes.getByRole('textbox').nth(1);
+  const third = nodes.getByRole('textbox').nth(2);
   const save = panel.getByRole('button', { name: 'Save', exact: true });
   await expect(first).toHaveValue(upper);
   await expect(second).toHaveValue(lower);
   await second.fill(upper);
+  await third.fill(upper);
   await save.click();
   const alert = panel.getByRole('alert');
   await alert.getByRole('button', { name: /Row.*2/ }).press('Enter');
+  await expect(alert.getByRole('button', { name: /Row.*3/ })).toBeVisible();
   await expect(second).toBeFocused();
   await expect(second).toHaveAttribute('aria-invalid', 'true');
   expect(writes).toHaveLength(0);
 
+  await third.fill(east);
+  await expect(alert.getByRole('button', { name: /Row.*3/ })).toHaveCount(0);
+  await expect(alert.getByRole('button', { name: /Row.*2/ })).toBeVisible();
+  expect(writes).toHaveLength(0);
   await first.fill(lower);
   await expect(alert).toHaveCount(0);
   await expect(second).toHaveValue(upper);

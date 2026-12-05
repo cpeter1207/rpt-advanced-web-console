@@ -493,6 +493,43 @@ for (const catalogState of ['empty', 'inaccessible', 'unadvertised']) {
   });
 }
 
+test('switching settings scope cancels a pending site voice catalog and returning loads it afresh', async ({ page }) => {
+  const calls = await installAuthoring(page, {
+    configuredPort: true, multiport: true, generalTelemetry: true, speechVoices: installedSpeechVoices,
+  });
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let reads = 0;
+  await page.route('**' + speechVoicesPath, async route => {
+    if (++reads === 1) {
+      started.resolve(route.request());
+      await release.promise;
+      return route.abort();
+    }
+    return route.fulfill({ json: { upload_supported: false, _links: { self: link(speechVoicesPath) },
+      _embedded: { item: installedSpeechVoices } } });
+  });
+
+  await page.goto('/?view=configuration');
+  try {
+    const original = await started.promise;
+    const canceled = page.waitForEvent('requestfailed', request => request === original);
+    await openPortConfiguration(page, 'Fixture port');
+    await canceled;
+  } finally {
+    release.resolve();
+  }
+
+  await openNavigationPage(page, 'Settings', 'General Settings');
+  const main = page.getByRole('main');
+  const provider = main.getByRole('combobox', { name: 'Text-to-speech provider', exact: true });
+  await expect(provider.locator('option:checked')).toHaveText('Sherpa');
+  await expect(main.getByRole('combobox', { name: 'Model', exact: true }).locator('option:checked')).toHaveText('Amy');
+  await expect(main.getByRole('alert').filter({ hasText: 'Could not load installed voices.' })).toHaveCount(0);
+  expect(reads).toBe(2);
+  expect(calls).toHaveLength(0);
+});
+
 test('General Settings uploads paired voice files in conditional chunks and removes the managed model', async ({ page }) => {
   const configurationCalls = await installAuthoring(page, {
     generalTelemetry: true, speechVoices: installedSpeechVoices, uploadSpeechModels: true,

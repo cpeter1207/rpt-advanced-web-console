@@ -31,7 +31,8 @@ const inlineStages = {
   'peer-audio': [],
 };
 
-async function installProcessing(page, [profile, suffix, definition], order, localConfiguration = {}, siteDefaults = {}) {
+async function installProcessing(page, [profile, suffix, definition], order, localConfiguration = {}, siteDefaults = {},
+  schemaDefinitions = $defs) {
   const authored = owner + suffix;
   const inherited = site + suffix;
   const profileUrl = mount + '/profiles/' + profile + '/';
@@ -68,7 +69,7 @@ async function installProcessing(page, [profile, suffix, definition], order, loc
     },
     [profileUrl]: () => ({ profile, _links: { describedby: link(schemaUrl) } }),
     [schemaUrl]: () => ({
-      title: profile, type: 'object', $defs, required: ['configuration'],
+      title: profile, type: 'object', $defs: schemaDefinitions, required: ['configuration'],
       properties: { configuration: { $ref: '#/$defs/' + definition } },
     }),
     [changes]: () => ({ status: { active_revision: 'audio-' + revision, desired_revision: 'audio-' + revision,
@@ -343,7 +344,12 @@ test('TX pre-emphasis corner steps within its range and saves valid fractional h
 
 test('the output gain slider clears an invalid typed level before saving', async ({ page }) => {
   const profile = profiles.find(([key]) => key === 'tx-audio');
-  const { edits } = await installProcessing(page, profile, undefined, { processing: { output_gain_db: -2 } });
+  const transmitProcessing = structuredClone($defs.transmitProcessing);
+  const gainSchema = transmitProcessing.properties.output_gain_db;
+  const { minimum, maximum } = gainSchema;
+  gainSchema.exclusiveMaximum = maximum;
+  const { edits } = await installProcessing(page, profile, undefined, { processing: { output_gain_db: -2 } },
+    {}, { ...$defs, transmitProcessing });
   await page.goto('/?view=configuration&port=' + port);
   await openConfigurationTask(page, 'Radio & Audio', 'TX audio');
   const chain = page.getByRole('table', { name: 'Audio processing chain' });
@@ -351,11 +357,16 @@ test('the output gain slider clears an invalid typed level before saving', async
   const gain = row.getByRole('spinbutton', { name: 'Output gain (dB)', exact: true });
   const slider = row.getByRole('slider');
   const save = page.getByRole('button', { name: 'Save', exact: true });
-  const { minimum, maximum } = $defs.transmitProcessing.properties.output_gain_db;
-
   await expect(gain).toHaveValue('-2');
   await gain.fill('-5');
   await gain.fill(String(maximum + 1));
+  await save.press('Enter');
+  await expect(gain).toHaveAccessibleDescription('Enter a number within the allowed range.');
+  expect(edits).toHaveLength(0);
+
+  await slider.press('End');
+  await expect(gain).toHaveValue(String(maximum));
+  await expect(gain).toHaveAttribute('aria-invalid', 'true');
   await save.press('Enter');
   await expect(gain).toHaveAccessibleDescription('Enter a number within the allowed range.');
   expect(edits).toHaveLength(0);

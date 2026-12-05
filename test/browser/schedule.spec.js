@@ -477,6 +477,43 @@ test('an event editor without macro creation rights can reuse an existing warnin
   expect(writes).toHaveLength(0);
 });
 
+test('an empty warning choice leaves the configured warning available for explicit removal', async ({ page }) => {
+  const macros = site + 'command/macros/';
+  const messages = site + 'telemetry/messages/';
+  const creates = [];
+  page.on('request', request => {
+    if (request.method() === 'POST') creates.push(new URL(request.url()).pathname);
+  });
+  const calls = await scheduledEvent(page, {
+    start: { at: 'every day at 19:00 in America/Chicago', macro: 'begin',
+      warnings: [{ at: 'every day at 18:55 in America/Chicago', macro: 'warning' }] },
+  }, undefined, {
+    [macros]: { _links: { item: [link(macros + 'begin/'), link(macros + 'warning/')] } },
+    [macros + 'begin/']: { key: 'begin', configuration: { actions: [{ action: 'pause', timing: { duration_ms: 150 } }] } },
+    [macros + 'warning/']: { key: 'warning', configuration: {
+      actions: [{ action: 'message', message: '{ net-opening }', destination: 'local' }],
+    } },
+    [messages]: { _links: { item: [link(messages + 'net-opening/')] } },
+    [messages + 'net-opening/']: { key: 'net-opening', configuration: { content: 'The net is about to begin.' } },
+  }, { [macros]: nestedCreate('macro', $defs.commandMacro) });
+  const dialog = eventDialog(page);
+  const warnings = startBoundary(dialog).getByRole('group', { name: 'Warnings', exact: true });
+  const message = warnings.getByRole('combobox', { name: 'Warning message', exact: true });
+  await expect(message).toHaveValue('item:net-opening');
+  await message.selectOption({ label: 'Choose an option' });
+  await expect(message).toHaveValue('item:net-opening');
+  expect(calls).toHaveLength(0);
+  expect(creates).toHaveLength(0);
+
+  await warnings.getByRole('button', { name: /Remove row/ }).press('Enter');
+  await expect(message).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls).toEqual([{ etag: '"event-draft"', body: [
+    { op: 'remove', path: '/start/warnings/0' },
+  ] }]);
+  expect(creates).toHaveLength(0);
+});
+
 test('a denied warning macro write leaves the event draft and its prior warning intact', async ({ page }) => {
   const macros = site + 'command/macros/';
   const messages = site + 'telemetry/messages/';

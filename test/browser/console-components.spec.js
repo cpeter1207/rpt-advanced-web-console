@@ -1,9 +1,11 @@
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { expect, test } from './runner.js';
 
 const fixture = '/test/components/editor/';
 const component = '/test/components/editor.js';
+const definitions = JSON.parse(readFileSync(new URL('../../contracts/repeater-management.schema.json', import.meta.url))).$defs;
 
 async function mountEditor(page, editor) {
   const { outputFiles } = await build({
@@ -267,4 +269,123 @@ function Editor() {
   await page.evaluate(() => window.snapshotFixture.deliver());
   await expect(page.getByLabel('Retired snapshot', { exact: true })).toHaveText('Received');
   await expect(station).toHaveText('Current station');
+});
+
+test('reselecting a telemetry category keeps current options when the old read resolves', async ({ page }) => {
+  const telemetry = definitions.macroControlAction.oneOf.find(option => option.properties.action.const === 'set_telemetry_enabled');
+  await mountEditor(page, `
+import { useState } from 'react';
+import { setField } from './src/configuration/authoring.js';
+import { ProfileFields } from './src/configuration/fields.jsx';
+
+const schema = { type: 'object', properties: { configuration: { type: 'object', properties: {
+  action: { oneOf: [${JSON.stringify(telemetry)}] },
+} } } };
+const names = {
+  'config-telemetry-message-type': 'Message type', 'config-telemetry-message': 'Message',
+  'config-loading': 'Loading', 'config-choose': 'Choose',
+};
+const label = ({ key, value }) => value ?? key;
+const t = key => names[key] ?? key;
+const previous = Promise.withResolvers();
+let oldSignal;
+const eventReferences = {
+  loadTelemetryOptions(kind, signal) {
+    if (kind === 'announcement') return Promise.resolve([{ key: 'current-announcement', title: 'Current announcement' }]);
+    if (oldSignal) return Promise.resolve([{ key: 'current-id', title: 'Current station ID' }]);
+    oldSignal = signal;
+    return previous.promise;
+  },
+};
+window.telemetryOptions = {
+  started: () => Boolean(oldSignal),
+  aborted: () => oldSignal.aborted,
+  deliver: () => previous.resolve([{ key: 'old-id', title: 'Retired station ID' }]),
+};
+function Editor() {
+  const [draft, setDraft] = useState({ configuration: { action: {
+    action: 'set_telemetry_enabled', kind: 'identifier', enabled: true,
+  } } });
+  return <>
+    <ProfileFields {...{ schema, draft, label, t, eventReferences }} profile="macro" editableAll
+      update={(path, value) => setDraft(current => setField(current, path, value))} />
+    <output aria-label="Draft request">{JSON.stringify(draft.configuration.action)}</output>
+  </>;
+}
+`);
+  const type = page.getByRole('combobox', { name: 'Message type', exact: true });
+  const messages = page.getByRole('combobox', { name: 'Message', exact: true });
+  await page.waitForFunction(() => window.telemetryOptions.started());
+  await type.selectOption('announcement');
+  await expect(messages.getByRole('option', { name: 'Current announcement', exact: true })).toHaveCount(1);
+  await type.selectOption('identifier');
+  await messages.selectOption({ label: 'Current station ID' });
+  expect(await page.evaluate(() => window.telemetryOptions.aborted())).toBe(true);
+  await page.evaluate(async () => {
+    window.telemetryOptions.deliver();
+    await new Promise(requestAnimationFrame);
+  });
+  await expect(messages.getByRole('option', { name: 'Retired station ID', exact: true })).toHaveCount(0);
+  await expect(messages).toHaveValue('current-id');
+  await expect(page.getByLabel('Draft request', { exact: true }))
+    .toHaveText('{"action":"set_telemetry_enabled","kind":"identifier","enabled":true,"name":"current-id"}');
+});
+
+test('a warning setup finishing after dismissal cannot replace the reopened draft', async ({ page }) => {
+  const { event, eventStartBoundary, eventBoundary, eventWarning, hronExpression, replacementGroupKeys } = definitions;
+  await mountEditor(page, `
+import { useState } from 'react';
+import { setField } from './src/configuration/authoring.js';
+import { ProfileFields } from './src/configuration/fields.jsx';
+
+const schema = { ...${JSON.stringify(event)},
+  $defs: ${JSON.stringify({ eventStartBoundary, eventBoundary, eventWarning, hronExpression, replacementGroupKeys })} };
+const label = ({ key, value }) => value ?? key;
+const t = key => key === 'config-warning-message' ? 'Warning message' : key;
+const oldWarning = Promise.withResolvers();
+let oldSignal;
+const eventReferences = {
+  macros: [], messages: [{ key: 'retired', title: 'Earlier warning' }, { key: 'current', title: 'Current warning' }],
+  currentMessage: value => value === 'current-macro' ? 'current' : undefined,
+  canCreate: () => false,
+  configureWarning(item, signal) {
+    if (item.key === 'current') return Promise.resolve('current-macro');
+    oldSignal = signal;
+    return oldWarning.promise;
+  },
+};
+window.warningFixture = {
+  started: () => Boolean(oldSignal),
+  aborted: () => oldSignal.aborted,
+  deliver: () => oldWarning.resolve('retired-macro'),
+};
+function Editor() {
+  const [visible, setVisible] = useState(true);
+  const [draft, setDraft] = useState({ start: { warnings: [{ at: 'every day at 18:55 in America/Chicago' }] } });
+  const warn = draft.start.warnings[0];
+  return <>
+    <button type="button" onClick={() => setVisible(!visible)}>{visible ? 'Dismiss editor' : 'Open editor'}</button>
+    {visible && <ProfileFields {...{ schema, draft, label, t, eventReferences }} profile="event" editableAll
+      update={(path, value) => setDraft(current => setField(current, path, value))} />}
+    <output aria-label="Draft warning macro">{warn.macro}</output>
+  </>;
+}
+`);
+  const warning = page.getByRole('combobox', { name: 'Warning message', exact: true });
+  const macro = page.getByLabel('Draft warning macro', { exact: true });
+  await warning.selectOption({ label: 'Earlier warning' });
+  await page.waitForFunction(() => window.warningFixture.started());
+  await expect(warning).toBeDisabled();
+  await page.getByRole('button', { name: 'Dismiss editor', exact: true }).press('Enter');
+  await expect(warning).toHaveCount(0);
+  expect(await page.evaluate(() => window.warningFixture.aborted())).toBe(true);
+  await page.getByRole('button', { name: 'Open editor', exact: true }).press('Enter');
+  await warning.selectOption({ label: 'Current warning' });
+  await expect(macro).toHaveText('current-macro');
+  await page.evaluate(async () => {
+    window.warningFixture.deliver();
+    await new Promise(requestAnimationFrame);
+  });
+  await expect(warning).toHaveValue('item:current');
+  await expect(macro).toHaveText('current-macro');
 });

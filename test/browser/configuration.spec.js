@@ -34,6 +34,8 @@ const write = (type, schema) => ({
   ...(type && { requestBody: { content: { [type]: schema ? { schema: { $ref: schemaPath(schema) } } : {} } } }),
 });
 
+const publishedFactoryProfiles = ['simplex', 'repeater', 'sa818-simplex'];
+
 async function installAuthoring(page, { stale = false, changes, audioReadStatus, effectiveAudioStatus, patchAudio = true,
   normalizeAudio = value => value, configuredPort = false, beforePortRead, denyAudioWrite = false, generalRadio = false, changeRadioAfterSiteWrite = false,
   uncertainAudioWrite = false, beforeAudioReceipt, receiptRevision, portReceiptLocation,
@@ -69,7 +71,7 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
   const portCreateBody = configuration({
     ...portBody.properties.configuration,
     properties: { ...portBody.properties.configuration.properties, ...(factoryProfiles && {
-      factory_profile: { type: 'string', enum: ['simplex', 'repeater', 'sa818-simplex'], default: 'simplex' },
+      factory_profile: { type: 'string', enum: factoryProfiles, default: 'simplex' },
     }) },
   });
   const schemas = {
@@ -3746,7 +3748,7 @@ test('rig controls honor the model mode list when there are no separate mode lim
 });
 
 test('the first port starts from the advertised simplex profile and can use SA818 timing', async ({ page }) => {
-  const calls = await installAuthoring(page, { multiport: false, factoryProfiles: true });
+  const calls = await installAuthoring(page, { multiport: false, factoryProfiles: publishedFactoryProfiles });
   await page.goto('/');
   await page.getByRole('button', { name: 'Set Up Port', exact: true }).press('Enter');
   const dialog = page.getByRole('dialog', { name: 'Set Up Port', exact: true });
@@ -3762,7 +3764,7 @@ test('the first port starts from the advertised simplex profile and can use SA81
 });
 
 test('Add Port can leave the controller to choose the factory profile', async ({ page }) => {
-  const calls = await installAuthoring(page, { multiport: true, factoryProfiles: true });
+  const calls = await installAuthoring(page, { multiport: true, factoryProfiles: [...publishedFactoryProfiles, 'radioless'] });
   await page.goto('/');
   await page.getByRole('button', { name: 'Add Port', exact: true }).press('Enter');
   const dialog = page.getByRole('dialog', { name: 'Add port', exact: true });
@@ -3770,6 +3772,8 @@ test('Add Port can leave the controller to choose the factory profile', async ({
   await expect(profile.locator('option:checked')).toHaveText('Simplex');
   await profile.selectOption({ label: 'Repeater' });
   await expect(profile.locator('option:checked')).toHaveText('Repeater');
+  await profile.selectOption({ label: 'radioless' });
+  await expect(profile.locator('option:checked')).toHaveText('radioless');
   await profile.selectOption({ label: 'Choose an option' });
   await expect(profile).toHaveValue('');
   await dialog.getByRole('textbox', { name: 'Key', exact: true }).fill('field-radio');

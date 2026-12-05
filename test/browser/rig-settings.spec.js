@@ -7,7 +7,7 @@ const { radio, scanList, memory, memoryOffset, memoryCtcss } = $defs;
 const link = href => ({ href });
 const object = properties => ({ type: 'object', properties });
 
-async function rigFixture(page, selectedPort = false, { readOnlyMemories = false, readOnlyScans = false, emptyMemories = false, memoryLimits,
+async function rigFixture(page, selectedPort = false, { readOnlyMemories = false, readOnlyScans = false, emptyMemories = false, memoryLimits, siteVisible = true,
   rig = { model: 'RIG_MODEL_SA818U', modes: ['FM'], mode: false, name: 'SA818 port' } } = {}) {
   const api = '/api/v1/';
   const site = api + 'configuration/site/';
@@ -20,7 +20,7 @@ async function rigFixture(page, selectedPort = false, { readOnlyMemories = false
   const links = selectedPort ? {} : siteLinks;
   const options = api + 'rig-control/options/';
   const resources = {
-    [api]: { _links: { 'rpt:site': link(site), describedby: link(openapi),
+    [api]: { _links: { ...(siteVisible && { 'rpt:site': link(site) }), describedby: link(openapi),
       ...(selectedPort && { 'rpt:ports': link(portCollection), 'rpt:rig-control-options': link(options) }),
     } },
     [openapi]: { paths },
@@ -220,6 +220,27 @@ test('adding a memory defaults to a mode supported by the selected rig', async (
   expect(calls).toEqual([{ key: 'memories', patch: [
     { op: 'add', path: '/configuration/entries/2', value: expect.objectContaining({ frequency: 144.25, mode: 'USB' }) },
   ] }]);
+});
+
+test('port memories stay readable but block changes without advertised site defaults', async ({ page }) => {
+  const calls = await rigFixture(page, true, { siteVisible: false });
+  const siteReads = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.startsWith('/api/v1/configuration/site/')) siteReads.push(request.url());
+  });
+  await page.goto('/?view=configuration&task=memories&port=' + port);
+  const main = page.getByRole('main');
+  const table = main.getByRole('table', { name: 'Memories', exact: true });
+  const add = main.getByRole('button', { name: 'Add memory', exact: true });
+  await expect(table.getByRole('cell', { name: '146.52', exact: true })).toBeVisible();
+  await expect(main.getByRole('alert')).toContainText('Site defaults could not be read');
+  await expect(add).toBeDisabled();
+  await main.getByRole('button', { name: 'Read current settings', exact: true }).press('Enter');
+  await expect(main.getByRole('alert')).toContainText('the current values could not be read');
+  await expect(add).toBeDisabled();
+  await expect(table.getByRole('cell', { name: '146.52', exact: true })).toBeVisible();
+  expect(siteReads).toEqual([]);
+  expect(calls).toHaveLength(0);
 });
 
 test('the first memory can be saved when the controller has no entries', async ({ page }) => {

@@ -180,14 +180,19 @@ for (const missingOnConnect of [true, false]) {
   })
 }
 
-test("a listed but permission-denied saved speaker retains its preference and is retried after permission returns", async ({ page }) => {
+for (const reportsCurrentSink of [true, false]) test(
+  `a permission-denied saved speaker is restored with ${reportsCurrentSink ? "reported" : "unreported"} current output`, async ({ page }) => {
   await installHandset(page, { saved: "headset", gated: true, denied: "headset" })
+  if (!reportsCurrentSink) await page.addInitScript(() => {
+    Object.defineProperty(HTMLMediaElement.prototype, "sinkId", { configurable: true, value: undefined })
+  })
   await page.goto("/")
   test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
   await connectHome(page)
   await updateDevices(page, "receiver")
   await expect.poll(() => routes(page)).toContain("headset")
-  await expect(sink(page)).toHaveJSProperty("sinkId", "")
+  await expect.poll(() => sink(page).evaluate(element => element.sinkId ?? "unreported"))
+    .toBe(reportsCurrentSink ? "" : "unreported")
   expect(await routes(page)).not.toContain("speaker")
   expect(await savedChoice(page)).toBe("headset")
 

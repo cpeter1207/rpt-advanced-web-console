@@ -362,6 +362,23 @@ test('the stream rejects measurements before a complete snapshot and unexpected 
   }
 });
 
+test('a valid port removal leaves a ports map even if the initial cut contained only site data', () => {
+  const both = { ...selection, site: true };
+  const stream = statusStream(both);
+  stream(snapshotFrame({ site: { identity: { name: 'Station' } } }, { selection: both }), 400);
+  const removed = stream(eventFrame({
+    subject: { type: 'port', id: port, generation: '1' }, kind: 'port.removed', operation: 'remove', data: {},
+  }), 401).cut;
+  assert.deepEqual(removed.status.ports, {});
+  const updatedSite = stream(eventFrame({
+    seq: '3', state_cursor: '9007199254740996', scope: { site: true },
+    subject: { type: 'resources', id: 'host' }, kind: 'resources.sampled',
+    data: { cpu: { host: { percent: 50 } } },
+  }), 402).cut;
+  assert.deepEqual(updatedSite.status.ports, {});
+  assert.deepEqual(updatedSite.status.site.resources, { cpu: { host: { percent: 50 } } });
+});
+
 test('ordered events preserve embedded numeric generations and ignore undisplayed subjects', () => {
   const selected = statusSelection({ portId: port, view: 'link-accounts' });
   const linked = { generation: 9, state: 'registered', registered: true };

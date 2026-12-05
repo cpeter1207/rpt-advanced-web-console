@@ -113,12 +113,13 @@ export function useStatus({
         }
         latest = cut;
         update({ cut, phase: 'live', ...(event?.kind === 'telemetry.failed' ? { telemetryFault: event } : {}) });
+        // An admitted port event materializes the ports map, even after removing its last record.
         if (!eventPort || event.kind !== 'port.removed' || event.operation !== 'remove'
-            || Object.hasOwn(cut.status.ports ?? {}, eventPort)) return;
+            || Object.hasOwn(cut.status.ports, eventPort)) return;
         // A new runtime owner also retires the old status record for the same configured port.
         void isConfiguredPort(eventPort, controller.signal).then(configured => {
           if (controller.signal.aborted || socket !== connection
-              || Object.hasOwn(latest.status.ports ?? {}, eventPort)) return;
+              || Object.hasOwn(latest.status.ports, eventPort)) return;
           if (configured === undefined) {
             retry(() => {
               // A live successor can arrive while we wait to recheck an unavailable roster.

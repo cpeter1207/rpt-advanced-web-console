@@ -27,12 +27,15 @@ async function holdKey(page, talk, key = "Enter") {
   await page.keyboard.down(key)
 }
 
-test("rapid Connect activations open one WebRTC session and microphone", async ({ page }) => {
+test("rapid radio activations open and close only one WebRTC session", async ({ page }) => {
   const offers = []
+  const closed = []
   page.on("request", request => {
-    if (request.method() === "POST" && new URL(request.url()).pathname === collection) {
+    const { pathname } = new URL(request.url())
+    if (request.method() === "POST" && pathname === collection) {
       offers.push(request.postDataJSON().direction)
     }
+    if (request.method() === "DELETE" && pathname === member) closed.push(pathname)
   })
   await installRadio(page)
   await page.goto("/?port=" + port)
@@ -48,8 +51,12 @@ test("rapid Connect activations open one WebRTC session and microphone", async (
   await expect(radioButton(page, "Push to Talk")).toBeEnabled()
   expect(offers).toEqual(["transceive"])
   expect(await page.evaluate(() => window.radioFixture.state().microphoneRequests)).toBe(1)
-  await radioButton(page, "Disconnect").press("Enter")
+  await radioButton(page, "Disconnect").evaluate(button => {
+    button.click()
+    button.click()
+  })
   await expect(connect).toBeEnabled()
+  await expect.poll(() => closed).toEqual([member])
 })
 
 test("Home Connect starts and stops WebRTC while the site route stays selected", async ({ page }) => {

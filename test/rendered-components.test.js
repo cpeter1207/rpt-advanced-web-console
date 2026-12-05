@@ -16,6 +16,7 @@ test('server-rendered component contracts', async context => {
         contents: `
           import { renderToStaticMarkup } from 'react-dom/server';
           import { ActionMenu } from './src/configuration/action-menu.jsx';
+          import { CodecOrder } from './src/configuration/codec-order.jsx';
           import { Fields } from './src/status/display.jsx';
           import { Meters } from './src/status/meters.jsx';
           const display = {
@@ -26,6 +27,11 @@ test('server-rendered component contracts', async context => {
           };
           export const renderActions = items => renderToStaticMarkup(
             <ActionMenu title="Actions" items={items} t={key => key} />
+          );
+          export const renderCodecs = value => renderToStaticMarkup(
+            <CodecOrder schema={{ type: 'array', items: { enum: ['opus', 'ulaw'] } }}
+              value={value} context={{ root: {}, label: ({ value }) => value,
+                t: (key, { name } = {}) => name ? key + ' ' + name : key }} />
           );
           export const renderFields = record => renderToStaticMarkup(
             <Fields caption="Linked receiver" record={record} visibleCaption display={display}
@@ -47,12 +53,20 @@ test('server-rendered component contracts', async context => {
       loader: { '.css': 'empty' },
       outfile: fixture,
     });
-    const { renderActions, renderFields, renderMeters } = createRequire(import.meta.url)(fixture);
+    const { renderActions, renderCodecs, renderFields, renderMeters } = createRequire(import.meta.url)(fixture);
     await context.test('an empty action menu renders nothing and one immediate action renders a button', () => {
       assert.equal(renderActions([]), '');
       const button = renderActions([{ key: 'refresh', label: 'Refresh' }]);
       assert.match(button, /^<button type="button".*>Refresh<\/button>$/s);
       assert.doesNotMatch(button, /aria-haspopup=|role="menuitem"/);
+    });
+    await context.test('the last codec is protected when the advertised schema omits its minimum', () => {
+      const single = renderCodecs(['opus']);
+      assert.match(single, /<button type="button" disabled="">config-asl-codec-remove opus<\/button>/);
+      const pair = renderCodecs(['opus', 'ulaw']);
+      for (const codec of ['opus', 'ulaw']) {
+        assert.match(pair, new RegExp('<button type="button">config-asl-codec-remove ' + codec + '</button>'));
+      }
     });
     await context.test('a caption survives when diagnostics has only hidden metadata', () => {
       const metadata = { quality: 'warming', age_ms: 250, rms_window_ms: 100 };

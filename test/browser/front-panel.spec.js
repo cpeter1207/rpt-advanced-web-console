@@ -26,7 +26,7 @@ function addFrontPanelStatus(selection, snapshot, selected = port) {
     radio_signals: {
       source: { quality: "valid", vad: { mode: "continuous", speech: true } },
       physical_transmit: { quality: "valid", physical_ptt: true },
-      transmit: { quality: "valid", ctcss_encoded: null, ctcss_requested: true },
+      transmit: { quality: "valid", transmit_key_requested: true, ctcss_encoded: null, ctcss_requested: true },
     },
   });
   return snapshot;
@@ -415,7 +415,7 @@ test("the front panel presents grouped radio meters and LEDs while configuring",
   const rx = panel.getByRole("table", { name: "Receive indicators", exact: true });
   const tx = panel.getByRole("table", { name: "Transmit indicators", exact: true });
   for (const [table, name, value] of [[rx, "COS", "On"], [rx, "CTCSS", "On"], [rx, "DCS", "Off"],
-    [rx, "VAD", "On"], [tx, "PTT", "On"], [tx, "CTCSS", "Requested"]]) {
+    [rx, "VAD", "On"], [tx, "PTT", "On"], [tx, "CTCSS", "On"]]) {
     await expect(reading(table, name).getByRole("cell", { name: value, exact: true })).toBeVisible();
   }
   await expect(panel.getByRole("rowheader", { name: "Age", exact: true })).toHaveCount(0);
@@ -439,6 +439,108 @@ test("the front panel distinguishes unavailable observations from clear or off",
   const ptt = panel.getByRole("table", { name: "Transmit indicators" }).getByRole("row")
     .filter({ has: page.getByRole("rowheader", { name: "PTT", exact: true }) });
   await expect(ptt.getByRole("cell")).toHaveText("Unavailable");
+});
+
+test("transmit lamps distinguish readback, feedback and idle or active requests", async ({ page }) => {
+  const streamHref = "/api/v1/status/stream/";
+  let cut, stream;
+  await page.routeWebSocket("**" + streamHref + "**", socket => {
+    stream = socket;
+    socket.send(JSON.stringify({ type: "snapshot", boot_id: cut.boot_id, seq: "1", data: cut }));
+  });
+  await installFixture(page, { statusSnapshot: (selection, snapshot) => {
+    addFrontPanelStatus(selection, snapshot);
+    const owner = snapshot.status.ports[port];
+    Object.assign(owner.radio, {
+      quality: "valid", physical_ptt: null, transmit_key_requested: false,
+      feedback: { quality: "unavailable", rendered_ptt: false, serviced_ptt: null },
+    });
+    delete owner.radio_signals.physical_transmit;
+    owner.radio_signals.transmit = {
+      quality: "valid", transmit_key_requested: false, ctcss_requested: true, ctcss_encoded: null,
+    };
+    cut = { ...snapshot, _links: { "rpt:status-stream": { href: streamHref } } };
+    return cut;
+  } });
+  await page.goto("/?view=diagnostics&port=" + port);
+
+  const table = page.getByRole("region", { name: "Front panel", exact: true })
+    .getByRole("table", { name: "Transmit indicators", exact: true });
+  const lamp = label => table.getByRole("row")
+    .filter({ has: page.getByRole("rowheader", { name: label, exact: true }) }).getByRole("cell");
+  const ptt = lamp("PTT");
+  const ctcss = lamp("CTCSS");
+  await expect(ptt).toHaveText("Off");
+  await expect(ctcss).toHaveText("Off");
+  await expect.poll(() => Boolean(stream)).toBe(true);
+
+  let sequence = 1;
+  function emit(id, kind, data) {
+    const seq = String(++sequence);
+    stream.send(JSON.stringify({
+      type: "event", boot_id: cut.boot_id, seq, state_cursor: seq, monotonic_ms: "20",
+      scope: { port_id: port }, subject: { type: "radio", id, generation: "1" },
+      operation: "upsert", kind, data,
+    }));
+  }
+  function request(keyed, encoded = null, tone = true) {
+    emit("transmit", "transmit.ptt_changed", {
+      quality: "valid", transmit_key_requested: keyed, ctcss_requested: tone, ctcss_encoded: encoded,
+    });
+  }
+  function feedback(observed, rendered, serviced, quality = "unavailable") {
+    emit("physical_transmit", "transmit.physical_changed", {
+      quality, physical_ptt: observed, rendered_ptt: rendered, serviced_ptt: serviced,
+    });
+  }
+
+  emit(port, "radio.changed", { quality: "valid", physical_ptt: true });
+  await expect(ptt).toHaveText("On");
+  feedback(null, null, null);
+  await expect(ptt).toHaveText("Off");
+  request(true);
+  await expect(ptt).toHaveText("On");
+  await expect(ctcss).toHaveText("On");
+  feedback(null, false, null);
+  await expect(ptt).toHaveText("Off");
+  feedback(null, true, null);
+  await expect(ptt).toHaveText("On");
+  feedback(null, true, false);
+  await expect(ptt).toHaveText("Off");
+  feedback(null, false, true);
+  await expect(ptt).toHaveText("On");
+  request(false);
+  await expect(ctcss).toHaveText("Off");
+  await expect(ptt).toHaveText("On");
+  emit(port, "radio.changed", {
+    quality: "valid", physical_ptt: null, transmit_key_requested: false, feedback: null,
+  });
+  await expect(ptt).toHaveText("Off");
+  feedback(true, null, null, "valid");
+  await expect(ptt).toHaveText("On");
+  feedback(null, false, true);
+  await expect(ptt).toHaveText("Off");
+  emit(port, "radio.changed", {
+    quality: "valid", physical_ptt: null, transmit_key_requested: false,
+    feedback: { quality: "unavailable", rendered_ptt: false, serviced_ptt: true },
+  });
+  await expect(ptt).toHaveText("On");
+  feedback(false, true, true, "valid");
+  await expect(ptt).toHaveText("Off");
+
+  request(true, false);
+  await expect(ctcss).toHaveText("Off");
+  request(false, true);
+  await expect(ctcss).toHaveText("On");
+  request(true, null, false);
+  await expect(ctcss).toHaveText("Off");
+  feedback(null, null, null);
+  await expect(ptt).toHaveText("On");
+  request(false);
+  await expect(ptt).toHaveText("Off");
+  await expect(ctcss).toHaveText("Off");
+  feedback(null, true, true, "fault");
+  await expect(ptt).toHaveText("Fault");
 });
 
 test("a present signal without a held peak does not report the clipping lamp as clear", async ({ page }) => {
@@ -480,7 +582,7 @@ test("the front panel retains a clipped peak during silence and clears it on the
   const programme = reading("Transmit meters", "Transmitter");
   await expect(programme).toHaveText([/-8.*dBFS/, /0.*dBFS/, "Clipping"]);
   await expect(reading("Receive indicators", "VAD")).toHaveText("Disabled");
-  await expect(reading("Transmit indicators", "CTCSS")).toHaveText("Idle");
+  await expect(reading("Transmit indicators", "CTCSS")).toHaveText("Off");
   await expect.poll(() => Boolean(stream)).toBe(true);
 
   const initial = cut.status.ports[port].meters[programmeKey];
@@ -559,7 +661,7 @@ test("the front-panel landmark and tables remain readable with enlarged text", a
     [panel.getByRole("table", { name: "Transmit meters", exact: true }),
       /Transmit meters.*row\s*header, Transmitter.*-8.*dBFS.*Clipping/is],
     [panel.getByRole("table", { name: "Transmit indicators", exact: true }),
-      /Transmit indicators.*row\s*header, PTT.*\bOn\b.*row\s*header, CTCSS.*Requested/is],
+      /Transmit indicators.*row\s*header, PTT.*\bOn\b.*row\s*header, CTCSS.*\bOn\b/is],
   ]) {
     const spoken = await table.evaluate(async element => {
       const { readStructure } = await import("/test/browser/reader.js");

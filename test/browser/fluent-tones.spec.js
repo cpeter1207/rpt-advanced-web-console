@@ -621,7 +621,9 @@ test('announcement custom variables offer named sources and insert their Fluent 
   const calls = await editableResource(page, {
     name: 'announcement', rel: 'rpt:announcements', collection,
     target: collection + id + '/', key: announcement,
-    schema: $defs.announcement, definitions: $defs, canCreate: true,
+    schema: $defs.announcement, canCreate: true, definitions: {
+      ...$defs, fluentIdentifier: { ...$defs.fluentIdentifier, not: { enum: ['not a name'] } },
+    },
     configuration: { speech: { text: 'Outside temperature:' }, timing: { interval_ms: 900000 } },
   });
   await page.goto('/?view=configuration&task=announcements');
@@ -640,8 +642,10 @@ test('announcement custom variables offer named sources and insert their Fluent 
   const addVariable = bindings.getByRole('button', { name: 'Add variable', exact: true });
   await alias.fill('not a name');
   await expect(addVariable).toBeDisabled();
+  await expect(alias).toHaveAccessibleDescription('This key is reserved. Enter a different key.');
   await alias.fill('t'.repeat($defs.fluentIdentifier.maxLength + 1));
   await expect(addVariable).toBeDisabled();
+  await expect(alias).not.toHaveAttribute('aria-invalid');
   await alias.fill('temperature');
   await addVariable.press('Enter');
   const source = bindings.getByRole('combobox', { name: /Value source for.*temperature/ });

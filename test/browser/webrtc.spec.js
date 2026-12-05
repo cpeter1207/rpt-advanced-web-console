@@ -827,6 +827,27 @@ test("microphone permission denial leaves audio playable and allows a keyboard r
   await expect(page.getByText("Disconnected", { exact: true })).toBeVisible()
 })
 
+test("toggle Push to Talk cannot request airtime without microphone permission", async ({ page }) => {
+  await installRadio(page, { denyMicrophone: true })
+  await page.addInitScript(() => localStorage.setItem("rpt-console-ptt-toggle", "true"))
+  await page.goto("/?port=" + port)
+  test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
+  await radioButton(page, "Connect").press("Enter")
+  await expect(radioButton(page, "Enable microphone")).toBeVisible()
+  const talk = radioButton(page, "Push to Talk")
+  await expect(talk).toHaveAttribute("aria-disabled", "true")
+  await talk.focus()
+  await expect(talk).toBeFocused()
+  await page.keyboard.press("Space")
+  await expect(talk).toHaveAttribute("aria-pressed", "false")
+  expect(await page.evaluate(() => window.radioFixture.state())).toMatchObject({
+    microphoneRequests: 1, requests: [], leases: [],
+  })
+  await radioButton(page, "Enable microphone").press("Enter")
+  await expect(talk).toBeEnabled()
+  await expect(talk).toBeFocused()
+})
+
 test("signing out releases the active talk lease when HAL cleanup cannot complete", async ({ page }) => {
   await installRadio(page)
   await page.route("**/oauth2/**", route => route.fulfill({ status: 204 }))

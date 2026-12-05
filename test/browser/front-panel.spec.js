@@ -705,6 +705,74 @@ test("native receiver lamp updates follow the live radio record independently of
   expect(snapshots).toBe(1);
 });
 
+test("Home keeps a configured port while its receiver status owner is replaced", async ({ page }) => {
+  const streamPath = "/api/v1/status/home-receiver-stream/";
+  const readers = [];
+  let generation = "1";
+  let cut;
+  await page.routeWebSocket("**" + streamPath + "**", socket => {
+    readers.push(socket);
+    socket.send(JSON.stringify({ type: "snapshot", boot_id: cut.boot_id, seq: "1", data: cut }));
+  });
+  await installFixture(page, {
+    resources: {
+      "/api/v1/configuration/ports/": {
+        configuration: { members: [port] }, _links: { item: [{ href: "/api/v1/configuration/ports/" + port + "/" }] },
+      },
+    },
+    statusSnapshot: (selection, snapshot) => {
+      if (!selection.ports.includes(port)) return snapshot;
+      const owner = snapshot.status.ports[port];
+      owner.identity.generation = generation;
+      owner.radio = { receiver_signaling: {
+        quality: "valid", monotonic_ms: snapshot.monotonic_ms,
+        carrier_detected: generation === "1", ctcss_decode_index: null, dcs_valid: false,
+      } };
+      if (generation === "2") snapshot.state_cursor = "3";
+      cut = { ...snapshot, _links: { "rpt:status-stream": { href: streamPath } } };
+      return cut;
+    },
+  });
+  await page.goto("/");
+  const card = page.getByRole("group", { name: "2 m repeater", exact: true });
+  const disclosure = card.getByRole("button", { name: "2 m repeater", exact: true });
+  await disclosure.press("Enter");
+  const indicators = card.getByRole("table", { name: /2 m repeater.*Receive indicators/ });
+  const carrier = indicators.getByRole("row")
+    .filter({ has: page.getByRole("rowheader", { name: "COS", exact: true }) }).getByRole("cell");
+  await expect(carrier).toHaveText("On");
+  await expect.poll(() => readers.length).toBe(1);
+
+  const checkedRoster = page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/v1/configuration/ports/");
+  const event = { type: "event", boot_id: cut.boot_id, monotonic_ms: "10", scope: { port_id: port } };
+  readers[0].send(JSON.stringify({
+    ...event, seq: "2", state_cursor: "2", subject: { type: "port", id: port, generation },
+    kind: "port.removed", operation: "remove", data: {},
+  }));
+  expect((await (await checkedRoster).json()).configuration.members).toEqual([port]);
+  await expect(carrier).toHaveText("Unavailable");
+  await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+  expect(readers).toHaveLength(1);
+
+  generation = "2";
+  readers[0].send(JSON.stringify({
+    ...event, seq: "3", state_cursor: "3", subject: { type: "port", id: port, generation },
+    kind: "port.added", operation: "upsert", data: { id: port, generation },
+  }));
+  await expect.poll(() => readers.length).toBe(2);
+  await expect(carrier).toHaveText("Off");
+  readers[1].send(JSON.stringify({
+    ...event, seq: "2", state_cursor: "4", subject: { type: "radio", id: port, generation },
+    kind: "radio.changed", operation: "upsert", data: {
+      receiver_signaling: { quality: "valid", monotonic_ms: "10", carrier_detected: true },
+    },
+  }));
+  await expect(carrier).toHaveText("On");
+  await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+  await expect(page).toHaveURL("/");
+});
+
 test("Configuration reports a lost front-panel feed once and keeps the operator's place", async ({ page }) => {
   let cut, socket, denied = false;
   let snapshots = 0;

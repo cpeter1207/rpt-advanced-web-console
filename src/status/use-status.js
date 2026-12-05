@@ -13,7 +13,7 @@ function visibleCut(cut, portIds) {
 
 /** Replace the entire feed when the account, visible view, or selected scope changes. */
 export function useStatus({
-  snapshotHref, streamHref, portId, portIds, allPorts, view, accountKey, playback = false,
+  snapshotHref, streamHref, portId, portIds, allPorts, view, accountKey, playback,
   onUnauthorized, onPortRemoved, isConfiguredPort, refreshPorts,
 }) {
   const selection = statusSelection({ portId, portIds, allPorts, view, playback });

@@ -795,7 +795,7 @@ test('Messages clears a genuine audio failure when the same player can play agai
 
 async function installVoiceCapture(page, denyFirst = false, input = {}) {
   await page.addInitScript(({ denyFirst, input }) => {
-    const capture = { requests: [], sampleRates: [], chunks: 0, signalChunks: 0 };
+    const capture = { requests: [], sampleRates: [], recordings: [] };
     window.voiceFixtureCapture = capture;
     const Context = window.AudioContext;
     window.AudioContext = class extends Context {
@@ -808,9 +808,11 @@ async function installVoiceCapture(page, denyFirst = false, input = {}) {
     window.AudioWorkletNode = class extends Worklet {
       constructor(...options) {
         super(...options);
+        const recording = { chunks: 0, signalChunks: 0 };
+        capture.recordings.push(recording);
         this.port.addEventListener('message', event => {
-          capture.chunks++;
-          if (event.data.some(sample => Math.abs(sample) > 0.01)) capture.signalChunks++;
+          recording.chunks++;
+          if (event.data.some(sample => Math.abs(sample) > 0.01)) recording.signalChunks++;
         });
         this.port.start();
       }
@@ -855,19 +857,19 @@ test('Messages requests microphone access only on Record and sends completed pri
   await expect(dialog.getByRole('alert')).toHaveText('The microphone could not start recording.');
   await expect(send).toBeDisabled();
   await dialog.getByRole('button', { name: 'Record', exact: true }).press('Enter');
-  await expect.poll(() => page.evaluate(() => window.voiceFixtureCapture.chunks)).toBeGreaterThan(3);
+  await expect.poll(() => page.evaluate(() => window.voiceFixtureCapture.recordings[0]?.chunks ?? 0))
+    .toBeGreaterThan(3);
   await dialog.getByRole('button', { name: 'Discard', exact: true }).press('Enter');
   await expect(dialog).toHaveCount(0);
   expect(await page.evaluate(() => window.voiceFixtureCapture.track.readyState)).toBe('ended');
   expect(attempts).toHaveLength(0);
   await expect(panel.getByRole('status')).toHaveCount(0);
 
-  const previousSignalChunks = await page.evaluate(() => window.voiceFixtureCapture.signalChunks);
   await panel.getByRole('button', { name: 'Leave a message', exact: true }).press('Enter');
   await dialog.getByLabel('Destination mailbox number').fill('0052');
   await dialog.getByRole('button', { name: 'Record', exact: true }).press('Enter');
-  await expect.poll(() => page.evaluate(() => window.voiceFixtureCapture.signalChunks))
-    .toBeGreaterThan(previousSignalChunks + 1);
+  await expect.poll(() => page.evaluate(() => window.voiceFixtureCapture.recordings[1]?.signalChunks ?? 0))
+    .toBeGreaterThan(1);
   await dialog.getByRole('button', { name: 'Stop recording', exact: true }).press('Enter');
   expect(await page.evaluate(() => window.voiceFixtureCapture.track.readyState)).toBe('ended');
   await expect(send).toBeEnabled();
@@ -961,11 +963,12 @@ for (const [scope, sampleRate] of [['site', 48000], ['port', 8000]]) {
     } else await expect(soundFile).toHaveCount(0);
     expect(await page.evaluate(() => window.voiceFixtureCapture.requests)).toEqual([]);
     const record = async (switchToFile = false) => {
-      const startChunks = await page.evaluate(() => window.voiceFixtureCapture.signalChunks);
+      const recording = await page.evaluate(() => window.voiceFixtureCapture.recordings.length);
       await dialog.getByRole('button', { name: 'Record', exact: true }).press('Enter');
       await expect(choice.locator('option')).toHaveText(['New announcement', 'Net notice']);
       await expect(save).toBeDisabled();
-      await expect.poll(() => page.evaluate(() => window.voiceFixtureCapture.signalChunks)).toBeGreaterThan(startChunks + 3);
+      await expect.poll(() => page.evaluate(index => window.voiceFixtureCapture.recordings[index]?.signalChunks ?? 0, recording))
+        .toBeGreaterThan(3);
       if (switchToFile) {
         await soundFile.press('Enter');
         await expect(dialog.locator('audio[aria-label="Audio preview"]')).toBeVisible();

@@ -989,7 +989,7 @@ function commandProfile(document) {
 }
 
 async function installDtmfCommands(page, mappings, {
-  concurrentWrite = false, published = false, macro, effectiveUnavailable = false, onPort = false,
+  concurrentWrite = false, published = false, macro, effectiveUnavailable = false, onPort = false, legacyBindings = false,
 } = {}) {
   const ports = api + 'configuration/ports/';
   const owner = onPort ? ports + port + '/' : site;
@@ -1003,6 +1003,17 @@ async function installDtmfCommands(page, mappings, {
   delete command.properties.macros;
   const defaults = command.properties.mappings.default;
   const builtins = published ? { radio: defaults.radio, status: defaults.status } : { status: defaults.status };
+  if (legacyBindings) {
+    // The link-status projection from controller d380b718 predates binding labels and enable flags.
+    command.properties.mappings = {
+      type: 'object', propertyNames: { type: 'string', minLength: 1, maxLength: 63 },
+      additionalProperties: { anyOf: [{
+        ...object({ action: { const: 'link_status' },
+          command: { type: 'string', pattern: '^[0-9A-D*#]{0,63}$' }, protected: { type: 'boolean' } }),
+        additionalProperties: false, 'x-action-schema': '#/$defs/linkCommandAction/oneOf/2',
+      }] },
+    };
+  }
   const document = object({ configuration: command });
   const macroCollection = site + 'command/macros/';
   const macroPath = macro && macroCollection + macro.id + '/';
@@ -1491,6 +1502,23 @@ test('a legacy mapping without digits requires a binding before it can be enable
   await expect(accountMenu(fixture.table, 'legacy')).toBeFocused();
   await expect(fixture.row('legacy')).toContainText('Disabled');
   expect(fixture.writes).toHaveLength(0);
+});
+
+test('a previous controller profile edits DTMF digits without requesting unsupported binding flags', async ({ page }) => {
+  const fixture = await installDtmfCommands(page, { legacy: { action: 'link_status', command: '*79', protected: false } },
+    { legacyBindings: true });
+  const row = fixture.row('legacy');
+  await accountMenu(row, 'legacy').press('Enter');
+  await expect(page.getByRole('menuitem', { name: 'Disable', exact: true })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await chooseDtmfAction(page, row, 'Edit');
+  const dialog = page.getByRole('dialog', { name: 'Edit Command', exact: true });
+  await expect(dialog.getByRole('textbox', { name: 'Command name', exact: true })).not.toBeEditable();
+  await dialog.getByRole('textbox', { name: 'Command', exact: true }).fill('*791');
+  await fixture.save([{ op: 'replace', path: '/configuration/mappings/legacy/command', value: '*791' }],
+    dialog.getByRole('button', { name: 'Save', exact: true }));
+  await expect(dialog).toHaveCount(0);
+  await expect(row).toContainText('*791');
 });
 
 test('adding a DTMF command validates its trimmed name before submitting changes', async ({ page }) => {

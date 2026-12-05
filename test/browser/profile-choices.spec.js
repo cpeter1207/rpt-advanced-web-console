@@ -791,6 +791,43 @@ test('frequency limit ranges require ordered MHz endpoints for the conditional w
   ] }]);
 });
 
+test('a lower-first frequency range keeps its input focus when reordered', async ({ page }) => {
+  const calls = await profileFixture(page, {
+    name: 'limits', section: 'limits', properties: $defs.radio.properties.limits.properties,
+    definitions: { frequencyRangeMHz: $defs.frequencyRangeMHz },
+    configuration: { modes: ['FM'], rx_ranges_mhz: [[144, 148]], tx_ranges_mhz: [[432, 438]] },
+  });
+  await page.goto('/?view=configuration&task=rig-settings');
+  const panel = page.getByRole('main').locator('.workspace-page');
+  const tx = panel.getByRole('group', { name: 'TX ranges (MHz)', exact: true });
+  const lower = tx.getByRole('spinbutton', { name: 'Lower frequency (MHz)', exact: true });
+  const upper = tx.getByRole('spinbutton', { name: 'Upper frequency (MHz)', exact: true });
+  const save = panel.getByRole('button', { name: 'Save', exact: true });
+  await tx.getByRole('button', { name: /Add a row to.*TX ranges/ }).press('Enter');
+  await expect(lower).toHaveCount(2);
+  await lower.last().fill('146.52');
+  await expect(upper.last()).toBeEmpty();
+  await save.press('Enter');
+  await panel.getByRole('alert').getByRole('button', { name: 'Upper frequency (MHz)', exact: true }).press('Enter');
+  await expect(upper.last()).toBeFocused();
+  await expect(upper.last()).toHaveAccessibleDescription('Provide a value for this field.');
+  expect(calls).toEqual([]);
+
+  await upper.last().fill('147');
+  await tx.getByRole('button', { name: /Move row .*2.* up/ }).dispatchEvent('click');
+  await expect(lower.first()).toHaveValue('146.52');
+  await expect(upper.first()).toHaveValue('147');
+  await expect(upper.first()).toBeFocused();
+  await expect(lower.last()).toHaveValue('432');
+  await expect(upper.last()).toHaveValue('438');
+  await save.press('Enter');
+  await expect.poll(() => calls).toEqual([{ etag: '"profile-draft"', body: [
+    { op: 'replace', path: '/configuration/tx_ranges_mhz/0/0', value: 146.52 },
+    { op: 'replace', path: '/configuration/tx_ranges_mhz/0/1', value: 147 },
+    { op: 'add', path: '/configuration/tx_ranges_mhz/1', value: [432, 438] },
+  ] }]);
+});
+
 test('an unusable source link leaves the effective gain readable and editable without writing', async ({ page }) => {
   const gain = { type: 'number', minimum: -30, maximum: 30 };
   const calls = await profileFixture(page, {

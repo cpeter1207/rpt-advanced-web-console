@@ -180,7 +180,7 @@ function Scalar({ schema: declared, keyName, name, path, value, update, context,
   const schema = variants.get(type) ?? declared;
   const isRigMode = profile === 'memories' && keyName === 'mode' || profile === 'limits' && path.at(-2) === 'modes';
   const choices = isRigMode ? rigModes(context.rigModel, schema.enum) : schema.enum;
-  const optionText = value => label({ profile, pointer: pointer(path), key: keyName, value }) ?? valueText(value, t) ?? t('config-not-set');
+  const optionText = value => label({ profile, pointer: pointer(path), key: keyName, value }) ?? valueText(value, t);
   const mailboxCallsign = profile === 'mailbox' && keyName === 'callsign' && schema.pattern === '^[A-Za-z0-9/-]{1,16}$';
   const message = context.fieldMessages?.get(id);
   const omitBlank = !required && (context.creating || (profile === 'scan-lists' && keyName === 'priority')

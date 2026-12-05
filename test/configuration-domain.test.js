@@ -536,6 +536,16 @@ test('the editor preserves an existing enum value absent from the advertised cho
   assert.match(authored, /<option value="1">alternate<\/option>/u);
 });
 
+test('a nullable pin enum keeps the null option distinct from the blank selector', () => {
+  const properties = { clip_led_pin: { type: ['integer', 'null'], enum: [null, 3] } };
+  const disabled = profileFields(properties, { clip_led_pin: null });
+  assert.match(disabled, /<option value="0" selected="">null<\/option>/u);
+  assert.match(disabled, /<option value="1">3<\/option>/u);
+  const unset = profileFields(properties, {});
+  assert.match(unset, /<option value="" disabled="" selected="">config-choose<\/option>/u);
+  assert.match(unset, /<option value="0">null<\/option>/u);
+});
+
 test('frequency range inputs bound the upper frequency and still allow an unentered range', () => {
   const bound = { type: 'number', exclusiveMinimum: 0, multipleOf: 0.000001 };
   const properties = { frequency: { type: 'array', prefixItems: [bound, bound], items: false } };

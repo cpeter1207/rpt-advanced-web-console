@@ -255,11 +255,13 @@ test('a named Message Part edits its display name and inserts a variable at the 
   await expect(panel).not.toContainText('Inherited from another resource');
   const variable = panel.getByRole('combobox', { name: 'Insert variable', exact: true });
   const insert = panel.getByRole('button', { name: 'Insert', exact: true });
+  await expect(insert).toBeDisabled();
   const limit = Number(await text.getAttribute('maxlength'));
   expect(limit).toBeGreaterThan(token.length);
   const full = 'A'.repeat(limit);
   await text.fill(full);
   await variable.selectOption({ label: 'Time with seconds' });
+  await expect(insert).toBeEnabled();
   await insert.press('Enter');
   await expect(text).toBeFocused();
   await expect(text).toHaveValue(full);
@@ -270,7 +272,9 @@ test('a named Message Part edits its display name and inserts a variable at the 
   await expect(text).toHaveJSProperty('validationMessage', '');
   await text.focus();
   await text.evaluate((element, caret) => element.setSelectionRange(caret, caret), offset);
+  await expect(insert).toBeEnabled();
   await insert.press('Enter');
+  await expect(insert).toBeDisabled();
   await expect(text).toHaveValue(updated);
   await expect(text).toBeFocused();
   const caret = offset + token.length;

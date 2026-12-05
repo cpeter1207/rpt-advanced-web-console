@@ -99,7 +99,6 @@ export function MessageTemplateInput({ input, update, t, allowDeadline, customVa
   });
 
   const insert = () => {
-    if (!selected) return;
     const { selectionStart, selectionEnd, value } = textarea.current;
     const reference = '{ $' + selected + ' }';
     const next = value.slice(0, selectionStart) + reference + value.slice(selectionEnd);

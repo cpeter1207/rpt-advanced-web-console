@@ -1518,6 +1518,34 @@ test('adding a DTMF command validates its trimmed name before submitting changes
   await expect(fixture.row('net')).toContainText('*791');
 });
 
+test('editing a partial DTMF override waits for an explicit action when effective settings are unavailable', async ({ page }) => {
+  const key = 'status';
+  const command = { command: '*79', protected: true };
+  const fixture = await installDtmfCommands(page, { [key]: command }, { published: true, effectiveUnavailable: true });
+  await chooseDtmfAction(page, fixture.row(key), 'Edit');
+  const dialog = page.getByRole('dialog', { name: 'Edit Command', exact: true });
+  const action = dialog.getByRole('combobox', { name: 'Action', exact: true });
+  const save = dialog.getByRole('button', { name: 'Save', exact: true });
+  await expect(action).toHaveValue('');
+  await dialog.getByRole('textbox', { name: 'Command name', exact: true }).fill('Net check');
+  await save.press('Enter');
+  await expect(dialog).toBeVisible();
+  await save.evaluate(button => {
+    button.form.noValidate = true;
+    button.form.requestSubmit();
+    button.form.noValidate = false;
+  });
+  expect(fixture.writes).toHaveLength(0);
+  await action.selectOption('link_status');
+  await expect(dialog.getByRole('textbox', { name: 'Command', exact: true })).toHaveValue('*79');
+  await expect(dialog.getByRole('checkbox', { name: 'Protected', exact: true })).toBeChecked();
+  await fixture.save([
+    { op: 'add', path: '/configuration/mappings/status/action', value: 'link_status' },
+    { op: 'add', path: '/configuration/mappings/status/binding_name', value: 'Net check' },
+  ], save);
+  await expect(dialog).toHaveCount(0);
+});
+
 test('adding the first local DTMF command preserves controller defaults during readback', async ({ page }) => {
   const fixture = await installDtmfCommands(page, undefined, { published: true, effectiveUnavailable: true });
   const add = fixture.panel.getByRole('button', { name: 'Add Command', exact: true });

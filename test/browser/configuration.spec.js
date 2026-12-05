@@ -1939,7 +1939,7 @@ const fixtureOutgoingCall = '4234893f-26ae-4f44-b908-7725df34e642';
 async function installPortManagement(page, syntheticReplacement, {
   dtmf = false, staleCredential = false, phoneAccount = true, outboundPhone = false, rig = false, connectionStatus = false, legacyBulkActions = false,
   permanentGroups = false, localGroupMembers = ['55555', '55554'], localGroupEditable = true, rigModel, echoSecondary = false,
-  allStarAccount = false,
+  allStarAccount = false, siteGroupFields,
 } = {}) {
   let revision = 1;
   let ownerGeneration = 3;
@@ -1957,6 +1957,7 @@ async function installPortManagement(page, syntheticReplacement, {
   const siteGroup = {
     id: '7c0d2b28-0701-415e-a05c-b641b3216dbd', key: 'site-net',
     configuration: { group_name: 'Site net', remote_node: ['55557', '55556'] },
+    ...siteGroupFields,
   };
   const overrideGroupId = '88a38db0-4179-4d70-9e39-c01134648084';
   let overrideGroup;
@@ -2804,6 +2805,30 @@ test('permanent link group choices require current settings and the matching wri
   expect(operations).toHaveLength(0);
 });
 
+test('an inherited permanent group with an opaque key uses an unnamed label', async ({ page }) => {
+  const key = '8add69d2-b901-4520-910b-166cd27a5ef1';
+  const groups = portPath + 'permanent-groups/';
+  const { groupWrites, operations } = await installPortManagement(page, undefined, {
+    connectionStatus: true, phoneAccount: false, permanentGroups: true,
+    siteGroupFields: { key, configuration: { remote_node: ['55557', '55556'] } },
+  });
+  await page.goto('/?view=configuration&task=accounts&port=' + portId);
+  await chooseAccountAction(page, 'EchoLink', 'Connect Permanent Link');
+  const dialog = page.getByRole('dialog', { name: 'Connect Permanent Link', exact: true });
+  const group = dialog.getByRole('combobox', { name: 'Link Group', exact: true });
+  const unnamed = group.getByRole('option', { name: /Unnamed member.*2/ });
+  await expect(unnamed).toBeAttached();
+  await expect(group).not.toContainText(key);
+  await group.selectOption({ label: await unnamed.textContent() });
+  await dialog.getByRole('textbox', { name: 'Node number', exact: true }).fill('5712');
+  await dialog.getByRole('button', { name: 'Connect Permanent Link', exact: true }).press('Enter');
+  await expect(dialog.getByText(/Active revision.*fixture-2/)).toBeVisible();
+  expect(groupWrites).toEqual([{ method: 'POST', path: groups, etag: '"fixture-group-list-1"', body: {
+    key, configuration: { remote_node: ['55557', '55556', '3005712'] },
+  } }]);
+  expect(operations).toHaveLength(0);
+});
+
 test('a permanent link can connect directly when its group projection is unavailable', async ({ page }) => {
   const { groupWrites, operations } = await installPortManagement(page, undefined, {
     connectionStatus: true, phoneAccount: false, permanentGroups: true,
@@ -2887,6 +2912,40 @@ test('closing a permanent group dialog aborts its pending write without starting
   await expect(accountMenu(page.getByRole('main'), 'EchoLink')).toBeFocused();
   expect(attempts).toBe(1);
   expect(groupWrites).toHaveLength(0);
+  expect(operations).toHaveLength(0);
+});
+
+test('Connections remains readable while an account action checks the active owner', async ({ page }) => {
+  const { operations, statusReady, updateOwner } = await installPortManagement(page, undefined, {
+    connectionStatus: true, phoneAccount: false,
+  });
+  await page.goto('/?view=configuration&task=accounts&port=' + portId);
+  await statusReady;
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route('**' + statusPath, async route => {
+    started.resolve();
+    await release.promise;
+    return route.fallback();
+  }, { times: 1 });
+
+  const connections = page.getByRole('dialog', { name: /EchoLink.*Connections/ });
+  try {
+    await chooseAccountAction(page, 'EchoLink', 'Pause Permanent Links');
+    await started.promise;
+    await chooseAccountAction(page, 'EchoLink', 'Connections');
+    const row = connections.getByRole('row').filter({
+      has: page.getByRole('rowheader', { name: echoPermanentNode, exact: true }),
+    });
+    await expect(row).toBeVisible();
+    await row.getByRole('button', { name: homeActionName(echoPermanentNode, 'Actions for') }).press('Enter');
+    await expect(menuItem(page, 'Disconnect')).toBeDisabled();
+    await expect(menuItem(page, 'Mute')).toBeDisabled();
+    updateOwner({ revision: 2, generation: 4 });
+  } finally {
+    release.resolve();
+  }
+  await expect(connections.getByRole('alert')).toContainText('the active configuration changed');
   expect(operations).toHaveLength(0);
 });
 

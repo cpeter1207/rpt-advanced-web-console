@@ -143,6 +143,34 @@ test('Device Settings lists discovered and disconnected devices and opens device
   expect(writes).toHaveLength(1);
 });
 
+test('leaving Device Settings discards an unsaved device draft before returning', async ({ page }) => {
+  const { devices } = await installDeviceSettings(page);
+  const writes = [];
+  page.on('request', request => {
+    if (request.method() !== 'GET' && new URL(request.url()).pathname.startsWith(devices)) writes.push(request.method());
+  });
+  await page.goto('/');
+  const panel = await openNavigationPage(page, 'Settings', 'Device Settings');
+  const table = panel.getByRole('table', { name: 'Device Settings' });
+  const configure = table.getByRole('button', { name: homeActionName('/dev/ttyUSB0', 'Configure') });
+  const dialog = page.getByRole('dialog');
+  const baud = dialog.getByRole('spinbutton', { name: 'Baud rate', exact: true });
+  await configure.press('Enter');
+  await expect(baud).toHaveValue('9600');
+  await baud.fill('19200');
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: 'Application Settings', exact: true })).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await page.goForward();
+  await expect(table).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await configure.press('Enter');
+  await expect(baud).toHaveValue('9600');
+  expect(writes).toEqual([]);
+});
+
 test('Device Settings retains known devices when discovery fails after creating settings', async ({ page }) => {
   const { devices, writes } = await installDeviceSettings(page);
   let recovered = false;

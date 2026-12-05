@@ -225,3 +225,40 @@ test("a saved speaker removed while its route is opening falls back and is resto
   await expect(selected).toHaveText("USB headset")
   expect(await captureCount(page)).toBe(1)
 })
+
+test("speaker output applies one route change at a time", async ({ page }) => {
+  await installHandset(page, { gated: true })
+  await page.goto("/")
+  test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
+  await connectHome(page)
+  await updateDevices(page, "receiver")
+  await expect(sink(page)).toHaveJSProperty("sinkId", "speaker")
+  await openNavigationPage(page, "Settings", "Application Settings")
+  const selection = output(page)
+  await page.evaluate(() => {
+    window.speakerFixture.pendingRoute = { id: "headset", ...Promise.withResolvers() }
+  })
+  try {
+    await selection.selectOption({ label: "USB headset" })
+    await expect.poll(() => routes(page)).toEqual(["speaker", "headset"])
+    await expect(selection).toHaveAttribute("aria-disabled", "true")
+    // A browser can deliver a queued change on a select kept focusable during a route switch.
+    await selection.evaluate(control => {
+      control.value = "receiver"
+      control.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    expect(await routes(page)).toEqual(["speaker", "headset"])
+  } finally {
+    await page.evaluate(() => {
+      window.speakerFixture.pendingRoute.resolve()
+      window.speakerFixture.pendingRoute = null
+    })
+  }
+  await expect(selection.locator("option:checked")).toHaveText("USB headset")
+  await expect(sink(page)).toHaveJSProperty("sinkId", "headset")
+  await selection.selectOption({ label: "Receiver" })
+  await expect(sink(page)).toHaveJSProperty("sinkId", "receiver")
+  expect(await routes(page)).toEqual(["speaker", "headset", "receiver"])
+  expect(await savedChoice(page)).toBe("receiver")
+  expect(await captureCount(page)).toBe(1)
+})

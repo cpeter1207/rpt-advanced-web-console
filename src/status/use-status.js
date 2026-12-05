@@ -16,7 +16,8 @@ export function useStatus({
   snapshotHref, streamHref, portId, portIds, allPorts, view, accountKey, playback,
   onUnauthorized, onPortRemoved, isConfiguredPort, refreshPorts,
 }) {
-  const selection = statusSelection({ portId, portIds, allPorts, view, playback });
+  const configuredPorts = portIds ?? [];
+  const selection = statusSelection({ portId, portIds: configuredPorts, allPorts, view, playback });
   const selectionKey = JSON.stringify(selection);
   const key = JSON.stringify([accountKey, view, portId, snapshotHref, streamHref, playback]);
   const [generation, restart] = useReducer((value) => value + 1, 0);
@@ -206,7 +207,7 @@ export function useStatus({
   }
   // Continue admitting the live transport while presenting a fixed cut for inspection.
   const { cut, held, telemetryFault, phase } = scoped;
-  const visiblePorts = selection?.all_ports ? portIds ?? [] : selection?.ports ?? [];
+  const visiblePorts = selection?.all_ports ? configuredPorts : selection?.ports ?? [];
   return {
     cut: visibleCut(held?.cut ?? cut, visiblePorts),
     latestCut: visibleCut(cut, visiblePorts), phase, telemetryFault, pausedAt: held?.at, refreshedAt: scoped.refreshedAt,

@@ -21,6 +21,7 @@ const { DeviceTable, EquipmentSourceFields, PortAccessChoices, deviceDefaults, d
   await app.ssrLoadModule('/src/configuration/equipment.jsx');
 const { Editor, Feedback, OperationReceipt, editorData, scopeResource } = await app.ssrLoadModule('/src/configuration/resource.jsx');
 const { ProfileFields } = await app.ssrLoadModule('/src/configuration/fields.jsx');
+const { SettingsWorkspace } = await app.ssrLoadModule('/src/configuration/workspace.jsx');
 const { ConfigurationCollectionTable, collectionColumns } = await app.ssrLoadModule('/src/configuration/collection-table.jsx');
 const { ActionMenu } = await app.ssrLoadModule('/src/configuration/action-menu.jsx');
 const { accountCreationDefaults } = await app.ssrLoadModule('/src/configuration/protocol-accounts.jsx');
@@ -41,6 +42,27 @@ const profileFields = (properties, configuration, options = {}) => render(Profil
     properties: { configuration: { type: 'object', properties } } },
   draft: { configuration }, label: ({ key, value }) => value === undefined ? key : undefined,
   editableAll: true, ...options,
+});
+
+test('the Settings workspace leaves categories without a visible editor out of navigation', () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { innerWidth: 1280 } });
+  try {
+    const general = { family: 'general', choices: [{ key: 'metadata', title: 'General Settings' }] };
+    const equipment = choices => render(SettingsWorkspace, {
+      api: { links: () => [] }, scope: 'site', currentScope: 'site', task: 'metadata', parts: {}, visible: true,
+      sections: [general, { family: 'equipment', title: 'Equipment', choices }],
+    });
+    const empty = equipment([]);
+    assert.match(empty, /aria-current="page"[^>]*>General Settings</);
+    assert.doesNotMatch(empty, />Equipment<|>Device Settings</);
+    const present = equipment([{ key: 'devices', title: 'Device Settings' }]);
+    assert.match(present, />Equipment<\/h2>/);
+    assert.match(present, />Device Settings<\/button>/);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'window', previous);
+    else delete globalThis.window;
+  }
 });
 
 test('Settings projections keep interface ownership and timing on their designated pages', () => {

@@ -989,7 +989,8 @@ function commandProfile(document) {
 }
 
 async function installDtmfCommands(page, mappings, {
-  concurrentWrite = false, published = false, macro, effectiveUnavailable = false, onPort = false, legacyBindings = false,
+  concurrentWrite = false, published = false, macro, effectiveUnavailable = false, onPort = false,
+  legacyBindings = false, omitBindingDefault = false,
 } = {}) {
   const ports = api + 'configuration/ports/';
   const owner = onPort ? ports + port + '/' : site;
@@ -1015,6 +1016,12 @@ async function installDtmfCommands(page, mappings, {
     };
   }
   const document = object({ configuration: command });
+  const profileSchema = published ? commandProfile(document) : { ...document, $defs };
+  if (omitBindingDefault) {
+    const bindingEnabled = { ...profileSchema.$defs.dtmfBindingEnabled };
+    delete bindingEnabled.default;
+    profileSchema.$defs = { ...profileSchema.$defs, dtmfBindingEnabled: bindingEnabled };
+  }
   const macroCollection = site + 'command/macros/';
   const macroPath = macro && macroCollection + macro.id + '/';
   const portMacros = owner + 'command/macros/';
@@ -1053,7 +1060,7 @@ async function installDtmfCommands(page, mappings, {
       }),
     }),
     [profile]: { profile: 'command', _links: { describedby: link(schema) } },
-    [schema]: published ? commandProfile(document) : { ...document, $defs },
+    [schema]: profileSchema,
     [openapi]: { servers: [{ url: api }], paths: { [target.slice(api.length - 1)]: { get: {}, patch: {
       parameters: [{ in: 'header', name: 'If-Match', required: true }],
       requestBody: { content: { 'application/json-patch+json': { schema: { type: 'array' } } } },
@@ -1383,6 +1390,24 @@ test('a port DTMF command can call a site macro from its effective collection', 
   await chooseDtmfAction(page, fixture.row(name), 'Edit');
   const edited = page.getByRole('dialog', { name: 'Edit Command', exact: true });
   await expect(edited.getByRole('combobox', { name: 'Macro', exact: true })).toHaveValue('item:' + macro.key);
+});
+
+test('a DTMF binding with no advertised default stays enabled until explicitly disabled', async ({ page }) => {
+  const key = 'club-status';
+  const fixture = await installDtmfCommands(page, {
+    [key]: { action: 'link_status', command: '*791', protected: false },
+  }, { published: true, omitBindingDefault: true });
+  const row = fixture.row(key);
+  await chooseDtmfAction(page, row, 'Edit');
+  const dialog = page.getByRole('dialog', { name: 'Edit Command', exact: true });
+  const enabled = dialog.getByRole('checkbox', { name: 'Enabled', exact: true });
+  await expect(enabled).toBeChecked();
+  await enabled.uncheck();
+  await fixture.save([{ op: 'add', path: '/configuration/mappings/club-status/binding_enabled', value: false }],
+    dialog.getByRole('button', { name: 'Save', exact: true }));
+  await expect(dialog).toHaveCount(0);
+  await expect(row).toContainText('*791');
+  await expect(row).toContainText('Disabled');
 });
 
 test('a stale DTMF modal save retains edited digits until Discard', async ({ page }) => {

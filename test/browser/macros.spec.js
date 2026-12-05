@@ -180,6 +180,22 @@ test('a site macro saves an explicit false receive CTCSS operand', async ({ page
   expect(writes).toEqual([['PATCH', member]]);
 });
 
+test('a macro can switch the published parrot action from enabled to disabled', async ({ page }) => {
+  const { calls, writes } = await macroFixture(page, [{ action: 'set_parrot', enabled: true }]);
+  const row = page.getByRole('group', { name: 'Actions', exact: true }).getByRole('listitem');
+  await expect(row.getByRole('combobox', { name: 'Action', exact: true })).toHaveValue('set_parrot');
+  const variants = row.getByRole('combobox', { name: 'Action options', exact: true });
+  await expect(variants.getByRole('option')).toHaveCount(2);
+  await expect(variants).toHaveValue('0');
+  await variants.selectOption({ index: 1 });
+  expect(writes).toHaveLength(0);
+  await page.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls).toEqual([{ etag: '"macro-draft"', patch: [
+    { op: 'replace', path: '/configuration/actions/0/enabled', value: false },
+  ] }]);
+  expect(writes).toEqual([['PATCH', member]]);
+});
+
 test('a macro enables a named station ID and disables a named tail with stable message keys', async ({ page }) => {
   const { calls, writes } = await macroFixture(page, [{ action: 'pause', timing: { duration_ms: 150 } }], {
     messages: {

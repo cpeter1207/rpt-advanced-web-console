@@ -77,7 +77,7 @@ export function MemoryTable({ value, schema, path, required, context, renderFiel
   }, [blocked]);
   const minimum = schema.minItems ?? 0;
   const maximum = schema.maxItems ?? Infinity;
-  const number = new Intl.NumberFormat(document.documentElement.lang || undefined, { maximumFractionDigits: 6, useGrouping: false });
+  const number = new Intl.NumberFormat(document.documentElement.lang, { maximumFractionDigits: 6, useGrouping: false });
   const frequency = amount => Number.isFinite(amount) ? number.format(amount) : t('config-not-set');
   const open = (index, remove = false) => {
     setFailure(null);

@@ -260,10 +260,12 @@ test('moving a memory down does not reclaim focus after the operator moves away'
   const frequencies = table.locator('tbody tr td:first-of-type');
   await expect(frequencies).toHaveText(['146.52', '446']);
   const back = main.getByRole('button', { name: 'Back', exact: true });
+  const trigger = table.getByRole('row').nth(1).getByRole('button', { name: /^Actions for/ });
   try {
-    await table.getByRole('row').nth(1).getByRole('button', { name: /^Actions for/ }).press('Enter');
+    await trigger.press('Enter');
     await table.getByRole('menuitem', { name: 'Move down', exact: true }).press('Enter');
     await started.promise;
+    await expect(trigger).toBeDisabled();
     await back.focus();
     await expect(back).toBeFocused();
     expect(calls).toHaveLength(0);

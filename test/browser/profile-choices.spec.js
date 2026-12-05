@@ -338,9 +338,10 @@ test('Xcat replaces incompatible overrides and offers its radio defaults', async
   const serial = '/dev/ttyUSB0';
   const calls = await profileFixture(page, {
     name: 'control', section: 'control', onPort: true, properties: $defs.radio.properties.control.properties,
-    configuration: { enabled: true, backend: 'hamlib', hamlib: { model: 'RIG_MODEL_RETIRED', device: serial, options: { serial_parity: 'Even' } } },
+    configuration: { enabled: true, backend: 'hamlib', hamlib: { model: 'RIG_MODEL_RETIRED', device: serial,
+      options: { serial_parity: 'Even', civaddr: '0x20' } } },
     rigChoices: { backends: { hamlib: {
-      models: ['RIG_MODEL_XCAT'], serial_models: ['RIG_MODEL_XCAT'], devices: [serial],
+      models: ['RIG_MODEL_XCAT'], serial_models: ['RIG_MODEL_XCAT'], devices: ['/dev/ttyUSB1'],
       serial_settings: { RIG_MODEL_XCAT: { baud_rates: [9600, 19200], framing: false, xcat: true,
         defaults: { serial_speed: '19200' } } },
     } } },
@@ -348,6 +349,15 @@ test('Xcat replaces incompatible overrides and offers its radio defaults', async
   await page.goto('/?view=configuration&port=' + port);
   const panel = await openConfigurationTask(page, 'Radio & Audio', 'Rig Control');
   const basic = panel.getByText('Basic options', { exact: true }).locator('..');
+  const device = basic.getByRole('combobox', { name: 'Device', exact: true });
+  const customDevice = basic.getByRole('textbox', { name: 'Device address or path', exact: true });
+  await expect(device.locator('option:checked')).toHaveText(/Currently configured.*\/dev\/ttyUSB0/u);
+  await device.selectOption({ label: 'Custom device' });
+  await expect(customDevice).toHaveValue(serial);
+  await device.selectOption('current');
+  await expect(customDevice).toHaveCount(0);
+  await expect(basic.getByRole('combobox', { name: 'Model', exact: true })).toHaveValue('current');
+
   await basic.getByRole('combobox', { name: 'Model', exact: true }).selectOption({ label: 'Motorola Syntor X (Xcat)' });
   await expect(basic.getByRole('combobox', { name: 'Baud rate', exact: true }).locator('option:checked'))
     .toHaveText(/^Model default \(.*19200.*\)$/);
@@ -356,6 +366,7 @@ test('Xcat replaces incompatible overrides and offers its radio defaults', async
   await expect(band).toHaveAttribute('required', '');
   await band.selectOption('2m');
   const address = basic.getByRole('textbox', { name: 'CI-V address', exact: true });
+  await expect(address).toHaveValue('0x20');
   const save = panel.getByRole('button', { name: 'Save', exact: true });
   await address.fill('0xE0');
   await save.press('Enter');
@@ -369,7 +380,7 @@ test('Xcat replaces incompatible overrides and offers its radio defaults', async
     { op: 'replace', path: '/configuration/hamlib/model', value: 'RIG_MODEL_XCAT' },
     { op: 'remove', path: '/configuration/hamlib/options/serial_parity' },
     { op: 'add', path: '/configuration/hamlib/options/xcat_band', value: '2m' },
-    { op: 'add', path: '/configuration/hamlib/options/civaddr', value: '0x27' },
+    { op: 'replace', path: '/configuration/hamlib/options/civaddr', value: '0x27' },
   ]));
 });
 

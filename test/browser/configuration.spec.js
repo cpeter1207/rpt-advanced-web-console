@@ -2025,7 +2025,7 @@ const allStarNode = '55553';
 const fixtureOutgoingCall = '4234893f-26ae-4f44-b908-7725df34e642';
 
 async function installPortManagement(page, syntheticReplacement, {
-  dtmf = false, staleCredential = false, phoneAccount = true, outboundPhone = false, rig = false, connectionStatus = false, legacyBulkActions = false,
+  dtmf = false, dtmfDigits = true, staleCredential = false, phoneAccount = true, outboundPhone = false, rig = false, connectionStatus = false, legacyBulkActions = false,
   permanentGroups = false, localGroupMembers = ['55555', '55554'], localGroupEditable = true, rigModel, echoSecondary = false,
   allStarAccount = false, siteGroupFields,
 } = {}) {
@@ -2111,9 +2111,9 @@ async function installPortManagement(page, syntheticReplacement, {
     call_id: fixtureOutgoingCall, account: phoneMembers[0], generation: 1,
     direction: 'outgoing', phase: 'attached', attached: true, muted: false, active: true,
   } : { call_id: accountId, active: true };
-  const digits = { ...object({ action: { const: 'execute_dtmf' },
-    digits: { type: 'string', minLength: 1, maxLength: 4096, pattern: '^[0-9A-D*#]+$' } }),
-    required: ['action', 'digits'] };
+  const digitFields = dtmfDigits ? { digits: { type: 'string', minLength: 1, maxLength: 4096, pattern: '^[0-9A-D*#]+$' } } : {};
+  const digits = { ...object({ action: { const: 'execute_dtmf' }, ...digitFields }),
+    required: ['action', ...Object.keys(digitFields)] };
   const snapshotPath = mount + '/status/snapshot/';
   const streamPath = mount + '/status/stream/';
   const links = {
@@ -3465,6 +3465,21 @@ test('Radio sends one exact DTMF operation on Enter or Send', async ({ page }) =
       href: expect.stringMatching(/^[0-9a-f-]{36}\/$/),
     })));
   expect(operations[0].path).not.toBe(operations[1].path);
+});
+
+test('Radio does not expose DTMF without an advertised text input and keeps rig control available', async ({ page }) => {
+  const { operations } = await installPortManagement(page, undefined, { dtmf: true, dtmfDigits: false, rig: true });
+  await page.goto('/?port=' + portId);
+  const main = page.getByRole('main');
+  await expect(main.getByRole('region', { name: 'Front panel', exact: true })).toBeVisible();
+  await main.getByRole('spinbutton', { name: 'Frequency (MHz)' }).fill('145.575');
+  await main.getByRole('button', { name: 'Set frequency and offset' }).press('Enter');
+  await expect(main.getByText(/Operation state.*Completed/)).toBeVisible();
+  await expect(main.getByRole('region', { name: 'DTMF', exact: true })).toHaveCount(0);
+  await expect(main.getByRole('button', { name: 'Send DTMF', exact: true })).toHaveCount(0);
+  expect(operations.map(({ body }) => body.action)).toEqual([
+    { action: 'radio', operation: 'set_frequency', frequency_mhz: 145.575, offset_direction: 'simplex' },
+  ]);
 });
 
 test('Radio retries busy DTMF submissions using the same operation without a warning', async ({ page }) => {

@@ -99,6 +99,8 @@ test('the AllStarLink directory file is staged and downloads with its original b
   await expect(dialog.getByRole('alert')).toContainText('UTF-8');
   await choose.setInputFiles({ name: 'binary.conf', mimeType: 'text/plain', buffer: Buffer.from([91, 0, 93]) });
   await expect(dialog.getByRole('alert')).toContainText('UTF-8');
+  await choose.setInputFiles([]);
+  await expect(dialog.getByRole('alert')).toContainText('UTF-8');
   await expect(download).toBeDisabled();
   const contents = '[extnodes]\r\n; Montréal\r\n0741=radio@nodes.example.org:4569/0741,192.0.2.8\r\n';
   await choose.setInputFiles({ name: 'extnodes.conf', mimeType: 'text/plain', buffer: Buffer.from(contents) });
@@ -139,19 +141,20 @@ test('removing a saved AllStarLink directory file preserves its separate server 
   ] }]);
 });
 
-test('a slow AllStarLink directory upload can never replace the file chosen afterward', async ({ page }) => {
-  await page.addInitScript(() => {
+for (const obsoleteReadFails of [false, true]) test('a slow AllStarLink directory upload cannot replace a newer file when the old read '
+  + (obsoleteReadFails ? 'fails' : 'succeeds'), async ({ page }) => {
+  await page.addInitScript(obsoleteReadFails => {
     const read = File.prototype.arrayBuffer;
     File.prototype.arrayBuffer = function () {
       if (this.name !== 'slow.conf') return read.call(this);
-      const { promise, resolve } = Promise.withResolvers();
-      window.releaseSlowDirectoryFixture = () => {
-        resolve(read.call(this));
-        return promise;
+      const { promise, resolve, reject } = Promise.withResolvers();
+      window.releaseSlowDirectoryFixture = async () => {
+        if (obsoleteReadFails) reject(new DOMException('Fixture file is unreadable', 'NotReadableError'));
+        else resolve(await read.call(this));
       };
       return promise;
     };
-  });
+  }, obsoleteReadFails);
   const { editor, writes } = await allStarLinkFixture(page, {
     configuration: { callsign: 'N0CALL', node_number: 123457 },
   });
@@ -162,8 +165,12 @@ test('a slow AllStarLink directory upload can never replace the file chosen afte
   const contents = '[extnodes]\n; current file\n';
   await choose.setInputFiles({ name: 'current.conf', mimeType: 'text/plain', buffer: Buffer.from(contents) });
   await expect(editor.getByText(/Selected.*current.conf/)).toBeVisible();
-  await page.evaluate(async () => { await window.releaseSlowDirectoryFixture(); });
+  await page.evaluate(async () => {
+    await window.releaseSlowDirectoryFixture();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+  });
   await expect(editor.getByText(/Selected.*current.conf/)).toBeVisible();
+  await expect(editor.getByRole('alert')).toHaveCount(0);
   await editor.getByRole('button', { name: 'Save', exact: true }).press('Enter');
   await expect.poll(() => writes.length).toBe(1);
   expect(writes[0]).toEqual({ method: 'PATCH', patch: [

@@ -776,8 +776,11 @@ test('Messages clears a genuine audio failure when the same player can play agai
   const source = messages[0]._links['rpt:voice-audio'].href;
   await page.route('**' + source, route => unavailable ? route.fulfill({ status: 503 }) : route.fallback());
   const panel = await openMailbox(page);
-  await panel.getByRole('button', { name: /^Actions for message received/ }).first().press('Enter');
-  await page.getByRole('menuitem', { name: 'Play', exact: true }).press('Enter');
+  const openPlayer = async () => {
+    await panel.getByRole('button', { name: /^Actions for message received/ }).first().press('Enter');
+    await page.getByRole('menuitem', { name: 'Play', exact: true }).press('Enter');
+  };
+  await openPlayer();
   const player = page.getByRole('dialog', { name: 'Play', exact: true });
   const audio = player.locator('audio');
   const failure = player.getByRole('alert').filter({ hasText: /^Unable to play media\.$/ });
@@ -789,6 +792,11 @@ test('Messages clears a genuine audio failure when the same player can play agai
   await expect(failure).toHaveCount(0);
   await audio.evaluate(element => element.pause());
   await player.getByRole('button', { name: 'Close', exact: true }).press('Enter');
+  await expect(player).toHaveCount(0);
+  await openPlayer();
+  const heading = player.getByRole('heading', { name: 'Play', exact: true });
+  await expect(heading).toBeFocused();
+  await heading.press('Escape');
   await expect(player).toHaveCount(0);
   await panel.getByRole('button', { name: 'Close mailbox', exact: true }).press('Enter');
 });

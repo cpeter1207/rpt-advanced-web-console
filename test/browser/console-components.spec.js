@@ -252,23 +252,33 @@ window.snapshotFixture = {
 function Editor() {
   const [current, setCurrent] = useState(false);
   const [delivered, setDelivered] = useState(false);
-  const { cut } = useStatus({ view: 'overview', snapshotHref: current ? newPath : oldPath });
+  const { cut, pausedAt, togglePause } = useStatus({ view: 'overview', snapshotHref: current ? newPath : oldPath });
   useEffect(() => { void decoded.promise.then(() => setDelivered(true)); }, []);
   return <>
     <output aria-label="Station name">{cut?.status.site.identity.name}</output>
+    <button type="button" onClick={togglePause}>Toggle pause</button>
+    <output aria-label="Status display">{pausedAt === undefined ? 'Live' : 'Paused'}</output>
     <button type="button" onClick={() => setCurrent(true)}>Switch source</button>
     <output aria-label="Retired snapshot">{delivered ? 'Received' : 'Pending'}</output>
   </>;
 }
 `);
   const station = page.getByLabel('Station name', { exact: true });
+  const display = page.getByLabel('Status display', { exact: true });
+  const pause = page.getByRole('button', { name: 'Toggle pause', exact: true });
   await page.waitForFunction(() => window.snapshotFixture.started());
+  await pause.press('Enter');
+  await expect(display).toHaveText('Live');
   await page.getByRole('button', { name: 'Switch source' }).press('Enter');
   await expect(station).toHaveText('Current station');
   expect(await page.evaluate(() => window.snapshotFixture.aborted())).toBe(true);
   await page.evaluate(() => window.snapshotFixture.deliver());
   await expect(page.getByLabel('Retired snapshot', { exact: true })).toHaveText('Received');
   await expect(station).toHaveText('Current station');
+  await pause.press('Enter');
+  await expect(display).toHaveText('Paused');
+  await pause.press('Enter');
+  await expect(display).toHaveText('Live');
 });
 
 test('reselecting a telemetry category keeps current options when the old read resolves', async ({ page }) => {

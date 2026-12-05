@@ -453,6 +453,12 @@ test('read-only settings hide write-only values and identify a disabled clipping
   assert.equal(render(ProfileFields, { label: () => undefined }), '');
 });
 
+test('an empty read-only profile makes the absence of settings explicit', () => {
+  const schema = { type: 'object', readOnly: true };
+  const profile = render(ProfileFields, { schema, readOnly: true, label: () => undefined });
+  assert.equal(profile, '<p>config-no-fields</p>');
+});
+
 test('the editor preserves an existing enum value absent from the advertised choices', () => {
   const authored = profileFields({
     mode: { type: 'string', enum: ['standard', 'alternate'] },
@@ -594,6 +600,24 @@ test('message bindings distinguish exact equipment names from public runtime fie
     { bindings: { clock: 'time' } }, { profile: 'message' });
   assert.match(simple, /<option value="time" selected="">time<\/option>/u);
   assert.doesNotMatch(simple, /sensor:|input:/u);
+});
+
+test('a message preserves an effective sensor binding until the port supplies its own input', () => {
+  const { $defs } = JSON.parse(readFileSync(new URL('../contracts/repeater-management.schema.json', import.meta.url), 'utf8'));
+  const properties = { bindings: $defs.message.properties.bindings };
+  const options = {
+    profile: 'message',
+    schema: { type: 'object', $defs, properties: { configuration: { type: 'object', properties } } },
+    effective: { configuration: { bindings: { reading: 'sensor:room-temperature' } } },
+  };
+  const inherited = profileFields(properties, {}, options);
+  assert.match(inherited, /<option value="sensor:" selected="">config-message-variable-sensor<\/option>/u);
+  assert.match(inherited, /value="room-temperature"/u);
+
+  const local = profileFields(properties, { bindings: { reading: 'input:door-switch' } }, options);
+  assert.match(local, /<option value="input:" selected="">config-message-variable-input<\/option>/u);
+  assert.match(local, /value="door-switch"/u);
+  assert.doesNotMatch(local, /room-temperature/u);
 });
 
 test('message composition offers only variables available to the current type of message', () => {

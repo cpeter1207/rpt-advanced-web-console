@@ -167,6 +167,28 @@ test('removing an unfinished static node leaves the inherited table untouched', 
   expect(writes).toHaveLength(0);
 });
 
+test('repairing a static node with no saved source preserves its port and new host', async ({ page }) => {
+  const { editor, writes } = await allStarLinkFixture(page, {
+    configuration: { node_number: 123457, callsign: 'N0CALL',
+      static_nodes: { '0052': { host: 'old.example.org', port: 4569 } } },
+  });
+  await editor.locator('summary').filter({ hasText: /^Directory$/ }).press('Enter');
+  const node = editor.getByRole('group', { name: /Static node.*0052/ });
+  const host = node.getByLabel('Host', { exact: true });
+  const source = node.getByLabel('Source IP address', { exact: true });
+  await expect(source).toHaveValue('');
+  await host.fill('local.example.org');
+  expect(writes).toHaveLength(0);
+  await source.fill('192.0.2.52');
+  await expect(host).toHaveValue('local.example.org');
+  await expect(node.getByLabel('Port', { exact: true })).toHaveValue('4569');
+  await editor.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => writes).toEqual([{ method: 'PATCH', patch: [
+    { op: 'replace', path: '/configuration/static_nodes/0052/host', value: 'local.example.org' },
+    { op: 'add', path: '/configuration/static_nodes/0052/source', value: '192.0.2.52' },
+  ] }]);
+});
+
 test('removing the only inherited static node writes an explicit empty table', async ({ page }) => {
   const { editor, writes } = await allStarLinkFixture(page, { configuration: { node_number: 123457, callsign: 'N0CALL' },
     inheritedStaticNodes: { '0052': { host: 'node.example.org', port: 4569, source: '198.51.100.20' } } });

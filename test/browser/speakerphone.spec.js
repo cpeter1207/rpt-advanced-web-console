@@ -13,8 +13,9 @@ const routes = page => page.evaluate(() => window.speakerFixture.routes)
 const captureCount = page => page.evaluate(() => window.radioFixture.state().microphoneRequests)
 const savedChoice = page => page.evaluate(key => localStorage.getItem(key), preference)
 
-async function installHandset(page, { saved = null, gated = false, headsetAvailable = gated, headsetLabel = "USB headset", denied = null } = {}) {
-  await installRadio(page)
+async function installHandset(page, { saved = null, gated = false, headsetAvailable = gated,
+  headsetLabel = "USB headset", denied = null, statusSnapshot } = {}) {
+  await installRadio(page, { statusSnapshot })
   await page.addInitScript(({ preference, saved, gated, headsetAvailable, headsetLabel, denied }) => {
     if (saved !== null && !sessionStorage.getItem("speaker-fixture-seeded")) {
       localStorage.setItem(preference, saved)
@@ -261,4 +262,46 @@ test("speaker output applies one route change at a time", async ({ page }) => {
   expect(await routes(page)).toEqual(["speaker", "headset", "receiver"])
   expect(await savedChoice(page)).toBe("receiver")
   expect(await captureCount(page)).toBe(1)
+})
+
+for (const rejected of [false, true]) test(`expired sessions ignore late speaker route ${rejected ? "denial" : "success"}`, async ({ page }) => {
+  const streamHref = "/api/v1/status/stream/"
+  let stream
+  let snapshot
+  await page.routeWebSocket("**" + streamHref + "**", socket => {
+    stream = socket
+    socket.send(JSON.stringify({ boot_id: snapshot.boot_id, type: "snapshot", seq: "1", data: snapshot }))
+  })
+  await installHandset(page, { gated: true, statusSnapshot: (_selection, cut) => {
+    snapshot = { ...cut, _links: { "rpt:status-stream": { href: streamHref } } }
+    return snapshot
+  } })
+  await page.goto("/")
+  test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
+  await connectHome(page)
+  await updateDevices(page, "receiver")
+  await expect(sink(page)).toHaveJSProperty("sinkId", "speaker")
+  await openNavigationPage(page, "Settings", "Application Settings")
+  await page.evaluate(() => {
+    window.speakerFixture.pendingRoute = { id: "headset", ...Promise.withResolvers() }
+  })
+  try {
+    await output(page).selectOption({ label: "USB headset" })
+    await expect.poll(() => routes(page)).toEqual(["speaker", "headset"])
+    await expect.poll(() => Boolean(stream)).toBe(true)
+    await stream.close({ code: 1008, reason: "authorization_expired" })
+    await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible()
+    await expect(sink(page)).toHaveCount(0)
+  } finally {
+    await page.evaluate(async rejected => {
+      const route = window.speakerFixture.pendingRoute
+      window.speakerFixture.pendingRoute = null
+      if (rejected) route.reject(new DOMException("Fixture output permission expired", "NotAllowedError"))
+      else route.resolve()
+      await new Promise(resolve => requestAnimationFrame(resolve))
+    }, rejected)
+  }
+  expect(await savedChoice(page)).toBeNull()
+  expect(await routes(page)).toEqual(["speaker", "headset"])
+  await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible()
 })

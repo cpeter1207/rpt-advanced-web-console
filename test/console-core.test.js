@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { compileMapping } from "../scripts/compile-mapping.js";
-import { createLocalization, selectLocale } from "../src/localization.js";
+import { consoleLocalization, createLocalization, selectLocale } from "../src/localization.js";
 import { rigModelLabel } from "../src/configuration/presentation.js";
 import { draftPatch } from "../src/configuration/authoring.js";
 import { createHalClient } from "../src/hal/client.js";
@@ -28,6 +28,24 @@ test("catalog selection keeps the closest installed language and script", () => 
   assert.equal(selectLocale(["de", "fr-CA"], installed), "fr");
   assert.equal(selectLocale(["en-US", "fr"], installed), "en-US");
   assert.equal(selectLocale(["de"], installed), "en-US");
+});
+
+test("console catalogs combine the preferred language with English UI and protocol labels", () => {
+  const sources = {
+    "./en-US.ftl": "console-title = Station",
+    "./configuration/en-US.ftl": "console-settings = Settings",
+    "./fr.ftl": "console-title = Station radio",
+    "./configuration/fr.ftl": "console-settings = Réglages",
+  };
+  const mapping = compileMapping(mappingSource, schema);
+  const french = consoleLocalization(sources, ["de", "fr-CA", "en-US"], mapping);
+  assert.equal(french.locale, "fr");
+  assert.equal(french.t("console-title"), "Station radio");
+  assert.equal(french.t("console-settings"), "Réglages");
+  assert.equal(french.label({ profile: "site", pointer: "/configuration/name", key: "name" }), "Site display name");
+  const english = consoleLocalization(sources, ["de"], mapping);
+  assert.equal(english.locale, "en-US");
+  assert.equal(english.t("console-settings"), "Settings");
 });
 
 test("Fluent uses locale fallback, and formats contextual values as text", () => {

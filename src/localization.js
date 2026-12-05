@@ -23,6 +23,22 @@ export function selectLocale(preferences, catalogs) {
   return "en-US";
 }
 
+/** Combine the console's discovered Fluent modules with the generated English catalog. */
+export function consoleLocalization(sources, preferences, mapping) {
+  const byLocale = new Map();
+  for (const [path, source] of Object.entries(sources)) {
+    const tag = path.split("/").at(-1).slice(0, -4);
+    byLocale.set(tag, [...(byLocale.get(tag) ?? []), source]);
+  }
+  const locale = selectLocale(preferences, byLocale);
+  return { locale, ...createLocalization({
+    locale,
+    catalog: [mapping.catalog, ...byLocale.get("en-US")].join("\n"),
+    localized: locale === "en-US" ? undefined : byLocale.get(locale)?.join("\n"),
+    entries: mapping.entries,
+  }) };
+}
+
 /** Resolve Fluent UI copy separately from protocol values and operator-authored text. */
 export function createLocalization({ locale = "en-US", catalog, localized, entries }) {
   const english = new FluentBundle("en-US");

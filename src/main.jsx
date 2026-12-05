@@ -7,7 +7,7 @@ import { StatusWarnings } from "./status/display.jsx";
 import { TelemetryToast } from "./status/telemetry-toast.jsx";
 import { FrontPanel } from "./front-panel/index.jsx";
 import { RadioConnection } from "./webrtc/index.jsx";
-import { createLocalization, selectLocale } from "./localization.js";
+import { consoleLocalization } from "./localization.js";
 import { browserIceServers } from "./ice-config.js";
 import { accountLink, browserCsrfToken } from "./browser-auth.js";
 import { isUuid, publicName } from "./display-names.js";
@@ -29,19 +29,8 @@ const RemoteRig = lazy(() => import("./remote-rig.jsx").then(({ RemoteRig }) => 
 const RadioDtmf = lazy(() => import("./radio-dtmf.jsx").then(({ RadioDtmf }) => ({ default: RadioDtmf })));
 
 const catalogs = import.meta.glob(["./*.ftl", "./*/*.ftl"], { eager: true, query: "?raw", import: "default" });
-const byLocale = new Map();
-for (const [path, source] of Object.entries(catalogs)) {
-  const tag = path.split("/").at(-1).slice(0, -4);
-  byLocale.set(tag, [...(byLocale.get(tag) ?? []), source]);
-}
-const locale = selectLocale(navigator.languages, byLocale);
+const { locale, t, label } = consoleLocalization(catalogs, navigator.languages, mapping);
 const statusLocale = Intl.NumberFormat.supportedLocalesOf(navigator.languages)[0] ?? locale;
-const { t, label } = createLocalization({
-  locale,
-  catalog: [mapping.catalog, ...byLocale.get("en-US")].join("\n"),
-  localized: locale === "en-US" ? undefined : byLocale.get(locale)?.join("\n"),
-  entries: mapping.entries,
-});
 const language = new Intl.Locale(locale);
 document.title = t("console-overview");
 document.documentElement.lang = locale;

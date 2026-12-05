@@ -27,21 +27,17 @@ createRoot(document.getElementById('fixture')).render(<Editor />);
   await page.goto(fixture);
 }
 
-test('an optional pin can be selected and cleared from a new draft', async ({ page }) => {
-  await mountEditor(page, `
+function mountDraft(page, properties, labels) {
+  const schema = { type: 'object', properties: { configuration: { type: 'object', properties } } };
+  return mountEditor(page, `
 import { useState } from 'react';
 import { setField } from './src/configuration/authoring.js';
 import { ProfileFields } from './src/configuration/fields.jsx';
 
-const pin = { oneOf: [{ type: 'object', properties: {
-  domain: { const: 'parallel' }, pin: { type: 'integer', minimum: 2 },
-}, required: ['domain', 'pin'] }] };
-const schema = { type: 'object', properties: {
-  configuration: { type: 'object', properties: { pin } },
-} };
-const labels = { configuration: 'Configuration', domain: 'Pin domain', pin: 'Output pin' };
-const label = ({ key, value }) => value === 'parallel' ? 'Parallel' : labels[key];
-const t = key => key === 'config-choose' ? 'Choose an option' : key;
+const schema = ${JSON.stringify(schema)};
+const labels = ${JSON.stringify(labels)};
+const label = ({ key, value }) => labels[value ?? key];
+const t = key => labels[key] ?? key;
 function Editor() {
   const [draft, setDraft] = useState({ configuration: {} });
   return <>
@@ -51,6 +47,16 @@ function Editor() {
   </>;
 }
 `);
+}
+
+test('an optional pin can be selected and cleared from a new draft', async ({ page }) => {
+  const pinSchema = { oneOf: [{ type: 'object', properties: {
+    domain: { const: 'parallel' }, pin: { type: 'integer', minimum: 2 },
+  }, required: ['domain', 'pin'] }] };
+  await mountDraft(page, { pin: pinSchema }, {
+    configuration: 'Configuration', domain: 'Pin domain', pin: 'Output pin',
+    parallel: 'Parallel', 'config-choose': 'Choose an option',
+  });
   const domain = page.getByRole('combobox', { name: 'Pin domain', exact: true });
   const pin = page.getByRole('spinbutton', { name: 'Output pin', exact: true });
   const draft = page.getByLabel('Draft request', { exact: true });
@@ -63,6 +69,29 @@ function Editor() {
   await expect(domain).toHaveValue('');
   await expect(pin).toHaveCount(0);
   await expect(draft).toHaveText('{"configuration":{}}');
+});
+
+test('clearing an optional operation action leaves an unsubmitted draft empty', async ({ page }) => {
+  const action = { oneOf: [{ type: 'object', properties: { action: {
+    enum: ['apply_configuration', 'reload_configuration', 'restore_configuration'],
+  } }, required: ['action'], additionalProperties: false }] };
+  const writes = [];
+  page.on('request', request => { if (request.method() !== 'GET') writes.push(request.method()); });
+  await mountDraft(page, { action }, {
+    configuration: 'Configuration', action: 'Requested action', 'config-action': 'Action',
+    'config-choose': 'Choose an option',
+  });
+  const choice = page.getByRole('combobox', { name: 'Action', exact: true });
+  const draft = page.getByLabel('Draft request', { exact: true });
+  await expect(choice).toHaveValue('');
+  await choice.press('ArrowDown');
+  await choice.press('ArrowDown');
+  await expect(choice).toHaveValue('reload_configuration');
+  await expect(draft).toHaveText('{"configuration":{"action":{"action":"reload_configuration"}}}');
+  await choice.press('Home');
+  await expect(choice).toHaveValue('');
+  await expect(draft).toHaveText('{"configuration":{}}');
+  expect(writes).toEqual([]);
 });
 
 test('reopening a proxy password replacement starts without the discarded text', async ({ page }) => {

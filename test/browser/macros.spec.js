@@ -22,7 +22,7 @@ function collectDefinitions(node, definitions) {
   for (const child of Object.values(node)) collectDefinitions(child, definitions);
 }
 
-async function macroFixture(page, actions, { siteActions, messages = {}, deniedMessages, portTelemetry = {} } = {}) {
+async function macroFixture(page, actions, { siteActions, messages = {}, deniedMessages, portTelemetry = {}, portMemberKey = true } = {}) {
   const onPort = siteActions !== undefined;
   const ports = api + 'configuration/ports/';
   const portPath = ports + port + '/';
@@ -32,6 +32,8 @@ async function macroFixture(page, actions, { siteActions, messages = {}, deniedM
   const effective = target.replace('/configuration/', '/effective/');
   const siteEffective = member.replace('/configuration/', '/effective/');
   const key = 'ordered-macro';
+  const draftKey = onPort && !portMemberKey ? undefined : key;
+  const displayName = draftKey ?? 'Unnamed member \u20681\u2069';
   const path = onPort ? '/configuration/ports/{port}/command/macros/{member}/'
     : '/configuration/site/command/macros/{member}/';
   let revision = 1;
@@ -97,7 +99,7 @@ async function macroFixture(page, actions, { siteActions, messages = {}, deniedM
         _links: { item: revision === 1 ? [link(member)] : [] } },
     }));
     await page.route('**' + effective, route => route.fulfill({
-      json: { id: memberId, key, meta: meta(), effective: { actions } },
+      json: { id: memberId, key: draftKey, meta: meta(), effective: { actions } },
     }));
   }
   await page.route('**' + target, route => {
@@ -117,7 +119,7 @@ async function macroFixture(page, actions, { siteActions, messages = {}, deniedM
     }
     const validator = revision === 1 ? '"macro-draft"' : '"macro-current"';
     return route.fulfill({ headers: { ETag: validator }, json: {
-      id: memberId, key, meta: meta(), configuration: { actions }, _links: {
+      id: memberId, key: draftKey, meta: meta(), configuration: { actions }, _links: {
         profile: link(profile), self: link(target), ...(onPort && { 'rpt:effective': link(effective) }),
       },
     } });
@@ -126,19 +128,34 @@ async function macroFixture(page, actions, { siteActions, messages = {}, deniedM
   const panel = await openConfigurationTask(page, 'Station', 'Command Macros');
   const table = panel.getByRole('table', { name: 'Command Macros', exact: true });
   await expect(table.getByRole('columnheader')).toHaveText(['Name', 'Steps', 'Actions']);
-  const row = table.getByRole('row').filter({ has: page.getByRole('rowheader', { name: key, exact: true }) });
+  const row = table.getByRole('row').filter({ has: page.getByRole('rowheader', { name: displayName, exact: true }) });
   await expect(row.getByRole('cell').first()).toHaveText(String(actions.length));
   await expect(panel.getByRole('combobox', { name: 'Select a member' })).toHaveCount(0);
-  await chooseAccountAction(page, key, 'Edit', table);
-  const dialog = page.getByRole('dialog', { name: key, exact: true });
+  await chooseAccountAction(page, displayName, 'Edit', table);
+  const dialog = page.getByRole('dialog', { name: displayName, exact: true });
   const name = dialog.getByRole('textbox', { name: 'Name', exact: true });
-  await expect(name).toHaveValue(key);
+  await expect(name).toHaveValue(displayName);
   await expect(name).not.toBeEditable();
   await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toHaveCount(1);
   await expect(dialog.getByRole('button', { name: 'Discard', exact: true })).toHaveCount(1);
   await expect(dialog.getByRole('button', { name: /^(Close|Done|Create member|Discard draft)$/ })).toHaveCount(0);
   return { calls, writes };
 }
+
+test('a port macro with only a HAL member identity cannot save against an unknown site default', async ({ page }) => {
+  const { calls, writes } = await macroFixture(page, [{ action: 'pause', timing: { duration_ms: 150 } }], {
+    siteActions: [{ action: 'pause', timing: { duration_ms: 75 } }], portMemberKey: false,
+  });
+  const dialog = page.getByRole('dialog', { name: /Unnamed member/ });
+  await expect(dialog.getByRole('spinbutton', { name: 'Duration (ms)', exact: true })).toHaveValue('150');
+  await expect(dialog.getByRole('alert')).toContainText('Site defaults could not be read');
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  await expect(dialog.getByRole('button', { name: 'Reset to Defaults', exact: true })).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Discard', exact: true }).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  expect(calls).toHaveLength(0);
+  expect(writes).toHaveLength(0);
+});
 
 test('reviewing a stale port macro reset preserves its actions when the site macro is removed', async ({ page }) => {
   const { calls } = await macroFixture(page, [{ action: 'pause', timing: { duration_ms: 150 } }], {

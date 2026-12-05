@@ -398,7 +398,6 @@ function Console() {
   useConsoleInsets(header, radioPane, !hideChrome, dockedRadio);
   function homeAction(action, resource) {
     if (action === "connect") {
-      if (pinned) return;
       if (typeof globalThis.RTCPeerConnection !== "function") {
         setHomeRadioFailure("radio-no-browser-rtc");
         return;
@@ -409,7 +408,7 @@ function Console() {
       setDiagnosticsOpen(false);
       setConnectedPort(current => current ?? { id: resource.body.id, resource, requested: true });
     } else if (action === "disconnect") {
-      if (pinned?.id === resource.body.id) radioConnection.current?.disconnect();
+      radioConnection.current?.disconnect();
     } else if (action === "settings") configurePort({ view: "configuration", scope: resource.body.id });
     else setPortAction({ action, resource });
   }

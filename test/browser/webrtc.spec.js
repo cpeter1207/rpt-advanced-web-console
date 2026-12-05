@@ -176,7 +176,14 @@ test("Home roster refresh preserves an active radio until its port is removed", 
   const refresh = page.getByRole("main").getByRole("button", { name: "Refresh status", exact: true })
   roster = [port, other]
   await refresh.press("Enter")
-  await expect(page.getByRole("group", { name: "70 cm repeater", exact: true })).toBeVisible()
+  const secondary = await openHomePortActions(page, "70 cm repeater")
+  const connectName = homeActionName("70 cm repeater", "Connect to")
+  const connect = secondary.getByRole("menuitem", { name: connectName })
+  await expect(connect).toBeDisabled()
+  await connect.press("Enter")
+  await page.keyboard.press("Escape")
+  await secondary.getByRole("button", { name: "70 cm repeater", exact: true }).press("Enter")
+  await expect(secondary.getByRole("button", { name: connectName })).toBeDisabled()
   await expect(radioButton(page, "Push to Talk")).toBeEnabled()
   expect(released).toHaveLength(0)
 

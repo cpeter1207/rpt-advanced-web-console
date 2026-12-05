@@ -19,7 +19,7 @@ after(() => app.close());
 const { settingPathFilter } = await app.ssrLoadModule('/src/configuration/tasks.jsx');
 const { DeviceTable, EquipmentSourceFields, PortAccessChoices, deviceDefaults, deviceRows, deviceSettingsField, discoveredDevices } =
   await app.ssrLoadModule('/src/configuration/equipment.jsx');
-const { Feedback, OperationReceipt, editorData, scopeResource } = await app.ssrLoadModule('/src/configuration/resource.jsx');
+const { Editor, Feedback, OperationReceipt, editorData, scopeResource } = await app.ssrLoadModule('/src/configuration/resource.jsx');
 const { ProfileFields } = await app.ssrLoadModule('/src/configuration/fields.jsx');
 const { ConfigurationCollectionTable, collectionColumns } = await app.ssrLoadModule('/src/configuration/collection-table.jsx');
 const { ActionMenu } = await app.ssrLoadModule('/src/configuration/action-menu.jsx');
@@ -253,6 +253,22 @@ test('account operation receipts display a public fallback for an unrecognized s
   }));
   assert.match(feedback, /connections-receipt config-not-set/u);
   assert.doesNotMatch(feedback, /vendor-specific/u);
+});
+
+test('an EchoLink proxy credential resource shows presence without exposing a password', () => {
+  const schema = { type: 'object', properties: { configuration: { type: 'object', properties: {
+    credentials: { type: 'object', properties: { password: { type: 'string', writeOnly: true } } },
+  } } } };
+  const initial = { url: '/api/v1/configuration/site/protocols/echolink/proxy/credentials/', etag: '"revision"',
+    body: { meta: { credentials: { password_configured: true } } } };
+  const editor = render(Editor, {
+    initial, info: { profile: 'proxy-credentials', schema, methods: new Set(['PATCH']) },
+    label: ({ key }) => key === 'password' ? 'Password' : undefined, DetailHeading: 'h3',
+  });
+  assert.match(editor, /<legend>Password<\/legend><p>config-credential-set<\/p>/u);
+  assert.match(editor, /<option value="omit" selected="">config-credential-keep<\/option>/u);
+  assert.match(editor, /<option value="replace">config-credential-replace<\/option>/u);
+  assert.doesNotMatch(editor, /<input[^>]+type="password"/u);
 });
 
 test('radio operation receipts announce failure and retain untranslated state text', () => {

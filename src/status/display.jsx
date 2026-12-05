@@ -59,14 +59,15 @@ export function isStatusObservation(key) {
 }
 
 export function Fields({ record, fields, display, caption, visibleCaption = false, headers }) {
-  const keys = fields ?? Object.keys(record ?? {});
+  const observation = record ?? {};
+  const keys = fields ?? Object.keys(observation);
   const visible = keys.filter((key) => {
-    const value = record?.[key];
-    return isStatusObservation(key) && Object.hasOwn(record ?? {}, key)
+    const value = observation[key];
+    return isStatusObservation(key) && Object.hasOwn(observation, key)
       && (value === null || typeof value !== 'object');
   });
   if (!visible.length) return visibleCaption ? <strong>{caption}</strong> : null;
-  const entries = visible.map((key) => [display.field(key), display.text(key, record[key]), key]);
+  const entries = visible.map((key) => [display.field(key), display.text(key, observation[key]), key]);
   return <StatusTable caption={caption} visibleCaption={visibleCaption} entries={entries} display={display}
     headers={headers} />;
 }

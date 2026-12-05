@@ -31,6 +31,66 @@ async function pauseMeterClock(page) {
   await page.clock.pauseAt(new Date(start.getTime() + 1000));
 }
 
+test("Diagnostics keeps the incoming-text stage selectable while its meter starts and stops", async ({ page }) => {
+  await pauseMeterClock(page);
+  const transmit = "local_tx";
+  const stage = "incoming_text";
+  const meterKey = transmit + ":" + stage + ":mono";
+  let peak = null;
+  await installFixture(page, {
+    statusSnapshot: (selection, snapshot) => {
+      if (!selection.ports.includes(port)) return snapshot;
+      const owner = snapshot.status.ports[port];
+      const active = peak !== null;
+      owner.graphs = { [transmit]: {
+        chain_id: transmit, direction: "transmit", graph_generation: "1",
+        sample_rate_hz: 48000, sample_type: "float32", channels: ["mono"],
+        stages: [
+          { id: stage, purpose: "independent_local_text", position: 4, inputs: [],
+            state: active ? "active" : "unavailable", signals: active ? ["mono"] : [] },
+          { id: "programme", purpose: "combined_controller_programme", position: 6, state: "active",
+            inputs: ["voice", "telemetry", stage, "regeneration"], signals: ["mono"] },
+        ],
+      } };
+      owner.meters = {
+        [transmit + ":programme:mono"]: { ...meterSample("programme", -24, snapshot.monotonic_ms), chain_id: transmit },
+      };
+      if (active) owner.meters[meterKey] = { ...meterSample(stage, peak, snapshot.monotonic_ms), chain_id: transmit };
+      return snapshot;
+    },
+  });
+  await page.goto("/?view=diagnostics&port=" + port);
+
+  const main = page.getByRole("main");
+  const panel = main.locator(".status-meters");
+  const picker = panel.getByRole("combobox", { name: "Meter stage" });
+  const meter = panel.getByRole("meter", { name: "Peak (dBFS)" });
+  const readings = panel.getByRole("table", { name: "Audio meter readings" });
+  const refresh = main.getByRole("button", { name: "Refresh status" });
+  const read = panel.getByRole("button", { name: "Read current levels" });
+  const readout = panel.getByRole("status");
+  await expect(meter).toHaveAttribute("aria-valuetext", "-24");
+  await picker.selectOption(meterKey);
+  await expect(picker.locator("option:checked")).toHaveText(/Local transmit.*Incoming text/);
+  await expect(picker).toHaveValue(meterKey);
+  await expect(meter).toHaveCount(0);
+  await expect(readings.getByRole("cell", { name: "Unavailable", exact: true })).toHaveCount(4);
+
+  peak = -18;
+  await refresh.press("Enter");
+  await expect(meter).toHaveAttribute("aria-valuetext", "-18");
+  await expect(picker).toHaveValue(meterKey);
+  await read.press("Enter");
+  await expect(readout).toContainText(/Incoming text.*Peak \(dBFS\)[\s\u2068\u2069]+-18/);
+
+  peak = null;
+  await refresh.press("Enter");
+  await expect(meter).toHaveCount(0);
+  await expect(picker).toHaveValue(meterKey);
+  await read.press("Enter");
+  await expect(readout).toContainText(/Incoming text.*Peak \(dBFS\)[\s\u2068\u2069]+Unavailable/);
+});
+
 test("denied diagnostics retires frozen meter values and the spoken readout", async ({ page }) => {
   await pauseMeterClock(page);
   let peak = -20;

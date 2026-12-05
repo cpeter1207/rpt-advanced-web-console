@@ -809,6 +809,40 @@ test('leaving Messages during session creation closes the late session', async (
   }
 });
 
+test('a late mailbox session rejection does not interrupt a newly opened inbox', async ({ page }) => {
+  const { requests } = await installVoiceFixture(page);
+  const collection = mount + '/voice-messaging/sessions/';
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let first = true;
+  await page.route('**' + collection, async route => {
+    if (!first || route.request().method() !== 'POST') return route.fallback();
+    first = false;
+    started.resolve();
+    await release.promise;
+    return route.fulfill({ status: 403, json: { error: 'forbidden' } });
+  });
+  try {
+    await page.goto('/');
+    await openNavigationPage(page, 'Messages');
+    await started.promise;
+    await page.getByRole('main').getByRole('button', { name: 'Back', exact: true }).press('Enter');
+    await expect(page.getByRole('banner')).toBeVisible();
+    const inbox = await openNavigationPage(page, 'Messages');
+    await expect(inbox.getByRole('table', { name: 'Inbox', exact: true })).toBeVisible();
+    const denied = page.waitForResponse(response => response.status() === 403 &&
+      new URL(response.url()).pathname === collection && response.request().method() === 'POST');
+    release.resolve();
+    await (await denied).finished();
+    await expect(inbox.getByRole('table', { name: 'Inbox', exact: true })).toBeVisible();
+    await expect(inbox.getByRole('alert')).toHaveCount(0);
+    expect(requests.opened).toEqual([{}]);
+    expect(requests.closed).toEqual([]);
+  } finally {
+    release.resolve();
+  }
+});
+
 test('Messages clears a genuine audio failure when the same player can play again', async ({ page }) => {
   const { messages } = await installVoiceFixture(page);
   let unavailable = true;

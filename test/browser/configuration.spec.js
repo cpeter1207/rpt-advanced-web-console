@@ -1726,6 +1726,35 @@ test('setup creates the single real port only after validated input and keeps it
   await expect(card.getByRole('button', { name: homeActionName('Single repeater', 'Settings for', 'Remove') })).toHaveCount(0);
 });
 
+test('an accepted new port can refresh after a failed roster read without submitting again', async ({ page }) => {
+  const calls = await installAuthoring(page);
+  let rosterAvailable = true;
+  await page.route('**' + portsPath, route => {
+    const method = route.request().method();
+    if (method === 'POST') rosterAvailable = false;
+    if (!rosterAvailable && method === 'GET') {
+      return route.fulfill({ status: 503, json: { error: 'unavailable' } });
+    }
+    return route.fallback();
+  });
+  await page.goto('/');
+  const add = page.getByRole('button', { name: 'Add Port', exact: true });
+  await add.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Add port', exact: true });
+  await dialog.getByRole('textbox', { name: 'Key', exact: true }).fill('annex');
+  await dialog.getByRole('textbox', { name: 'Port display name', exact: true }).fill('Annex repeater');
+  await dialog.getByRole('button', { name: 'Create member', exact: true }).press('Enter');
+  const read = dialog.getByRole('button', { name: 'Read current settings', exact: true });
+  await expect(read).toBeVisible();
+  expect(calls.map(({ method }) => method)).toEqual(['POST']);
+  rosterAvailable = true;
+  await read.press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('group', { name: 'Annex repeater', exact: true })).toBeVisible();
+  await expect(add).toBeFocused();
+  expect(calls.map(({ method }) => method)).toEqual(['POST']);
+});
+
 test('the collapsed port keeps its full accessible name at 320 pixels with enlarged text', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 800 });
   await installAuthoring(page);

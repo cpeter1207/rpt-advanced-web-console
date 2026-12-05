@@ -990,7 +990,7 @@ function commandProfile(document) {
 
 async function installDtmfCommands(page, mappings, {
   concurrentWrite = false, published = false, macro, effectiveUnavailable = false, onPort = false,
-  legacyBindings = false, omitBindingDefault = false,
+  legacyNameSchema, omitBindingDefault = false,
 } = {}) {
   const ports = api + 'configuration/ports/';
   const owner = onPort ? ports + port + '/' : site;
@@ -1004,10 +1004,10 @@ async function installDtmfCommands(page, mappings, {
   delete command.properties.macros;
   const defaults = command.properties.mappings.default;
   const builtins = published ? { radio: defaults.radio, status: defaults.status } : { status: defaults.status };
-  if (legacyBindings) {
+  if (legacyNameSchema) {
     // The link-status projection from controller d380b718 predates binding labels and enable flags.
     command.properties.mappings = {
-      type: 'object', propertyNames: { type: 'string', minLength: 1, maxLength: 63 },
+      type: 'object', propertyNames: legacyNameSchema,
       additionalProperties: { anyOf: [{
         ...object({ action: { const: 'link_status' },
           command: { type: 'string', pattern: '^[0-9A-D*#]{0,63}$' }, protected: { type: 'boolean' } }),
@@ -1531,7 +1531,7 @@ test('a legacy mapping without digits requires a binding before it can be enable
 
 test('a previous controller profile edits DTMF digits without requesting unsupported binding flags', async ({ page }) => {
   const fixture = await installDtmfCommands(page, { legacy: { action: 'link_status', command: '*79', protected: false } },
-    { legacyBindings: true });
+    { legacyNameSchema: { type: 'string', minLength: 1, maxLength: 63 } });
   const row = fixture.row('legacy');
   await accountMenu(row, 'legacy').press('Enter');
   await expect(page.getByRole('menuitem', { name: 'Disable', exact: true })).toBeDisabled();
@@ -1544,6 +1544,27 @@ test('a previous controller profile edits DTMF digits without requesting unsuppo
     dialog.getByRole('button', { name: 'Save', exact: true }));
   await expect(dialog).toHaveCount(0);
   await expect(row).toContainText('*791');
+});
+
+test('DTMF command names keep a safe length limit when the controller omits the maximum', async ({ page }) => {
+  const fixture = await installDtmfCommands(page, {}, { legacyNameSchema: { type: 'string', minLength: 1 } });
+  await fixture.panel.getByRole('button', { name: 'Add Command', exact: true }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Add Command', exact: true });
+  const name = dialog.getByRole('textbox', { name: 'Command name', exact: true });
+  const submit = dialog.getByRole('button', { name: 'Save', exact: true });
+  const validName = 'Status command '.repeat(4) + 'end';
+  await name.fill(validName + 'x');
+  await dialog.getByRole('combobox', { name: 'Action', exact: true }).selectOption('link_status');
+  await dialog.getByRole('textbox', { name: 'Command', exact: true }).fill('*791');
+  await submit.press('Enter');
+  await expect(dialog.getByRole('alert')).toContainText(/Use a command name of up to.*63.*characters/);
+  expect(fixture.writes).toHaveLength(0);
+
+  await name.fill(validName);
+  await fixture.save([{ op: 'add', path: '/configuration/mappings/' + validName,
+    value: { action: 'link_status', command: '*791', protected: false } }], submit);
+  await expect(dialog).toHaveCount(0);
+  await expect(fixture.row(validName)).toContainText('*791');
 });
 
 test('adding a DTMF command validates its trimmed name before submitting changes', async ({ page }) => {

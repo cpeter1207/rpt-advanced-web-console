@@ -340,3 +340,31 @@ test('TX pre-emphasis corner steps within its range and saves valid fractional h
   await expect.poll(() => edits.length).toBe(1);
   expect(edits[0]).toEqual([{ op: 'replace', path: '/configuration/preemphasis/corner_hz', value: 0.5 }]);
 });
+
+test('the output gain slider clears an invalid typed level before saving', async ({ page }) => {
+  const profile = profiles.find(([key]) => key === 'tx-audio');
+  const { edits } = await installProcessing(page, profile, undefined, { processing: { output_gain_db: -2 } });
+  await page.goto('/?view=configuration&port=' + port);
+  await openConfigurationTask(page, 'Radio & Audio', 'TX audio');
+  const chain = page.getByRole('table', { name: 'Audio processing chain' });
+  const row = chain.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'Output gain (dB)', exact: true }) });
+  const gain = row.getByRole('spinbutton', { name: 'Output gain (dB)', exact: true });
+  const slider = row.getByRole('slider');
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  const { minimum, maximum } = $defs.transmitProcessing.properties.output_gain_db;
+
+  await expect(gain).toHaveValue('-2');
+  await gain.fill('-5');
+  await gain.fill(String(maximum + 1));
+  await save.press('Enter');
+  await expect(gain).toHaveAccessibleDescription('Enter a number within the allowed range.');
+  expect(edits).toHaveLength(0);
+
+  await slider.press('Home');
+  await expect(gain).toHaveValue(String(minimum));
+  await expect(gain).not.toHaveAttribute('aria-invalid', 'true');
+  await save.press('Enter');
+  await expect.poll(() => edits).toEqual([[
+    { op: 'replace', path: '/configuration/processing/output_gain_db', value: minimum },
+  ]]);
+});

@@ -425,6 +425,24 @@ test('resource feedback distinguishes a missing credential from an unavailable o
   }
 });
 
+test('link audio keeps its declared stage order when the schema omits a default', () => {
+  const { $defs } = JSON.parse(readFileSync(new URL('../contracts/repeater-management.schema.json', import.meta.url), 'utf8'));
+  const stageOrder = { ...$defs.linkProcessing.properties.stage_order };
+  delete stageOrder.default;
+  const properties = { ...$defs.linkProcessing.properties, stage_order: stageOrder };
+  const options = {
+    profile: 'peer-audio',
+    schema: { type: 'object', $defs, properties: { configuration: { type: 'object', properties } } },
+  };
+  const stages = configuration => [...profileFields(properties, configuration, options)
+    .matchAll(/<th scope="row">([^<]+)<\/th>/gu)].map(row => row[1]);
+  const declared = stageOrder.items.enum;
+  assert.deepEqual(stages({}), ['input_gain_db', ...declared, 'peak_limiter', 'output_gain_db']);
+  const last = declared.at(-1);
+  assert.deepEqual(stages({ stage_order: [last] }),
+    ['input_gain_db', last, ...declared.slice(0, -1), 'peak_limiter', 'output_gain_db']);
+});
+
 test('tone choices honor exclusive endpoints and the advertised step without flattening fractional tones', () => {
   const tone = frequency_hz => ({ ctcss: { type: 'object', properties: { frequency_hz } } });
   const current = { ctcss: { frequency_hz: 67 } };

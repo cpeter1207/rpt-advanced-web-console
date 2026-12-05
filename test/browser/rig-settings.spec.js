@@ -512,6 +512,22 @@ test('read-only scan lists allow viewing without claiming write access', async (
   expect(calls).toHaveLength(0);
 });
 
+test('a read-only scan resource without a field schema leaves scan speed available', async ({ page }) => {
+  const calls = await rigFixture(page, false, { readOnlyScans: true });
+  await page.route('**/api/v1/schemas/scan-lists/', route => route.fulfill({
+    json: { title: 'scan-lists', type: 'object', readOnly: true },
+  }));
+  await page.goto('/?view=configuration&task=scanning');
+  const main = page.getByRole('main');
+  const lists = disclosure(main, 'Scan lists');
+  await expect(lists.getByRole('alert')).toHaveText('This action or resource is unavailable.');
+  await expect(lists.getByRole('button', { name: 'Add scan list', exact: true })).toHaveCount(0);
+  const speed = disclosure(main, 'Scan Speed');
+  await speed.locator('summary').press('Enter');
+  await expect(speed.getByRole('spinbutton', { name: 'Scan fast (ms)', exact: true })).toHaveValue('60');
+  expect(calls).toHaveLength(0);
+});
+
 test('a rejected memory save keeps its edited frequency until the operator retries', async ({ page }) => {
   const calls = await rigFixture(page);
   const started = Promise.withResolvers();

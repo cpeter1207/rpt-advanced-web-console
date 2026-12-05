@@ -82,7 +82,7 @@ export function RadioConnection({ ref, api, entry, scope, portName, sessionsHref
     try {
       await element.play()
       if (element.srcObject !== stream) return
-      if (button && button.ownerDocument.activeElement === button) (volumeControl.current ?? talkControl.current ?? connectionControl.current)?.focus()
+      if (button && button.ownerDocument.activeElement === button) (volumeControl.current ?? talkControl.current)?.focus()
       setPlaybackIssue(null)
     } catch (error) {
       if (element.srcObject !== stream) return

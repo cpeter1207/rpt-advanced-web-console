@@ -340,6 +340,19 @@ test("playback recovery preserves focus after the operator moves to another cont
   await expect(talk).toBeFocused()
 })
 
+test("a successful playback retry focuses Push to Talk in the compact pane", async ({ page }) => {
+  await installIOSPlayback(page, { failSource: true })
+  const audio = await connectHome(page)
+  const panel = radio(page)
+  const play = panel.getByRole("button", { name: "Play audio", exact: true })
+  await expect(panel.getByRole("button", { name: "Expand radio", exact: true })).toBeVisible()
+  await expect(play).toBeVisible()
+  await play.press("Enter")
+  await expect(audio).toHaveJSProperty("paused", false)
+  await expect(play).toHaveCount(0)
+  await expect(panel.getByRole("button", { name: "Push to Talk", exact: true })).toBeFocused()
+})
+
 test("a failed native playback retry focuses Expand radio in the compact pane", async ({ page }) => {
   await installIOSPlayback(page, { failSource: true })
   const audio = await connectHome(page)

@@ -341,7 +341,6 @@ function CollectionSettings({ resource, task, member, title, api, entry, t, labe
   };
   const changed = target => (receipt, method) => {
     onSaved(receipt, method);
-    if (!['POST', 'DELETE'].includes(method)) return;
     if (method === 'DELETE') {
       setCurrent(previous => {
         const roster = previous ?? loaded;
@@ -600,7 +599,7 @@ function TaskEditor({ task, api, t, onMembersReadback, active, part, onParts, ow
   const deviceResult = useRead(signal => isSharedIo && deviceCollection
     ? api.get(deviceCollection, { signal }) : undefined, [api, deviceCollection, isSharedIo]);
   const equipment = isSharedIo ? {
-    ports: (portResources ?? []).filter(resource => resource.body.key).map((resource, index) => ({
+    ports: portResources.filter(resource => resource.body.key).map((resource, index) => ({
       key: resource.body.key, title: memberName(resource, t('config-task-unnamed', { number: index + 1 })),
     })),
     devices: deviceResult.data ? discoveredDevices(deviceResult.data) : undefined,

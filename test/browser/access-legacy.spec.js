@@ -62,13 +62,22 @@ test('legacy account controls add a user, reset a password, and remove only a ma
   await add.getByRole('button', { name: 'Add user', exact: true }).press('Enter');
   await expect(add).toHaveCount(0);
 
-  await settings.getByRole('button', { name: 'Reset password', exact: true }).press('Enter');
+  const resetPassword = settings.getByRole('button', { name: 'Reset password', exact: true });
+  await resetPassword.press('Enter');
   const reset = page.getByRole('dialog', { name: 'Reset password', exact: true });
+  await reset.getByLabel('New password').press('Escape');
+  await expect(reset).toHaveCount(0);
+  await expect(resetPassword).toBeFocused();
+  await resetPassword.press('Enter');
   await reset.getByLabel('New password').fill('fixture-updated-password');
   try {
     await reset.getByRole('button', { name: 'Reset password', exact: true }).press('Enter');
     await expect(reset.getByRole('button', { name: 'Cancel', exact: true })).toBeDisabled();
     await expect(reset.getByLabel('New password')).toHaveValue('');
+    await expect.poll(() => requests.filter(([method]) => method === 'reset').length).toBe(1);
+    await reset.getByLabel('New password').fill('fixture-pending-password');
+    await reset.locator('form').evaluate(form => form.requestSubmit());
+    expect(requests.filter(([method]) => method === 'reset')).toHaveLength(1);
     await page.keyboard.press('Escape');
     await expect(reset).toBeVisible();
   } finally {

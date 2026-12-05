@@ -131,7 +131,7 @@ function AccessCollection({ api, entry, family, t }) {
   </section>;
 }
 
-export function Accounts({ api, entry, view, portResources = [], t }) {
+export function Accounts({ api, entry, view, portResources, t }) {
   const familyKey = { roles: 'role', 'user-groups': 'group' }[view];
   if (familyKey) return <AccessProfiles familyKey={familyKey} api={api} entry={entry} portResources={portResources} t={t} />;
   const profiles = api.links(entry, 'rpt:access-roles').length && api.links(entry, 'rpt:access-role-groups').length;

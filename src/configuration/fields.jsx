@@ -1329,8 +1329,9 @@ function Field({ node, path, name, value, effective, context, required, update, 
   const speechVoice = path[1] === 'speech' && path.length === 3 &&
     (context.profile === 'telemetry-settings' && path[2] === 'voice' ||
      context.messageProfile && path[2] === 'model');
-  if (speechVoice && context.entry && context.api.links(context.entry, 'rpt:speech-voices').length) {
-    editor = <SpeechVoiceSetting context={context} value={value} update={update}
+  const voiceCatalog = speechVoice && context.entry && context.api.links(context.entry, 'rpt:speech-voices')[0];
+  if (voiceCatalog) {
+    editor = <SpeechVoiceSetting context={context} target={voiceCatalog} value={value} update={update}
       manage={context.profile === 'telemetry-settings'} />;
   } else if (context.telemetryAction && path.at(-1) === 'name' && context.eventReferences?.loadTelemetryOptions) {
     editor = <TelemetryReference {...{ name, value, update, context, required }} />;

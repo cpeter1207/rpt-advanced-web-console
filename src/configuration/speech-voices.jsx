@@ -8,12 +8,10 @@ const providers = {
 };
 const modelChunkBytes = 512 * 1024;
 
-function useSpeechVoices(api, entry) {
-  const [target] = api.links(entry, 'rpt:speech-voices');
+function useSpeechVoices(api, entry, target) {
   const [version, setVersion] = useState(0);
   const [result, setResult] = useState({});
   useEffect(() => {
-    if (!target) return;
     const controller = new AbortController();
     const { signal } = controller;
     api.get(target, { signal }).then(async collection => {
@@ -129,9 +127,9 @@ function VoiceManager({ api, entry, catalog, close, t }) {
   </SettingsModal>;
 }
 
-export function SpeechVoiceSetting({ context, value, update, manage = false }) {
+export function SpeechVoiceSetting({ context, target, value, update, manage = false }) {
   const { api, entry, t, readOnly } = context;
-  const catalog = useSpeechVoices(api, entry);
+  const catalog = useSpeechVoices(api, entry, target);
   const id = useId();
   const [managing, setManaging] = useState(false);
   const installed = (catalog.data ?? []).filter(voice => voice.ready);

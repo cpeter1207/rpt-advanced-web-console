@@ -28,7 +28,8 @@ test('server-rendered component contracts', async context => {
             <ActionMenu title="Actions" items={items} t={key => key} />
           );
           export const renderFields = record => renderToStaticMarkup(
-            <Fields caption="Linked receiver" record={record} visibleCaption display={display} />
+            <Fields caption="Linked receiver" record={record} visibleCaption display={display}
+              headers={['status-column-indicator']} />
           );
           export const renderMeters = graph => {
             const port = '79985449-47db-4b33-afb8-80dd5beee5cf';

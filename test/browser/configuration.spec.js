@@ -2654,6 +2654,42 @@ test('link dialogs preserve the node number, operating mode and exact network de
   expect(groupWrites).toHaveLength(0);
 });
 
+test('Connect Link keeps one operation in flight while the current owner is read', async ({ page }) => {
+  const { operations, statusReady } = await installPortManagement(page, undefined, {
+    connectionStatus: true, phoneAccount: false,
+  });
+  await page.goto('/?view=configuration&task=accounts&port=' + portId);
+  await statusReady;
+  await chooseAccountAction(page, 'EchoLink', 'Connect Link');
+  const dialog = page.getByRole('dialog', { name: 'Connect Link', exact: true });
+  await dialog.getByRole('textbox', { name: 'Node number', exact: true }).fill(echoNode);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let ownerReads = 0;
+  await page.route('**' + statusPath, async route => {
+    ownerReads++;
+    started.resolve();
+    await release.promise;
+    return route.fallback();
+  });
+
+  const submit = dialog.getByRole('button', { name: 'Connect Link', exact: true });
+  try {
+    await submit.press('Enter');
+    await started.promise;
+    await expect(submit).toBeDisabled();
+    await submit.evaluate(button => button.form.requestSubmit());
+    expect(operations).toHaveLength(0);
+  } finally {
+    release.resolve();
+  }
+  await expect(dialog.getByText(/Completed/i)).toBeVisible();
+  expect(ownerReads).toBe(1);
+  expect(operations.map(({ body }) => body.action)).toEqual([
+    { action: 'connect', parameter: echoParameter(echoNode), mode: 'transceive' },
+  ]);
+});
+
 test('permanent link dialog omits Link Group without the port relation', async ({ page }) => {
   await installPortManagement(page, undefined, { connectionStatus: true, phoneAccount: false });
   await page.goto('/?view=configuration&task=accounts&port=' + portId);

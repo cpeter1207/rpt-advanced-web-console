@@ -6,7 +6,7 @@ import { consoleLocalization, createLocalization, selectLocale } from "../src/lo
 import { rigModelLabel } from "../src/configuration/presentation.js";
 import { draftPatch } from "../src/configuration/authoring.js";
 import { createHalClient } from "../src/hal/client.js";
-import { locationFor, readLocation, discoverConsole, discoverPorts, describePort, consoleViews } from "../src/navigation.js";
+import { locationFor, readLocation, discoverConsole, discoverPorts, describePort, consoleViews, adoptConsoleMetadata } from "../src/navigation.js";
 
 const mappingSource = readFileSync(new URL("../contracts/controller-react-fluent-mapping.tsv", import.meta.url), "utf8");
 const schema = JSON.parse(readFileSync(new URL("../contracts/repeater-management.schema.json", import.meta.url), "utf8"));
@@ -210,4 +210,32 @@ test("port display names use public metadata while retaining the internal resour
   assert.deepEqual(describePort({ body: { id: uuid } }), { id: uuid, name: undefined, identity: undefined });
   assert.deepEqual(describePort({ body: { id: uuid, configuration: { node_number: 123456 } } }),
     { id: uuid, name: "123456", identity: "123456" });
+});
+
+test("settings readback adopts only the active console's matching resource and revision", () => {
+  const entry = { url: "/api/v1/" };
+  const site = { url: "/api/v1/configuration/site/", etag: '"site-1"', body: { configuration: { name: "Station" } } };
+  const first = { url: "/api/v1/configuration/ports/first/", etag: '"port-1"', body: { id: uuid } };
+  const second = { url: "/api/v1/configuration/ports/second/", body: { id: "d6d9ffcc-3073-4bb6-a48c-15ef472b48f2" } };
+  const current = { entry, site, ports: [first, second], status: { url: "/api/v1/status/" } };
+  const freshSite = { ...site, etag: '"site-2"', body: { configuration: { name: "New station" } } };
+  assert.equal(adoptConsoleMetadata(undefined, entry, freshSite), undefined);
+  assert.equal(adoptConsoleMetadata(current, { ...entry }, freshSite), current);
+  assert.equal(adoptConsoleMetadata(current, entry, { ...site }), current);
+  const siteUpdate = adoptConsoleMetadata(current, entry, freshSite);
+  assert.equal(siteUpdate.site, freshSite);
+  assert.equal(siteUpdate.ports, current.ports);
+  assert.equal(siteUpdate.status, current.status);
+
+  const fresh = { ...first, etag: '"port-2"', body: { ...first.body, configuration: { name: "New radio" } } };
+  assert.equal(adoptConsoleMetadata(current, entry, first), current);
+  assert.equal(adoptConsoleMetadata(current, entry, { ...fresh, body: second.body }), current);
+  assert.equal(adoptConsoleMetadata(current, entry, { ...fresh, url: "/other/" }), current);
+  assert.equal(adoptConsoleMetadata(current, entry, { ...fresh, etag: first.etag }), current);
+  const updated = adoptConsoleMetadata(current, entry, fresh);
+  assert.deepEqual(updated.ports, [fresh, second]);
+  assert.equal(updated.site, site);
+  assert.equal(updated.ports[0], fresh);
+  assert.equal(updated.ports[1], second);
+  assert.deepEqual(current.ports, [first, second]);
 });

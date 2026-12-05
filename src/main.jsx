@@ -11,7 +11,7 @@ import { consoleLocalization } from "./localization.js";
 import { browserIceServers } from "./ice-config.js";
 import { accountLink, browserCsrfToken } from "./browser-auth.js";
 import { isUuid, publicName } from "./display-names.js";
-import { describePort, discoverConsole, discoverPorts, locationFor, normalizeRoute, readLocation } from "./navigation.js";
+import { adoptConsoleMetadata, describePort, discoverConsole, discoverPorts, locationFor, normalizeRoute, readLocation } from "./navigation.js";
 import { configurationMenu, singlePortSettings } from "./configuration/navigation.js";
 import { SectionNavigation } from "./section-navigation.jsx";
 import { ControlIcon } from "./icons.jsx";
@@ -195,16 +195,7 @@ function Console() {
     return Array.isArray(members) && members.every(isUuid) ? members.includes(id) : undefined;
   }, [api, entry]);
   const updateMetadata = useCallback((fresh) => {
-    setResources((current) => {
-      if (!current || current.entry !== entry) return current;
-      const sameVersion = previous => previous === fresh || (fresh.etag && previous.etag === fresh.etag);
-      if (current.site?.url === fresh.url) return sameVersion(current.site) ? current : { ...current, site: fresh };
-      const index = current.ports.findIndex(({ url, body }) => url === fresh.url && body.id === fresh.body?.id);
-      if (index === -1 || sameVersion(current.ports[index])) return current;
-      const ports = current.ports.slice();
-      ports[index] = fresh;
-      return { ...current, ports };
-    });
+    setResources((current) => adoptConsoleMetadata(current, entry, fresh));
   }, [entry]);
   const updatePorts = useCallback((roster) => {
     const ports = roster.filter(({ body }) => isUuid(body?.id));

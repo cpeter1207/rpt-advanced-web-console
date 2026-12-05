@@ -53,6 +53,18 @@ export function describePort({ body }) {
   };
 }
 
+/** Adopt a settings readback only for an unchanged console discovery and resource identity. */
+export function adoptConsoleMetadata(current, entry, fresh) {
+  if (!current || current.entry !== entry) return current;
+  const sameVersion = previous => previous === fresh || (fresh.etag && previous.etag === fresh.etag);
+  if (current.site?.url === fresh.url) return sameVersion(current.site) ? current : { ...current, site: fresh };
+  const index = current.ports.findIndex(({ url, body }) => url === fresh.url && body.id === fresh.body?.id);
+  if (index === -1 || sameVersion(current.ports[index])) return current;
+  const ports = current.ports.slice();
+  ports[index] = fresh;
+  return { ...current, ports };
+}
+
 /** Load port identities and links from the discovered controller entry point. */
 export async function discoverConsole(api, href, signal) {
   const entry = await api.get(href, { signal });

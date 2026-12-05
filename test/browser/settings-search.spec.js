@@ -70,8 +70,13 @@ async function checkSettingsSearch(page, singlePort) {
     await expect(sidebar.getByRole('heading', { name: 'Links and Phone Patch', exact: true })).toBeVisible();
   }
   const search = page.getByRole('searchbox', { name: 'Search settings' });
-  await search.fill('gain');
   const results = page.getByRole('region', { name: 'Search results' });
+  await search.press('Space');
+  await expect(search).toHaveValue(' ');
+  await expect(results).toHaveCount(0);
+  expect(schemaReads).toBe(0);
+
+  await search.fill('gain');
   const foundOutput = results.getByRole('button', { name: /output gain/i });
   const foundInput = results.getByRole('button', { name: /input gain/i });
   await expect(foundOutput).toBeVisible();
@@ -85,7 +90,16 @@ async function checkSettingsSearch(page, singlePort) {
   expect(schemaReads).toBe(loaded);
   await search.fill('no such field');
   await expect(results).toContainText('No settings match your search.');
+  const priorPage = page.url();
+  await page.getByRole('button', { name: 'Back', exact: true }).press('Enter');
+  await expect(search).toHaveValue('');
+  await expect(search).toBeFocused();
+  await expect(results).toHaveCount(0);
+  expect(page.url()).toBe(priorPage);
+
   await search.fill('output gain');
+  await expect(foundOutput).toBeVisible();
+  expect(schemaReads).toBe(loaded);
   await foundOutput.press('Enter');
   await expect(search).toHaveValue('');
   await expect(sidebar).toHaveCount(0);

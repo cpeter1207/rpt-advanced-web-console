@@ -886,3 +886,50 @@ test('an unusable source link leaves the effective gain readable and editable wi
   await expect(panel.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
   expect(calls).toHaveLength(0);
 });
+
+for (const [before, enabled, pin] of [['dsp', true], ['dsp', false], ['parallel', true, [10]]]) {
+  test(`standard USB CTCSS needs no pin when switching from ${before} with enabled=${enabled}`, async ({ page }) => {
+    const ctcss = { source: before, frequency_hz: 100, enabled, ...(pin && { pin }) };
+    const calls = await profileFixture(page, {
+      name: 'rx-signaling', section: 'rx/signaling', onPort: true,
+      properties: { ctcss: { $ref: '#/$defs/rxCtcss' } },
+      definitions: { rxCtcss: $defs.rxCtcss, ctcssTone: $defs.ctcssTone, ctcssTones: $defs.ctcssTones,
+        serialInputPin: $defs.serialInputPin },
+      configuration: { ctcss }, effective: { ctcss },
+    });
+    await page.goto('/?view=configuration&port=' + port);
+    const panel = await openConfigurationTask(page, 'Radio & Audio', 'RX signaling');
+    const source = panel.getByRole('combobox', { name: 'Source', exact: true });
+    await source.selectOption({ label: 'Standard USB CTCSS input' });
+    await expect(source).toHaveAccessibleDescription(/Leave the pin override empty/);
+    expect(calls).toHaveLength(0);
+    await panel.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+    await expect.poll(() => calls).toEqual([{
+      etag: '"profile-draft"', body: [
+        ...(pin ? [{ op: 'remove', path: '/configuration/ctcss/pin' }] : []),
+        { op: 'replace', path: '/configuration/ctcss/source', value: 'radio_interface_gpio' },
+      ],
+    }]);
+  });
+}
+
+test('an existing USB CTCSS pin override can be cleared back to the standard input', async ({ page }) => {
+  const ctcss = { source: 'radio_interface_gpio', pin: [2], enabled: true };
+  const calls = await profileFixture(page, {
+    name: 'rx-signaling', section: 'rx/signaling', onPort: true,
+    properties: { ctcss: { $ref: '#/$defs/rxCtcss' } },
+    definitions: { rxCtcss: $defs.rxCtcss, ctcssTone: $defs.ctcssTone, ctcssTones: $defs.ctcssTones,
+      serialInputPin: $defs.serialInputPin },
+    configuration: { ctcss }, effective: { ctcss },
+  });
+  await page.goto('/?view=configuration&port=' + port);
+  const panel = await openConfigurationTask(page, 'Radio & Audio', 'RX signaling');
+  const pins = panel.getByRole('group', { name: 'CTCSS pin override' });
+  await expect(pins.getByRole('spinbutton', { name: /^Row.*1/ })).toHaveValue('2');
+  await pins.getByRole('button', { name: /Remove row.*1/ }).press('Enter');
+  await expect(pins.getByRole('button', { name: /Add a row/ })).toBeFocused();
+  await panel.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls).toEqual([{
+    etag: '"profile-draft"', body: [{ op: 'remove', path: '/configuration/ctcss/pin' }],
+  }]);
+});

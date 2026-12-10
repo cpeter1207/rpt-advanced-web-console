@@ -70,7 +70,7 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
   });
   const portCreateBody = configuration({
     ...portBody.properties.configuration,
-    properties: { ...portBody.properties.configuration.properties, ...(factoryProfiles && {
+    properties: { callsign: { type: 'string' }, ...portBody.properties.configuration.properties, language: { type: 'string', default: 'en-US' }, ...(factoryProfiles && {
       factory_profile: { type: 'string', enum: factoryProfiles, default: 'simplex' },
     }) },
   });
@@ -120,7 +120,7 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
   }
   const metadata = () => ({ configuration_revision: 'fixture-' + revision });
   const resources = {
-    [mount + '/']: () => ({ _links: { 'rpt:site': link(sitePath), 'rpt:ports': link(portsPath), describedby: link('openapi.json'),
+    [mount + '/']: () => ({ _links: { 'rpt:site': link(sitePath), 'rpt:ports': link(portsPath), 'rpt:health': link(mount + '/health/'), describedby: link('openapi.json'),
       ...(speechVoices && discoverSpeechVoices && { 'rpt:speech-voices': link(speechVoicesPath) }),
     } }),
     ...(speechVoices && {
@@ -1555,6 +1555,59 @@ test('advertised PUT replaces the public resource even when effective values are
     body: { configuration: { enabled: true, input_gain_db: 3.5 } } });
 });
 
+test('a busy save identifies a failed activation and preserves the draft', async ({ page }) => {
+  await installAuthoring(page);
+  let writes = 0;
+  await page.route('**' + audioPath, async route => {
+    if (route.request().method() !== 'PATCH') return route.fallback();
+    writes++;
+    return route.fulfill({ status: 409, json: { error: 'conflict' } });
+  });
+  await page.route('**/api/v1/health/', route => route.fulfill({ json: {
+    status: { historical_activation: 'failed', active_revision: 'fixture-1',
+      desired_revision: 'unapplied', storage: 'interrupted' },
+  } }));
+  await saveAudioChange(page);
+  await expect(page.getByRole('alert')).toContainText('The last saved settings did not activate');
+  await expect(page.getByRole('checkbox', { name: 'Enable receive audio' })).not.toBeChecked();
+  expect(writes).toBe(1);
+});
+
+
+test('a busy save keeps the original conflict if activation health is unavailable', async ({ page }) => {
+  await installAuthoring(page);
+  await page.route('**' + audioPath, route => route.request().method() === 'PATCH'
+    ? route.fulfill({ status: 409, json: { error: 'conflict' } }) : route.fallback());
+  await page.route('**/api/v1/health/', route => route.fulfill({ status: 503, json: { error: 'unavailable' } }));
+  await saveAudioChange(page);
+  await expect(page.getByRole('alert')).toContainText('The controller is busy or the active configuration changed.');
+  await expect(page.getByRole('checkbox', { name: 'Enable receive audio' })).not.toBeChecked();
+});
+
+test('leaving a busy settings editor cancels its pending health check', async ({ page }) => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await installAuthoring(page, { configuredPort: true });
+  await page.route('**' + audioPath, route => route.request().method() === 'PATCH'
+    ? route.fulfill({ status: 409, json: { error: 'conflict' } }) : route.fallback());
+  await page.route('**/api/v1/health/', async route => {
+    started.resolve(route.request());
+    await release.promise;
+    return route.abort();
+  });
+  try {
+    await saveAudioChange(page);
+    const pending = await started.promise;
+    const canceled = page.waitForEvent('requestfailed', request => request === pending);
+    await openPortConfiguration(page, 'Fixture port');
+    await canceled;
+    await expect(page.getByRole('heading', { name: 'Port settings', exact: true })).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  } finally {
+    release.resolve();
+  }
+});
+
 test('accepted Save waits through interrupted storage bookkeeping until confirmed', async ({ page }) => {
   const previous = 'c910e75f-1fe1-4050-bb8c-f550db071695';
   const desired = 'd000745b-db07-45c7-88c4-331f16f5d209';
@@ -1861,7 +1914,18 @@ test('setup creates the single real port only after validated input and keeps it
   expect(calls).toHaveLength(0);
 
   await setup.press('Enter');
-  await dialog.getByRole('textbox', { name: 'Key', exact: true }).fill('single');
+  await expect(dialog.getByRole('textbox', { name: 'Callsign', exact: true })).toBeFocused();
+  await expect(dialog.getByRole('checkbox', { name: 'Port Enabled', exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole('group', { name: 'Port settings', exact: true })).toBeVisible();
+  const id = dialog.getByRole('textbox', { name: 'Port ID', exact: true });
+  await expect(id).toHaveAccessibleDescription(/internal identifier/i);
+  const language = dialog.getByRole('combobox', { name: 'Language', exact: true });
+  await expect(language.locator('option:checked')).toHaveText('Use site language');
+  const frenchCanada = await page.evaluate(() =>
+    new Intl.DisplayNames(undefined, { type: 'language', languageDisplay: 'standard' }).of('fr-CA'));
+  await language.selectOption({ label: frenchCanada });
+  await language.selectOption({ label: 'Use site language' });
+  await id.fill('single');
   const name = dialog.getByRole('textbox', { name: 'Port display name', exact: true });
   const create = dialog.getByRole('button', { name: 'Create port', exact: true });
   await create.click();
@@ -1874,7 +1938,7 @@ test('setup creates the single real port only after validated input and keeps it
   await expect(home).toBeFocused();
   await expect(setup).toHaveCount(0);
   expect(calls).toEqual([{ method: 'POST', pathname: portsPath, etag: '"fixture-1"',
-    body: { key: 'single', configuration: { name: 'Single repeater', inherit_from: 'site' } } }]);
+    body: { key: 'single', configuration: { name: 'Single repeater', inherit_from: 'site', enabled: true } } }]);
   const card = page.getByRole('group', { name: 'Single repeater', exact: true });
   await expect(card.getByRole('region', { name: /Single repeater.*front panel/i })).toBeVisible();
   await expect(card.getByRole('button', { name: 'Single repeater', exact: true })).toHaveCount(0);
@@ -3831,12 +3895,15 @@ test('the first port starts from the advertised simplex profile and can use SA81
   const profile = dialog.getByRole('combobox', { name: 'Radio setup profile', exact: true });
   await expect(profile.locator('option:checked')).toHaveText('Simplex');
   await profile.selectOption({ label: 'SA818 simplex' });
-  await dialog.getByRole('textbox', { name: 'Key', exact: true }).fill('field-radio');
+  const britishEnglish = await page.evaluate(() =>
+    new Intl.DisplayNames(undefined, { type: 'language', languageDisplay: 'standard' }).of('en-GB'));
+  await dialog.getByRole('combobox', { name: 'Language', exact: true }).selectOption({ label: britishEnglish });
+  await dialog.getByRole('textbox', { name: 'Port ID', exact: true }).fill('field-radio');
   await dialog.getByRole('textbox', { name: 'Port display name', exact: true }).fill('Field radio');
   await dialog.getByRole('button', { name: 'Create port', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   expect(calls).toEqual([{ method: 'POST', pathname: portsPath, etag: '"fixture-1"',
-    body: { key: 'field-radio', configuration: { name: 'Field radio', inherit_from: 'site', factory_profile: 'sa818-simplex' } } }]);
+    body: { key: 'field-radio', configuration: { name: 'Field radio', inherit_from: 'site', language: 'en-GB', factory_profile: 'sa818-simplex', enabled: true } } }]);
 });
 
 test('Add Port can leave the controller to choose the factory profile', async ({ page }) => {

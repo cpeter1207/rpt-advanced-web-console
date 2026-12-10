@@ -56,6 +56,7 @@ function publicAuthored(body, secrets) {
 }
 
 const errorId = error => {
+  if (error?.code === 'configuration_activation_failed') return 'config-write-recovery';
   if (error?.code === 'readback_failed') return 'config-readback-error';
   if (error?.code === 'stale_readback_failed') return 'config-stale-read-error';
   if (error?.code === 'mailbox_full') return 'voice-mailbox-full';
@@ -349,7 +350,7 @@ function useSettingsPreview({ api, entry, collection, form, payload, edit }) {
 }
 
 export function Editor({ api, entry, initial, info, t, label, create, onSaved, onReadback, onDiscard, onBusyChange,
-  DetailHeading, previewActive, visiblePath, defaults, removalOnly, confirmRemoval, hideRemoval, eventReferences, extraAccountSection, namedMember, messageLanguage, equipment, rigModel, createLabel,
+  DetailHeading, previewActive, visiblePath, defaults, removalOnly, confirmRemoval, hideRemoval, eventReferences, extraAccountSection, namedMember, messageLanguage, equipment, rigModel, createLabel, portSetup,
 }) {
   const general = useContext(GeneralActions);
   const profile = create ? info.schema?.title?.replace(/-create$/, '').replace(/-collection$/, '') : info.profile;
@@ -371,7 +372,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
   const direct = Boolean(info.context && !showSecrets);
   const bindings = info.context?.portOnlyPaths ?? [];
   const showSetting = path => {
-    if (path.at(-1) === 'inherit_from' || visiblePath?.(path) === false ||
+    if (path.at(-1) === 'inherit_from' || (portSetup && pointer(path) === '/configuration/enabled') || visiblePath?.(path) === false ||
         (profile === 'echolink' && path[0] === 'configuration' && ['rx', 'tx'].includes(path[1]))) return false;
     if (namedMember?.name && path[0] === 'key' ||
         displayName && (profile === 'event' || namedMember?.name) && pointer(path) === pointer(displayNamePath)) return false;
@@ -381,7 +382,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
   const effectiveDocument = projection => projection && publicAuthored(sparse(projection, true), secretFields);
   const createDocument = () => {
     const draft = fieldDefault(info.schema, info.schema);
-    return accountCreationDefaults(profile, info.schema, defaults?.(draft) ?? draft);
+    return accountCreationDefaults(profile, info.schema, defaults(draft));
   };
   const localDocument = resource => inherited ? {
     key: inherited.body.key,
@@ -609,7 +610,15 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
       return accepted.body?.desired_revision;
     } catch (failure) {
       if (signal.aborted) return;
-      setError(failure);
+      let feedback = failure;
+      if (failure.status === 409) {
+        const health = await api.follow(entry, 'rpt:health', { signal }).catch(() => undefined);
+        if (signal.aborted) return;
+        if (['failed', 'recovery_required'].includes(health?.body.status?.historical_activation)) {
+          feedback = { code: 'configuration_activation_failed' };
+        }
+      }
+      setError(feedback);
       if (showSecrets) setSecretVersion(version => version + 1);
       if (failure.status === 412) {
         setStale(true);
@@ -748,7 +757,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
       return label(args);
     },
     readOnly: !writable, creating: create && !inherited, fieldMessages, showSetting, eventReferences,
-    automation: Boolean(namedMember), collectionCommit, messageLanguage, equipment,
+    automation: Boolean(namedMember), collectionCommit, messageLanguage, equipment, portSetup,
     clearFieldError: updateFieldError,
     rigControlOptions: info.rigControlOptions, rigModel,
   };
@@ -809,7 +818,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
         role={flatList ? 'presentation' : undefined} className={flatList ? 'config-flat-list' : undefined}
         aria-label={profile === 'telemetry-settings' ? t('config-general-telemetry') : undefined}
         disabled={busy || readbackRequired || general?.saving}>
-        {!flatList && profile !== 'telemetry-settings' && <legend>{t(genericCreate ? 'config-create-fields' : 'config-settings')}</legend>}
+        {!flatList && profile !== 'telemetry-settings' && <legend>{t(portSetup ? 'config-port-settings' : genericCreate ? 'config-create-fields' : 'config-settings')}</legend>}
         {inherited && <p>{t(messageProfile ? 'config-message-inherited-edit' : 'config-inherited-resource')}</p>}
         {namedMember?.name && <div>
           <label>{t(mailbox ? 'config-mailbox-number' : 'config-collection-column-name')}

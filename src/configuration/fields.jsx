@@ -179,8 +179,20 @@ function Scalar({ schema: declared, keyName, name, path, value, update, context,
   const type = variants.has(currentType) ? currentType : variants.keys().next().value;
   const schema = variants.get(type) ?? declared;
   const isRigMode = profile === 'memories' && keyName === 'mode' || profile === 'limits' && path.at(-2) === 'modes';
-  const choices = isRigMode ? rigModes(context.rigModel, schema.enum) : schema.enum;
-  const optionText = value => label({ profile, pointer: pointer(path), key: keyName, value }) ?? valueText(value, t);
+  const portLanguage = context.portSetup && pointer(path) === '/configuration/language';
+  const languageOptions = ['en-US', 'en-GB', 'en-CA', 'en-AU', 'es-US', 'es-MX', 'es-ES', 'fr-CA', 'fr-FR',
+    'de-DE', 'it-IT', 'pt-BR', ...(globalThis.navigator?.languages ?? [])];
+  const choices = portLanguage ? schema.enum ?? [...new Set(languageOptions)]
+    : isRigMode ? rigModes(context.rigModel, schema.enum) : schema.enum;
+  const languageNames = portLanguage ? new Intl.DisplayNames(undefined, { type: 'language' }) : null;
+  const languageName = tag => {
+    try { return languageNames.of(tag); } catch { return tag; }
+  };
+  const ctcssSource = profile === 'rx-signaling' && pointer(path) === '/configuration/ctcss/source';
+  const usbCtcss = ctcssSource && value === 'radio_interface_gpio';
+  const optionText = value => ctcssSource && value === 'radio_interface_gpio' ? t('config-ctcss-usb-source')
+    : portLanguage ? languageName(value) : label({ profile, pointer: pointer(path), key: keyName, value }) ?? valueText(value, t);
+  const portId = context.portSetup && pointer(path) === '/key';
   const mailboxCallsign = profile === 'mailbox' && keyName === 'callsign' && schema.pattern === '^[A-Za-z0-9/-]{1,16}$';
   const message = context.fieldMessages?.get(id);
   const omitBlank = !required && (context.creating || (profile === 'scan-lists' && keyName === 'priority')
@@ -192,7 +204,7 @@ function Scalar({ schema: declared, keyName, name, path, value, update, context,
   const common = { id, required: !pttPort && (required || (!omitBlank && value !== undefined && schema.minLength > 0)),
     'data-config-label': context.firstTextRows ? name : undefined,
     'data-config-issue': duplicate ? t(pttPort ? 'config-duplicate-ptt-port' : 'config-duplicate-row') : undefined,
-    ...fieldErrorAttributes(id, message, mailboxCallsign ? id + '-help' : undefined) };
+    ...fieldErrorAttributes(id, message, mailboxCallsign || portId || usbCtcss ? id + '-help' : undefined) };
   let input;
   if (choices) {
     const selected = choices.findIndex(choice => Object.is(choice, value));
@@ -207,7 +219,8 @@ function Scalar({ schema: declared, keyName, name, path, value, update, context,
       }}>
       {selected === -1 && !placeholder && <option value="current">{optionText(value)}</option>}
       {(placeholder || omitBlank) && <option value="" disabled={!omitBlank}>{unavailable
-        ? t('config-unavailable-pin-choice', { value: optionText(value) }) : t('config-choose')}</option>}
+        ? t('config-unavailable-pin-choice', { value: optionText(value) })
+        : t(portLanguage && omitBlank ? 'config-port-language-inherit' : 'config-choose')}</option>}
       {choices.map((choice, index) => <option key={index} value={index}>{optionText(choice)}</option>)}
     </select>;
   } else if (type === 'string' && schema.pattern === '^[0-7]{3}[NI]$') {
@@ -271,6 +284,8 @@ function Scalar({ schema: declared, keyName, name, path, value, update, context,
     {input && <>
       <label htmlFor={id}>{name}</label>{' '}{input}
       {mailboxCallsign && <p id={id + '-help'}>{t('config-mailbox-callsign-help')}</p>}
+      {portId && <p id={id + '-help'}>{t('config-port-id-help')}</p>}
+      {usbCtcss && <p id={id + '-help'}>{t('config-ctcss-usb-help')}</p>}
       <FieldError id={id} message={message} />
     </>}
   </div>;
@@ -557,6 +572,8 @@ function ObjectFields({ schema, value, effective, context, path, update, skipAct
       if (key === 'speed') name = t('config-speech-speed');
     }
     if (!name || schemaNode(root, node).writeOnly) return null;
+    const rxCtcss = profile === 'rx-signaling' && pointer(path) === '/configuration/ctcss';
+    if (rxCtcss && key === 'pin' && value?.source === 'radio_interface_gpio') name = t('config-ctcss-pin-override');
     const inherited = fieldsAt(effective, [key]);
     const local = fieldsAt(value, [key]);
     const current = messageEnabled ? local ?? inherited ?? schemaNode(root, node).default : local;
@@ -566,7 +583,14 @@ function ObjectFields({ schema, value, effective, context, path, update, skipAct
         || (inherited === undefined && active.required?.includes(key))));
     return <Field key={key} node={node} path={tokens} name={name} value={current}
       effective={inherited} context={fieldContext} required={required}
-      update={(next, remove) => update(tokens, next, remove)} />;
+      update={(next, remove) => {
+        if (rxCtcss && key === 'source' && next === 'radio_interface_gpio' &&
+            value?.source !== next && value?.pin !== undefined) {
+          // A pin for a different source is not a USB GPIO assignment.
+          update([...path, 'pin'], undefined, true);
+        }
+        update(tokens, next, remove);
+      }} />;
   };
   if (profile === 'telemetry-settings' && path.length === 1 && path[0] === 'configuration') {
     const timing = schemaNode(root, active.properties?.timing);
@@ -1366,8 +1390,8 @@ function Field({ node, path, name, value, effective, context, required, update, 
 }
 
 /** Render known fields through their advertised schema and Fluent vocabulary. */
-export function ProfileFields({ schema, draft, effective, sources, profile, t, label, api, entry, base, update, readOnly, editableAll, fieldMessages, clearFieldError, direct, authored, showSetting, creating, eventReferences, automation, collectionCommit, configurationFields, configurationParent = [], messageLanguage, rigControlOptions, equipment, rigModel }) {
-  const context = { root: schema, update, t, label, profile, messageProfile: messageProfiles.has(profile), sources, api, entry, base, readOnly, editableAll, fieldMessages, clearFieldError, direct, authored, showSetting, creating, eventReferences, automation, collectionCommit, messageLanguage, rigControlOptions, equipment, rigModel };
+export function ProfileFields({ schema, draft, effective, sources, profile, t, label, api, entry, base, update, readOnly, editableAll, fieldMessages, clearFieldError, direct, authored, showSetting, creating, eventReferences, automation, collectionCommit, configurationFields, configurationParent = [], messageLanguage, rigControlOptions, equipment, rigModel, portSetup }) {
+  const context = { root: schema, update, t, label, profile, messageProfile: messageProfiles.has(profile), sources, api, entry, base, readOnly, editableAll, fieldMessages, clearFieldError, direct, authored, showSetting, creating, eventReferences, automation, collectionCommit, messageLanguage, rigControlOptions, equipment, rigModel, portSetup };
   if (!schema) return null;
   if (configurationFields) {
     const path = ['configuration', ...configurationParent];

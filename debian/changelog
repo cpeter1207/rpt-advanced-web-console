@@ -1,3 +1,10 @@
+rpt-advanced-console (0.1.0~alpha4) unstable; urgency=medium
+
+  * Clarify the first-port flow and focus the callsign field when ready.
+  * Explain failed activation and support the standard USB CTCSS input.
+
+ -- Codex <codex@users.noreply.github.com>  Thu, 10 Dec 2026 22:30:59 +0000
+
 rpt-advanced-console (0.1.0~alpha3) unstable; urgency=medium
 
   * Show PTT and CTCSS as on or off from the available transmit status.

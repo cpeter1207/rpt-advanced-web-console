@@ -153,7 +153,7 @@ function settingsContext(api, entry, resource, scope, task) {
 
 function SettingsEditor({ api, entry, resource, scope, task, title, t, label, onSaved, onReadback, onDiscard, onBusyChange,
   create = false, inherited, credential = false, previewActive, defaults, removalOnly, confirmRemoval, hideRemoval, eventReferences,
-  extraAccountSection, namedMember, equipment, rigModel, createLabel, visiblePath = settingsFieldFilters[task], Heading = "h2", messageLanguage }) {
+  extraAccountSection, namedMember, equipment, rigModel, createLabel, setupHeading, visiblePath = settingsFieldFilters[task], Heading = "h2", messageLanguage }) {
   const context = useMemo(() => {
     if (inherited) return { scope: 'port', inherited };
     return create || credential ? undefined : settingsContext(api, entry, resource, scope, task);
@@ -162,7 +162,16 @@ function SettingsEditor({ api, entry, resource, scope, task, title, t, label, on
     [api, entry, resource, create, context]);
   const info = result.data;
   const headingId = useId();
+  const setupEditor = useRef(null);
+  const ready = Boolean(info?.schema && (info.schema.properties || !info.schema.readOnly));
+  useEffect(() => {
+    const openingHeading = setupHeading?.current;
+    if (ready && openingHeading?.ownerDocument.activeElement === openingHeading) {
+      setupEditor.current?.querySelector('form input:not([type="hidden"]):not(:disabled), form select:not(:disabled)')?.focus();
+    }
+  }, [ready, setupHeading]);
   const fieldsLabel = args => {
+    if (setupHeading && args.pointer === '/key') return t('config-port-id');
     if (task === 'ports' && create && args.pointer === '/configuration/factory_profile') {
       if (args.value === undefined) return t('config-port-factory-profile');
       const name = { simplex: 'simplex', repeater: 'repeater', 'sa818-simplex': 'sa818' }[args.value];
@@ -178,18 +187,22 @@ function SettingsEditor({ api, entry, resource, scope, task, title, t, label, on
   };
   const configuration = schemaNode(info?.schema, info?.schema?.properties?.configuration);
   const preferredProfile = task === 'ports' && create && schemaNode(info?.schema, configuration.properties?.factory_profile).default;
-  const creationDefaults = preferredProfile
-    ? draft => setField(defaults?.(draft) ?? draft, ['configuration', 'factory_profile'], preferredProfile) : defaults;
+  const creationDefaults = draft => {
+    let configured = defaults?.(draft) ?? draft;
+    if (preferredProfile) configured = setField(configured, ['configuration', 'factory_profile'], preferredProfile);
+    if (setupHeading) configured = setField(configured, ['configuration', 'enabled'], true);
+    return configured;
+  };
   const unsupportedCreate = task === 'mailboxes' && create && info?.schema && !credentialFields(info.schema).some(field => field.key === 'pin');
-  return <section className="config-settings-editor" aria-labelledby={Heading ? headingId : undefined}>
-    {Heading && <Heading id={headingId}>{title}</Heading>}
+  return <section ref={setupHeading ? setupEditor : undefined} className="config-settings-editor" aria-labelledby={Heading ? headingId : undefined}>
+    {Heading && <Heading id={headingId}>{setupHeading ? t('config-port-details') : title}</Heading>}
     {unsupportedCreate ? <>
       <p role="alert">{t('config-mailbox-create-unavailable')}</p>
       <button type="button" onClick={namedMember.dismiss}>{t('config-dialog-discard')}</button>
-    </> : info?.schema && (info.schema.properties || !info.schema.readOnly)
+    </> : ready
       ? <Editor api={api} entry={entry} initial={resource}
         info={task === 'allstarlink-codecs' ? { ...info, profile: task } : info} t={t} label={fieldsLabel}
-        create={create} createLabel={createLabel} onSaved={onSaved} onReadback={onReadback} onDiscard={onDiscard} onBusyChange={onBusyChange} defaults={creationDefaults}
+        create={create} createLabel={createLabel} portSetup={Boolean(setupHeading)} onSaved={onSaved} onReadback={onReadback} onDiscard={onDiscard} onBusyChange={onBusyChange} defaults={creationDefaults}
         removalOnly={removalOnly} confirmRemoval={confirmRemoval} hideRemoval={hideRemoval} eventReferences={eventReferences} extraAccountSection={extraAccountSection}
         visiblePath={visiblePath} namedMember={namedMember} messageLanguage={messageLanguage} equipment={equipment} rigModel={rigModel}
         previewActive={previewActive && scope !== 'site' && !credential} DetailHeading={Heading === "h3" ? "h4" : "h3"} /> : <>
@@ -643,6 +656,7 @@ export function PortHomeAction({ action, port, api, entry, t, label, onPortsRead
   const create = action === 'add';
   const result = useRead(signal => create ? api.follow(entry, 'rpt:ports', { signal })
     : api.get(port.url, { signal }), [api, entry, create, port]);
+  const setupHeading = useRef(null);
   const addTitle = setup ? 'console-setup-port' : 'config-task-add-port';
   const title = t(create ? addTitle : 'config-remove-port');
   const [readbackError, setReadbackError] = useState();
@@ -655,14 +669,16 @@ export function PortHomeAction({ action, port, api, entry, t, label, onPortsRead
       setReadbackError(error);
     }
   };
-  return <SettingsModal title={title} t={t} onClose={onClose} returnFocusFallback={returnFocusFallback}>
+  return <SettingsModal title={title} t={t} onClose={onClose} returnFocusFallback={returnFocusFallback}
+    headingRef={setup && create ? setupHeading : undefined}>
     {readbackError ? <>
       <Feedback error={readbackError} t={t} />
       <button type="button" onClick={saved}>{t('config-stale-refresh')}</button>
     </> : result.data ? <SettingsEditor api={api} entry={entry} resource={result.data}
       scope={create ? 'site' : port.body.id} task="ports" title={title}
       t={t} label={label} onSaved={saved} create={create} removalOnly={!create} Heading="h3"
-      createLabel={setup && create ? t('config-create-first-port') : undefined} />
+      createLabel={setup && create ? t('config-create-first-port') : undefined}
+      setupHeading={setup && create ? setupHeading : undefined} />
       : <Progress result={result} t={t} />}
   </SettingsModal>;
 }

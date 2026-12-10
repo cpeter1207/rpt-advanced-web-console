@@ -382,7 +382,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
   const effectiveDocument = projection => projection && publicAuthored(sparse(projection, true), secretFields);
   const createDocument = () => {
     const draft = fieldDefault(info.schema, info.schema);
-    return accountCreationDefaults(profile, info.schema, defaults?.(draft) ?? draft);
+    return accountCreationDefaults(profile, info.schema, defaults(draft));
   };
   const localDocument = resource => inherited ? {
     key: inherited.body.key,

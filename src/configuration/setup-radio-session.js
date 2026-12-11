@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { HalError } from '../hal/client.js';
+import { configurationConflict } from './resource.jsx';
 
 const readInterval = 400;
 const requestTimeout = () => AbortSignal.timeout(8000);
@@ -145,7 +146,9 @@ export function useCommissioningSession(api, entry, collection) {
     async acquire(body, signal) {
       if (current.current) await releaseSession(api, entry, current.current.url, signal);
       publish(undefined);
-      const opened = await api.write(entry, collection, 'POST', { body, signal });
+      const opened = await api.write(entry, collection, 'POST', { body, signal }).catch(async failure => {
+        throw await configurationConflict(api, entry, failure, signal);
+      });
       const [self] = api.links(opened, 'self');
       const target = opened.location ?? self;
       if (!target || target === collection.url) throw new HalError('invalid_response', opened.status);

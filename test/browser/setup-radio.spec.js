@@ -7,6 +7,7 @@ const session = commissioning + 'fixture-session/';
 const ports = api + '/configuration/ports/';
 const site = api + '/configuration/site/';
 const changes = api + '/changes/';
+const health = api + '/health/';
 const portId = 'b6f44841-6d3c-47a6-9edd-e5d7ac956b2e';
 const port = ports + portId + '/';
 const protocols = port + 'protocols/';
@@ -22,7 +23,7 @@ const radio = {
 };
 
 async function installCommissioning(page, { interfaces = () => [radio], multiport = true, siteModeWritable = true, malformedSave = false, phonePatch = false,
-  isActive = () => true, refuseStop = () => false, noiseState = () => 'passed' } = {}) {
+  isActive = () => true, refuseStop = () => false, noiseState = () => 'passed', conflict } = {}) {
   const writes = [];
   let state = { save_state: 'idle', settings: { multiport, tone_output: 'shared', capture_gain: 500, tx_a_gain: 500, tx_b_gain: 500 },
     interface: radio, observations: {}, lease_seconds: 60,
@@ -38,7 +39,8 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
   } };
   await installFixture(page, { resources: {
     [api + '/']: { _links: { 'rpt:site': link(site), 'rpt:ports': link(ports),
-      'rpt:commissioning': link(commissioning), describedby: link(api + '/openapi.json') } },
+      'rpt:commissioning': link(commissioning), describedby: link(api + '/openapi.json'),
+      ...(conflict && { 'rpt:health': link(health) }) } },
     [site]: { configuration: { name: 'Radio site', multiport }, _links: {} },
     [ports]: { configuration: { members: [] }, _links: { self: link(ports), item: [] } },
     [api + '/openapi.json']: { servers: [{ url: api }], paths: {
@@ -48,6 +50,7 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
       } } } }),
     } },
     ...(phonePatch && { [protocols]: { _links: { 'rpt:phone-patch': link(phone) } } }),
+    ...(conflict && { [health]: { status: { historical_activation: conflict.activation } } }),
   } });
   await page.route('**' + ports + '**', route => {
     const path = new URL(route.request().url()).pathname;
@@ -89,6 +92,8 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
     writes.push({ method, body });
     const expected = url.pathname === commissioning ? undefined : etag();
     if (request.headers()['if-match'] !== expected) return route.fulfill({ status: 412, json: { error: 'precondition_failed' } });
+    const action = url.pathname === commissioning ? 'acquire' : body?.action;
+    if (conflict && conflict.action === action) return route.fulfill({ status: 409, json: { error: 'conflict' } });
     if (body?.action !== 'keepalive') revision++;
     if (method === 'DELETE') return route.fulfill({ status: 204 });
     if (url.pathname === commissioning) {
@@ -359,3 +364,33 @@ test('commissioning opens optional PhonePatch only after the exact new port is a
     server: 'sip.example.invalid', username: 'fixture-operator', protocol: 'sip', port: 5060,
   });
 });
+
+test('commissioning reports safe recovery when an idle save conflict follows a failed activation', async ({ page }) => {
+  const { dialog, writes } = await installCommissioning(page, { conflict: { action: 'save', activation: 'failed' } });
+  const next = dialog.getByRole('button', { name: 'Next', exact: true });
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  await next.click();
+  await dialog.getByLabel('Callsign', { exact: true }).fill('N0CALL');
+  await next.click();
+  await expect(dialog.getByRole('heading', { name: 'Receive voice calibration' })).toBeFocused();
+  await next.click();
+  await expect(dialog.getByRole('heading', { name: 'DTMF calibration', exact: true })).toBeFocused();
+  await next.click();
+  const save = dialog.getByRole('button', { name: 'Save port', exact: true });
+  await save.click();
+  await expect(dialog.getByRole('alert').getByText(/Restore the last working configuration/)).toBeVisible();
+  await expect(save).toBeEnabled();
+  expect(writes.filter(({ body }) => body?.action === 'save')).toHaveLength(1);
+});
+
+for (const { activation, message } of [
+  { activation: 'recovery_required', message: /Restore the last working configuration/ },
+  { activation: 'confirmed', message: /The controller is busy or the active configuration changed/ },
+]) {
+  test(`commissioning retains the right initial conflict message with ${activation} activation`, async ({ page }) => {
+    const { dialog } = await installCommissioning(page, { conflict: { action: 'acquire', activation } });
+    await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+    await expect(dialog.getByRole('alert').getByText(message)).toBeVisible();
+    await expect(dialog.getByRole('heading', { name: 'Choose and test a radio interface' })).toBeVisible();
+  });
+}

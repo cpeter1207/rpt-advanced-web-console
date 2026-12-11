@@ -75,6 +75,14 @@ const errorId = error => {
   return 'config-request-error';
 };
 
+/** Distinguish an activation recovery conflict from concurrent editing. */
+export async function configurationConflict(api, entry, failure, signal) {
+  if (failure.status !== 409) return failure;
+  const health = await api.follow(entry, 'rpt:health', { signal }).catch(() => undefined);
+  return ['failed', 'recovery_required'].includes(health?.body.status?.historical_activation)
+    ? { code: 'configuration_activation_failed' } : failure;
+}
+
 function revealField(control) {
   for (let group = control?.closest('details'); group; group = group.parentElement?.closest('details')) {
     group.open = true;
@@ -386,7 +394,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
   const effectiveDocument = projection => projection && publicAuthored(sparse(projection, true), secretFields);
   const createDocument = () => {
     const draft = fieldDefault(info.schema, info.schema);
-    return accountCreationDefaults(profile, info.schema, defaults(draft));
+    return accountCreationDefaults(profile, info.schema, defaults?.(draft) ?? draft);
   };
   const localDocument = resource => inherited ? {
     key: inherited.body.key,
@@ -632,14 +640,8 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
       if (signal.aborted) return;
       if (setupAccount && await setupAccount.onSaveFailure(failure, signal)) return;
       if (signal.aborted) return;
-      let feedback = failure;
-      if (failure.status === 409) {
-        const health = await api.follow(entry, 'rpt:health', { signal }).catch(() => undefined);
-        if (signal.aborted) return;
-        if (['failed', 'recovery_required'].includes(health?.body.status?.historical_activation)) {
-          feedback = { code: 'configuration_activation_failed' };
-        }
-      }
+      const feedback = await configurationConflict(api, entry, failure, signal);
+      if (signal.aborted) return;
       setError(feedback);
       if (showSecrets) setSecretVersion(version => version + 1);
       if (failure.status === 412) {

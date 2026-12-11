@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { HalError } from '../hal/client.js';
-import { Activation, Feedback } from './resource.jsx';
+import { Activation, configurationConflict, Feedback } from './resource.jsx';
 import { savedPortReceipt, useCommissioningSession } from './setup-radio-session.js';
 import { CalibrationStep, InterfaceStep, PortCountStep, PortSettingsStep, TransmitToneStep, VerifyPortStep } from './setup-radio-steps.jsx';
 import './setup-radio.css';
@@ -223,7 +223,10 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
       outcomeError = failure;
     }
     setCheckSave(true);
-    if (await reconcile(signal) === 'idle') throw outcomeError ?? new HalError('invalid_response');
+    if (await reconcile(signal) === 'idle') {
+      if (!outcomeError) throw new HalError('invalid_response');
+      throw await configurationConflict(api, entry, outcomeError, signal);
+    }
   });
 
   const applyLevels = () => runManual(async signal => {

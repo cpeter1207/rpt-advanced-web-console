@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -22,7 +21,7 @@ function restoreCounters(sources, documentCounts) {
 }
 
 export const test = directory ? base.extend({
-  sourceCounters: [async ({ page }, use) => {
+  sourceCounters: [async ({ page }, use, { testId }) => {
     const documents = new Set();
     const storageKey = '__rptCoverageArchive';
     await page.exposeBinding('__rptCoverageDocument', ({ frame }, id) => {
@@ -61,11 +60,13 @@ export const test = directory ? base.extend({
     }), storageKey));
     assert(documents.size, 'No browser documents ran the coverage fixture');
     assert(documents.has(current.id), 'The current document was not tracked for coverage');
+    const reports = [];
     for (const id of documents) {
       const counters = id === current.id ? current.counters : current.archive.documents[id] &&
         restoreCounters(current.archive.sources, current.archive.documents[id]);
       assert(counters && Object.keys(counters).length, 'A browser document did not report instrumented source counters');
-      writeFileSync(join(directory, `${randomUUID()}.json`), JSON.stringify(counters));
+      reports.push(counters);
     }
+    writeFileSync(join(directory, `${testId}.json`), JSON.stringify(reports), { flag: 'wx' });
   }, { auto: true }],
 }) : base;

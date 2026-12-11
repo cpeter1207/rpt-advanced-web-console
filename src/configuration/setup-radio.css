@@ -1,0 +1,30 @@
+.radio-setup fieldset {
+  display: grid;
+  gap: .5rem;
+  min-inline-size: 0;
+  margin-block: .75rem;
+}
+
+.setup-observations {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: .5rem 1rem;
+}
+
+.setup-observations dd {
+  margin-inline-start: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.setup-gain {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: .75rem;
+}
+
+.setup-gain input {
+  grid-column: 1;
+  min-inline-size: 0;
+  inline-size: 100%;
+}

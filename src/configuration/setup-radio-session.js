@@ -1,0 +1,169 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { HalError } from '../hal/client.js';
+
+const readInterval = 400;
+const requestTimeout = () => AbortSignal.timeout(8000);
+const retired = failure => [404, 410].includes(failure.status);
+
+export function savedPortReceipt(api, session) {
+  const saved = session?.body.saved;
+  if (!saved?.created) return undefined;
+  const receipt = { body: saved, url: session.url };
+  const [self] = api.links(receipt, 'self');
+  return { ...receipt, location: saved.location ? api.resolve(saved.location, { base: session.url }) : self };
+}
+
+async function releaseSession(api, entry, url, signal) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const current = await api.get(url, { signal });
+      if (!current.body.saved) await api.write(entry, current, 'DELETE', { etag: current.etag, signal });
+      return;
+    } catch (failure) {
+      if (retired(failure)) return;
+      if (failure.status !== 412 || attempt > 0) throw failure;
+    }
+  }
+}
+
+/** Serialize commands. The controller owns the lease, even when browser cleanup fails. */
+export function useCommissioningSession(api, entry, collection) {
+  const [session, setSession] = useState();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState();
+  const current = useRef();
+  const pending = useRef();
+  const mounted = useRef(false);
+  const revision = useRef(0);
+  const renewed = useRef(0);
+  const publish = useCallback(resource => {
+    current.current = resource;
+    if (mounted.current) setSession(resource);
+    return resource;
+  }, []);
+
+  useEffect(() => {
+    mounted.current = true;
+    const leave = () => {
+      const resource = current.current;
+      if (resource && !resource.body.saved) void releaseSession(api, entry, resource.url, requestTimeout()).catch(() => {});
+    };
+    globalThis.addEventListener('pagehide', leave);
+    return () => {
+      mounted.current = false;
+      globalThis.removeEventListener('pagehide', leave);
+      leave();
+    };
+  }, [api, entry]);
+
+  const run = useCallback(async operation => {
+    if (pending.current) return undefined;
+    const signal = requestTimeout();
+    pending.current = signal;
+    revision.current++;
+    setBusy(true);
+    setError(undefined);
+    try {
+      return await operation(signal);
+    } catch (failure) {
+      if (mounted.current) setError(failure);
+      return undefined;
+    } finally {
+      pending.current = undefined;
+      if (mounted.current) setBusy(false);
+    }
+  }, []);
+
+  const command = useCallback(async (body, signal) => {
+    const resource = current.current;
+    if (!resource) throw new HalError('link_unavailable');
+    try {
+      const result = await api.write(entry, resource, 'POST', { body, etag: resource.etag, signal });
+      if (body.action === 'save') return result;
+      const fresh = publish(await api.get(resource.url, { signal }));
+      if (body.action === 'test' && document.hidden && fresh.body.observations?.ptt_requested) {
+        await api.write(entry, fresh, 'POST', { body: { action: 'stop' }, etag: fresh.etag, signal });
+        return publish(await api.get(resource.url, { signal }));
+      }
+      return fresh;
+    } catch (failure) {
+      if (failure.status === 412) {
+        const fresh = await api.get(resource.url, { signal });
+        publish(fresh);
+      }
+      throw failure;
+    }
+  }, [api, entry, publish]);
+
+  const url = session?.url;
+  useEffect(() => {
+    if (!url) return;
+    const controller = new AbortController();
+    let timer;
+    async function read() {
+      if (controller.signal.aborted) return;
+      const before = revision.current;
+      const resource = current.current;
+      if (resource?.url === url && !resource.body.saved && !pending.current) {
+        try {
+          const now = Date.now();
+          const keepalive = resource.body.lease_seconds * 1000 / 3;
+          if (!document.hidden && Number.isFinite(keepalive) && keepalive > 0 && now - renewed.current >= keepalive) {
+            renewed.current = now;
+            await run(signal => command({ action: 'keepalive' }, signal));
+          } else {
+            const fresh = await api.get(url, { signal: controller.signal });
+            if (before === revision.current && !controller.signal.aborted) publish(fresh);
+          }
+        } catch (failure) {
+          if (!controller.signal.aborted && before === revision.current) {
+            setError(currentError => currentError ?? failure);
+            if (retired(failure)) publish(undefined);
+          }
+        }
+      }
+      if (!controller.signal.aborted) timer = setTimeout(read, readInterval);
+    }
+    timer = setTimeout(read, readInterval);
+    const hide = () => {
+      if (document.hidden && !pending.current && current.current?.body.observations?.ptt_requested) {
+        void run(signal => command({ action: 'stop' }, signal));
+      }
+    };
+    document.addEventListener('visibilitychange', hide);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', hide);
+    };
+  }, [url, api, command, publish, run]);
+
+  return { session, busy, error, run, command,
+    noteSaved(receipt) {
+      if (current.current) publish({ ...current.current, body: { ...current.current.body, saved: receipt.body } });
+    },
+    async acquire(body, signal) {
+      if (current.current) await releaseSession(api, entry, current.current.url, signal);
+      publish(undefined);
+      const opened = await api.write(entry, collection, 'POST', { body, signal });
+      const [self] = api.links(opened, 'self');
+      const target = opened.location ?? self;
+      if (!target || target === collection.url) throw new HalError('invalid_response', opened.status);
+      if (!mounted.current) {
+        await releaseSession(api, entry, target, requestTimeout());
+        return undefined;
+      }
+      current.current = { ...opened, url: target };
+      renewed.current = Date.now();
+      return publish(await api.get(target, { signal }));
+    },
+    async refresh(signal) {
+      if (current.current) return publish(await api.get(current.current.url, { signal }));
+    },
+    async release(signal) {
+      if (current.current && !current.current.body.saved) await releaseSession(api, entry, current.current.url, signal);
+      publish(undefined);
+      return true;
+    },
+  };
+}

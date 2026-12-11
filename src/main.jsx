@@ -569,7 +569,8 @@ function Console() {
         </div>
         </div>
         {portAction && <Suspense fallback={null}><PortHomeAction {...props} action={portAction.action}
-          setup={!multiport} returnFocusFallback={heading} port={portAction.resource} onClose={() => setPortAction(null)} onPortsReadback={ports => {
+          setup={!multiport} returnFocusFallback={heading} port={portAction.resource} onClose={() => setPortAction(null)}
+          onMetadataReadback={updateMetadata} onPortsReadback={ports => {
             updatePorts(ports);
             if (portAction.action === "remove" && !ports.some(({ body }) => body.id === portAction.resource.body.id)) {
               setFocusRevision(value => value + 1);

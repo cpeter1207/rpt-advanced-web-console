@@ -95,11 +95,11 @@ function ServicesComplete({ api, t, tasks, accepted, onClose, onAnotherPort }) {
   </section>;
 }
 
-export function SetupServices({ api, entry, port, receipt, t, label, Editor, busy, setBusy, onClose, onAnotherPort }) {
+export function SetupServices({ api, entry, port, receipt, t, label, Editor, busy, setBusy, onClose, onAnotherPort, onNoServices = onClose, verifiedActive }) {
   const [step, setStep] = useState(0);
   const [accepted, setAccepted] = useState({});
   const [denied, setDenied] = useState({});
-  const [active, setActive] = useState(false);
+  const [active, setActive] = useState(Boolean(verifiedActive));
   const [retry, setRetry] = useState(0);
   const tracksActivation = Boolean(receipt.body?.desired_revision && api.links(receipt, 'rpt:changes').length);
   const result = useRead(async signal => {
@@ -110,8 +110,8 @@ export function SetupServices({ api, entry, port, receipt, t, label, Editor, bus
   }, [api, entry, port, t, label, retry]);
   const tasks = result.data;
   useEffect(() => {
-    if (tasks?.length === 0) onClose();
-  }, [tasks, onClose]);
+    if (tasks?.length === 0) onNoServices();
+  }, [tasks, onNoServices]);
 
   if (!tasks?.length || tracksActivation && !active) return <>
     {result.error ? <>

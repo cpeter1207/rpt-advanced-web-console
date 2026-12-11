@@ -1,0 +1,232 @@
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { HalError } from '../hal/client.js';
+import { Activation, Feedback } from './resource.jsx';
+import { savedPortReceipt, useCommissioningSession } from './setup-radio-session.js';
+import { CalibrationStep, InterfaceStep, PortCountStep, PortSettingsStep, TransmitToneStep, VerifyPortStep } from './setup-radio-steps.jsx';
+import './setup-radio.css';
+
+const limits = {
+  capture_gain: [16, 999, 1, 500], tx_a_gain: [16, 999, 1, 500], tx_b_gain: [16, 999, 1, 500],
+  rx_gain_db: [-30, 30, 0.1, 0], dtmf_gain_db: [-30, 30, 0.1, 0], ctcss_gain_db: [-30, 30, 0.1, 0],
+  tx_signaling_level_dbfs: [-90, 0, 0.1, -20],
+};
+
+const affectedChecks = {
+  capture_gain: ['voice', 'dtmf', 'ctcss', 'receive'], rx_gain_db: ['voice', 'receive'], dtmf_gain_db: ['dtmf'],
+  ctcss_gain_db: ['ctcss', 'receive'], tx_a_gain: ['verify-transmit'], tx_b_gain: ['verify-transmit'],
+  tx_signaling_level_dbfs: ['verify-transmit'], tone_family: ['ctcss', 'receive', 'verify-transmit'],
+  rx_tone_enabled: ['ctcss', 'receive'], rx_ctcss_hz: ['ctcss', 'receive'], rx_dcs_code: ['receive'],
+  rx_ctcss_source: ['ctcss', 'receive'], tx_tone_enabled: ['verify-transmit'], tx_ctcss_hz: ['verify-transmit'],
+  tx_dcs_code: ['verify-transmit'], deemphasis: ['voice', 'receive'], cos_source: ['receive'], cos_pin: ['receive'],
+  cos_inverted: ['receive'], ptt_pin: ['verify-transmit'], ptt_inverted: ['verify-transmit'],
+};
+
+function availableInterfaces(resource) {
+  return (resource.body.interfaces ?? []).filter(item => item.available === true && item.id && item.label);
+}
+
+export function PortSetupWizard({ api, entry, collection, existingPorts, t, closeRequest, onClose, onSaved }) {
+  const form = useId();
+  const heading = useRef(null);
+  const initialDevices = availableInterfaces(collection);
+  const modeWritable = !existingPorts && collection.body.site_mode_writable !== false;
+  const chooseMode = modeWritable && initialDevices.length !== 1;
+  const [stage, setStage] = useState(chooseMode ? 'count' : 'interface');
+  const [mode, setMode] = useState(!modeWritable ? (collection.body.multiport ? 'multiple' : 'single')
+    : chooseMode ? undefined : 'single');
+  const [inventory, setInventory] = useState(collection);
+  const devices = availableInterfaces(inventory);
+  const [selected, setSelected] = useState(initialDevices.length === 1 ? initialDevices[0].id : '');
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manual, setManual] = useState({ backend: 'alsa', device_identifier: '' });
+  const [activeInterface, setActiveInterface] = useState();
+  const [edits, setEdits] = useState({});
+  const [checks, setChecks] = useState({});
+  const [transmitTested, setTransmitTested] = useState(false);
+  const [receipt, setReceipt] = useState();
+  const [checkSave, setCheckSave] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const delivered = useRef(false);
+  const radio = useCommissioningSession(api, entry, inventory);
+  const { session, busy, error, run, command } = radio;
+  const view = session?.body;
+  const capabilities = view?.interface?.capabilities ?? activeInterface?.capabilities ?? {};
+  const pins = view?.interface?.control_pins ?? activeInterface?.control_pins ?? [];
+  const draft = { mode: 'simplex', tone_family: 'none', ...view?.settings, ...edits };
+  const result = view?.result;
+  const observations = view?.observations;
+  const stages = [...(chooseMode ? ['count'] : []), 'interface', 'port', 'voice', 'dtmf',
+    ...(draft.tone_family === 'ctcss' && draft.rx_tone_enabled && draft.rx_ctcss_source === 'dsp' ? ['ctcss'] : []),
+    ...(draft.tone_family !== 'none' && draft.tx_tone_enabled ? ['signaling'] : []), 'verify'];
+
+  useLayoutEffect(() => { heading.current?.focus(); }, [stage]);
+  useEffect(() => {
+    if (!session && stage !== 'count' && stage !== 'interface' && !receipt && !checkSave) setStage('interface');
+  }, [session, stage, receipt, checkSave]);
+  const checkKind = result?.kind === 'dtmf_full' ? 'dtmf' : result?.kind;
+  const checkState = result?.state;
+  useEffect(() => {
+    if (checkKind && checkState) setChecks(current => ({ ...current, [checkKind]: checkState }));
+  }, [checkKind, checkState]);
+
+  useLayoutEffect(() => {
+    const close = () => setClosing(true);
+    closeRequest.current = close;
+    globalThis.addEventListener('popstate', close);
+    return () => {
+      closeRequest.current = null;
+      globalThis.removeEventListener('popstate', close);
+    };
+  }, [closeRequest]);
+  useEffect(() => {
+    if (!closing || busy) return;
+    setClosing(false);
+    void run(radio.release).then(released => { if (released) onClose(); });
+  }, [busy, closing, onClose, radio.release, run]);
+
+  function update(key, value) {
+    setEdits(current => ({ ...current, [key]: value,
+      ...(key === 'callsign' && (!draft.name || draft.name === draft.callsign) && { name: value }) }));
+    const affected = affectedChecks[key];
+    if (affected) {
+      setChecks(current => ({ ...current, ...Object.fromEntries(affected.map(check => [check, 'needs_verification'])) }));
+      if (affected.includes('verify-transmit')) setTransmitTested(false);
+    }
+  }
+
+  async function applyDraft(signal) {
+    const settings = Object.fromEntries(Object.entries(edits).filter(([, value]) => value !== undefined));
+    if (Object.keys(settings).length) {
+      await command({ action: 'settings', settings }, signal);
+      setEdits({});
+    }
+  }
+
+  async function stopTest(signal) {
+    const stopped = await command({ action: 'stop' }, signal);
+    const reading = stopped.body.observations;
+    if (reading?.ptt_requested || reading?.physical_ptt) throw new HalError('commissioning_ptt_not_released');
+  }
+
+  const acquire = selection => void run(async signal => {
+    const opened = await radio.acquire(selection, signal);
+    if (!opened) return;
+    if (selection.manual) {
+      setSelected('');
+      setActiveInterface({ label: selection.manual.device_identifier });
+    } else setActiveInterface(devices.find(item => item.id === selection.interface_id));
+    setChecks({});
+    setTransmitTested(false);
+    setEdits({});
+    const multiport = mode === 'multiple';
+    if (modeWritable && opened.body.settings?.multiport !== multiport) {
+      await command({ action: 'settings', settings: { multiport } }, signal);
+    }
+    await command({ action: 'measure', kind: 'noise' }, signal);
+  });
+
+  async function readInventory(signal) {
+    const incoming = await api.get(collection.url, { signal });
+    const compatible = availableInterfaces(incoming);
+    setInventory(incoming);
+    setSelected(current => compatible.some(item => item.id === current) ? current : compatible.length === 1 ? compatible[0].id : '');
+  }
+  const rescan = () => void run(readInventory);
+
+  const test = testSignal => void run(async signal => {
+    await applyDraft(signal);
+    await command({ action: 'test', signal: testSignal }, signal);
+    if (testSignal === 'verify') setTransmitTested(true);
+  });
+  const measure = kind => void run(async signal => {
+    if (observations?.ptt_requested || observations?.physical_ptt) await stopTest(signal);
+    await applyDraft(signal);
+    await command({ action: 'measure', kind }, signal);
+  });
+  const stop = () => void run(stopTest);
+  const changeInterface = () => void run(async signal => {
+    await stopTest(signal);
+    await radio.release(signal);
+    setActiveInterface(undefined);
+    await readInventory(signal);
+  });
+
+  const navigate = direction => {
+    const target = stages[stages.indexOf(stage) + direction];
+    if (!target) return;
+    if (!session) {
+      setStage(target);
+      return;
+    }
+    void run(async signal => {
+      await stopTest(signal);
+      if (target === 'count') {
+        await radio.release(signal);
+        setActiveInterface(undefined);
+      } else if (direction > 0) await applyDraft(signal);
+      setStage(target);
+    });
+  };
+
+  async function reconcile(signal) {
+    const current = await radio.refresh(signal);
+    const recovered = savedPortReceipt(api, current);
+    if (recovered) {
+      radio.noteSaved(recovered);
+      setReceipt(recovered);
+    }
+    if (recovered || current?.body.save_state === 'idle') setCheckSave(false);
+    return current?.body.save_state;
+  }
+
+  const save = () => void run(async signal => {
+    await stopTest(signal);
+    await applyDraft(signal);
+    let outcomeError;
+    try {
+      const accepted = await command({ action: 'save' }, signal);
+      if (accepted.body?.created && (accepted.location || api.links(accepted, 'self').length)) {
+        radio.noteSaved(accepted);
+        setReceipt(accepted);
+        return;
+      }
+    } catch (failure) {
+      if (failure.status >= 400 && failure.status < 500 && ![408, 409, 412, 425, 429].includes(failure.status)) throw failure;
+      outcomeError = failure;
+    }
+    setCheckSave(true);
+    if (await reconcile(signal) === 'idle') throw outcomeError ?? new HalError('invalid_response');
+  });
+
+  const applyLevels = () => void run(applyDraft);
+  const common = { t, draft, update, busy: busy || checkSave || Boolean(receipt), capabilities, observations,
+    test, measure, stop, applyLevels, limits };
+  return <section className="radio-setup" aria-busy={busy}>
+    <h3 ref={heading} tabIndex={-1}>{t('config-radio-setup-step-' + stage)}</h3>
+    {error?.code === 'commissioning_ptt_not_released'
+      ? <p role="alert">{t('config-radio-setup-ptt-not-released')}</p> : <Feedback error={error} t={t} />}
+    {stage === 'count' && <PortCountStep {...{ mode, setMode, t }} />}
+    {stage === 'interface' && <InterfaceStep {...{ ...common, devices, selected, setSelected, manual, setManual, manualOpen,
+      rescan, acquire, changeInterface, pins }} toggleManual={() => setManualOpen(value => !value)} session={view}
+      interfaceName={activeInterface?.label ?? view?.interface?.label} />}
+    {stage === 'port' && <PortSettingsStep {...{ ...common, form }} advance={() => navigate(1)} />}
+    {['voice', 'dtmf', 'ctcss'].includes(stage) && <CalibrationStep {...common} step={stage} result={result} />}
+    {stage === 'signaling' && <TransmitToneStep {...common} />}
+    {stage === 'verify' && <VerifyPortStep {...{ ...common, checks, transmitTested }}
+      confirmTransmit={heard => setChecks(current => ({ ...current, 'verify-transmit': heard ? 'passed' : 'needs_verification' }))} />}
+    {receipt ? <Activation {...{ api, receipt, t }} onActive={() => {
+      if (delivered.current) return;
+      delivered.current = true;
+      onSaved(receipt, mode === 'multiple');
+    }} /> : checkSave ? <>
+      <p role="status">{t('config-radio-setup-save-check')}</p>
+      <button type="button" disabled={busy} onClick={() => void run(reconcile)}>{t('config-readback-refresh')}</button>
+    </> : <div className="config-account-actions">
+      {stages.indexOf(stage) > 0 && <button type="button" disabled={busy} onClick={() => navigate(-1)}>{t('config-setup-service-back')}</button>}
+      {stage === 'verify' ? <button type="button" disabled={busy || !session} onClick={save}>{t('config-radio-setup-save')}</button>
+        : stage === 'port' ? <button type="submit" form={form} disabled={busy}>{t('config-setup-service-next')}</button>
+          : <button type="button" disabled={busy || (stage === 'count' ? !mode : !session)}
+            onClick={() => navigate(1)}>{t('config-setup-service-next')}</button>}
+    </div>}
+  </section>;
+}

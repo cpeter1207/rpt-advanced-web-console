@@ -374,7 +374,7 @@ function Editor() {
   await expect(unread).toHaveText('3');
 });
 
-test('newer status and settings reads stay visible after previous responses finish', async ({ page }) => {
+async function verifyRetiredStatus(page, failure) {
   await mountEditor(page, `
 import { useEffect, useState } from 'react';
 import { useRead } from './src/configuration/resource.jsx';
@@ -402,8 +402,13 @@ window.fetch = async (url, { signal }) => {
 window.snapshotFixture = {
   started: () => Boolean(oldSignal && settingsSignal),
   aborted: () => oldSignal.aborted && settingsSignal.aborted,
-  deliver() {
+  deliver(failure) {
     previousSettings.resolve('Previous settings');
+    if (failure) {
+      old.resolve(new Response(null, { status: 401 }));
+      setTimeout(decoded.resolve, 0);
+      return;
+    }
     const previous = response('Previous station');
     const json = previous.json.bind(previous);
     previous.json = async () => {
@@ -445,7 +450,7 @@ function Editor() {
   await expect(station).toHaveText('Current station');
   await expect(settings).toHaveText('Current settings');
   expect(await page.evaluate(() => window.snapshotFixture.aborted())).toBe(true);
-  await page.evaluate(() => window.snapshotFixture.deliver());
+  await page.evaluate(fail => window.snapshotFixture.deliver(fail), failure);
   await expect(page.getByLabel('Retired snapshot', { exact: true })).toHaveText('Received');
   await expect(station).toHaveText('Current station');
   await expect(settings).toHaveText('Current settings');
@@ -453,6 +458,14 @@ function Editor() {
   await expect(display).toHaveText('Paused');
   await pause.press('Enter');
   await expect(display).toHaveText('Live');
+}
+
+test('newer status and settings reads stay visible after previous responses finish', async ({ page }) => {
+  await verifyRetiredStatus(page, false);
+});
+
+test('a rejected retired status request cannot clear the new snapshot', async ({ page }) => {
+  await verifyRetiredStatus(page, true);
 });
 
 test('a pending Home roster read cannot consume a newer Refresh request', async ({ page }) => {

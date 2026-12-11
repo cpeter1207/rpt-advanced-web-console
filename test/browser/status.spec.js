@@ -562,7 +562,6 @@ async function aggregateStatus(page) {
 
 test("the all-port feed assembles pages and restores the Home roster after a new port appears", async ({ page }) => {
   const streams = [];
-  let rosterReads = 0;
   let rosterAvailable = true;
   let members = [port];
   let snapshot;
@@ -586,7 +585,6 @@ test("the all-port feed assembles pages and restores the Home roster after a new
     },
   });
   await page.route("**" + portCollection, route => {
-    rosterReads++;
     if (!rosterAvailable) return route.fulfill({ status: 503, json: { error: "unavailable" } });
     return route.fulfill({ json: { configuration: { members }, _links: {
       item: members.map(id => ({ href: portCollection + id + "/" })),
@@ -600,6 +598,7 @@ test("the all-port feed assembles pages and restores the Home roster after a new
     if (streams.length > 1) sendPage(socket, "1", snapshot);
   });
   await page.goto("/");
+  await expect(portCard(page)).toBeVisible();
   await expect(cpuReading(page)).toHaveText(/18.*%/);
   await expect.poll(() => streams.length).toBe(1);
   const feed = new URL(streams[0].url());
@@ -617,10 +616,12 @@ test("the all-port feed assembles pages and restores the Home roster after a new
     scope: { port_id: otherPort }, subject: { type: "port", id: otherPort, generation: "2" },
     kind: "port.added", operation: "upsert", data: { id: otherPort, generation: "2" },
   };
+  const unavailableRoster = page.waitForResponse(response =>
+    response.status() === 503 && new URL(response.url()).pathname === portCollection);
   sendStatusEvent(streams[0], { ...added, seq: "3" });
+  await unavailableRoster;
   await expect(cpuReading(page)).toHaveText(/47.*%/);
   await expect.poll(() => streams.length).toBe(2);
-  await expect.poll(() => rosterReads).toBe(2);
   await expect(portCard(page, "70 cm repeater")).toHaveCount(0);
 
   rosterAvailable = true;
@@ -641,7 +642,6 @@ test("the all-port feed assembles pages and restores the Home roster after a new
   await expect(cpuReading(page)).toHaveText(/61.*%/);
   await expect(portCard(page, "70 cm repeater")).toBeVisible();
   expect(streams).toHaveLength(3);
-  expect(rosterReads).toBe(3);
 });
 
 test("site Overview drops a retired port even while its observations are paused", async ({ page }) => {
@@ -949,32 +949,34 @@ test("a missing port status descriptor waits for a valid roster before retiring 
   await expect(portCard(page)).toBeVisible();
   const descriptor = "/api/v1/status/ports/" + port + "/";
   let descriptorReads = 0;
-  let rosterReads = 0;
-  let valid = false;
   await page.route("**" + descriptor, route => {
     descriptorReads++;
     return route.fulfill({ status: 404, json: { error: "not_found" } });
   });
-  await page.route("**" + portCollection, route => {
-    rosterReads++;
-    return route.fulfill({ json: { configuration: { members: valid ? [] : ["not-a-port-id"] },
-      _links: { item: [] } } });
-  });
+  // Settings can also read this collection. Keep the roster invalid until
+  // the status descriptor itself retries, independent of those other reads.
+  await page.route("**" + portCollection, route => route.fulfill({ json: {
+    configuration: { members: descriptorReads < 2 ? ["not-a-port-id"] : [] }, _links: { item: [] },
+  } }));
   const now = new Date();
   await page.clock.install({ time: now });
   await page.clock.pauseAt(new Date(now.getTime() + 1_000));
+  const invalidRoster = page.waitForResponse(response =>
+    descriptorReads === 1 && new URL(response.url()).pathname === portCollection);
   await openPortConfiguration(page);
+  await invalidRoster;
   const removed = page.getByRole("alert").filter({ hasText: "That port is unavailable. Showing the site." });
-  await expect.poll(() => rosterReads).toBe(1);
+  expect(descriptorReads).toBe(1);
   await expect(page).toHaveURL(portUrl());
   await expect(removed).toHaveCount(0);
 
-  valid = true;
-  await page.clock.runFor(1_500);
+  await expect.poll(async () => {
+    await page.clock.runFor(1_500);
+    return descriptorReads;
+  }).toBe(2);
   await expect(removed).toBeVisible();
   await expect(page).not.toHaveURL(/port=/);
   expect(descriptorReads).toBe(2);
-  expect(rosterReads).toBe(2);
   await openNavigationPage(page, "Home");
   await expect(portCard(page)).toHaveCount(0);
 });

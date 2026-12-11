@@ -30,7 +30,9 @@ technology, deployment and radio acceptance remain tracked in the approved
 design and its checklist.
 
 The Debian 13 amd64 coverage gate runs the unit and browser suites with
-matching source counters in a disposable build. It counts every authored
+matching source counters in one disposable build. CI distributes browser
+test files across four workers on the same runner; local coverage stays
+single-worker. It counts every authored
 runtime JS and JSX file and reports uncovered code in `coverage/summary.json`
 and `coverage/combined.json`. The regular bundle and Debian package use the
 unmodified sources.

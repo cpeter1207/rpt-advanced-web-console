@@ -99,7 +99,7 @@ function run(unitOnly) {
       runCommand(stage, join(stage, 'node_modules', '.bin', 'esbuild'), [
         'test/browser/reader.js', '--bundle', '--platform=browser', '--format=esm', '--outfile=dist/test/browser/reader.js',
       ]);
-      const browserStatus = runCommand(stage, 'npm', ['run', 'test:e2e', '--', '--workers=1', '--reporter=line'],
+      const browserStatus = runCommand(stage, 'npm', ['run', 'test:e2e', '--', process.env.CI ? '--workers=4' : '--workers=1', '--reporter=line'],
         { RPT_CONSOLE_BROWSER_COVERAGE: browserDir }, true);
       browserFailed = browserStatus !== 0;
       reports.push(...readReports(browserDir, 'browser', !browserFailed));

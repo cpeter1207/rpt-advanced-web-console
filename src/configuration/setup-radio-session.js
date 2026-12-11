@@ -81,8 +81,11 @@ export function useCommissioningSession(api, entry, collection) {
     try {
       const result = await api.write(entry, resource, 'POST', { body, etag: resource.etag, signal });
       if (body.action === 'save') return result;
-      const fresh = publish(await api.get(resource.url, { signal }));
-      if (body.action === 'test' && document.hidden && fresh.body.observations?.ptt_requested) {
+      const adjustingTransmit = body.action === 'settings' && resource.body.observations?.ptt_requested;
+      if (body.action === 'test' || body.action === 'keepalive' || adjustingTransmit) renewed.current = Date.now();
+      const useReceipt = adjustingTransmit || body.action === 'program_sa818' || body.action === 'keepalive';
+      const fresh = publish(useReceipt && result.etag && result.body?.observations ? result : await api.get(resource.url, { signal }));
+      if (document.hidden && fresh.body.observations?.ptt_requested) {
         await api.write(entry, fresh, 'POST', { body: { action: 'stop' }, etag: fresh.etag, signal });
         return publish(await api.get(resource.url, { signal }));
       }
@@ -91,6 +94,9 @@ export function useCommissioningSession(api, entry, collection) {
       if (failure.status === 412) {
         const fresh = await api.get(resource.url, { signal });
         publish(fresh);
+      } else if (body.action === 'program_sa818') {
+        const fresh = await api.get(resource.url, { signal }).catch(() => undefined);
+        if (fresh) publish(fresh);
       }
       throw failure;
     }
@@ -108,7 +114,8 @@ export function useCommissioningSession(api, entry, collection) {
       if (resource?.url === url && !resource.body.saved && !pending.current) {
         try {
           const now = Date.now();
-          const keepalive = resource.body.lease_seconds * 1000 / 3;
+          const duration = resource.body.observations?.ptt_requested && resource.body.reference_heartbeat_seconds || resource.body.lease_seconds;
+          const keepalive = duration * 1000 / 3;
           if (!document.hidden && Number.isFinite(keepalive) && keepalive > 0 && now - renewed.current >= keepalive) {
             renewed.current = now;
             await run(signal => command({ action: 'keepalive' }, signal));

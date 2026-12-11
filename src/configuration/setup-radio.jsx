@@ -1,7 +1,8 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { HalError } from '../hal/client.js';
 import { Activation, configurationConflict, Feedback } from './resource.jsx';
 import { savedPortReceipt, useCommissioningSession } from './setup-radio-session.js';
+import { isSa818, Sa818Setup } from './setup-sa818.jsx';
 import { CalibrationStep, InterfaceStep, measurementPrompt, PortCountStep, PortSettingsStep, transmitProgress,
   TransmitToneStep, VerifyPortStep } from './setup-radio-steps.jsx';
 import './setup-radio.css';
@@ -13,7 +14,7 @@ const limits = {
 };
 
 const affectedChecks = {
-  capture_gain: ['voice', 'dtmf', 'ctcss', 'receive'], rx_gain_db: ['voice', 'receive'], dtmf_gain_db: ['dtmf'],
+  capture_gain: ['voice', 'dtmf', 'dtmf_full', 'ctcss', 'receive'], rx_gain_db: ['voice', 'receive'], dtmf_gain_db: ['dtmf', 'dtmf_full'],
   ctcss_gain_db: ['ctcss', 'receive'], tx_a_gain: ['verify-transmit'], tx_b_gain: ['verify-transmit'],
   tx_signaling_level_dbfs: ['verify-transmit'], tone_output: ['verify-transmit'], tone_family: ['ctcss', 'receive', 'verify-transmit'],
   rx_tone_enabled: ['ctcss', 'receive'], rx_ctcss_hz: ['ctcss', 'receive'], rx_dcs_code: ['receive'],
@@ -47,6 +48,7 @@ function useSpokenPrompt(enabled, message) {
 const setupErrors = {
   commissioning_ptt_not_released: 'config-radio-setup-ptt-not-released',
   commissioning_ptt_unavailable: 'config-radio-setup-ptt-unavailable',
+  commissioning_sa818_unavailable: 'config-radio-setup-sa818-uncertain',
 };
 
 export function PortSetupWizard({ api, entry, collection, existingPorts, t, closeRequest, onClose, onSaved }) {
@@ -66,11 +68,15 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   const [manual, setManual] = useState({ backend: 'alsa', device_identifier: '' });
   const [activeInterface, setActiveInterface] = useState();
   const [edits, setEdits] = useState({});
+  const [liveGains, setLiveGains] = useState({});
+  const [referenceStop, setReferenceStop] = useState(false);
   const [checks, setChecks] = useState({});
   const [transmitTested, setTransmitTested] = useState(false);
   const [transmitStarted, setTransmitStarted] = useState(false);
   const [spokenCues, setSpokenCues] = useState(false);
   const [sa818Cos, setSa818Cos] = useState(false);
+  const [useSa818, setUseSa818] = useState(false);
+  const [manualChannel, setManualChannel] = useState();
   const [receipt, setReceipt] = useState();
   const [checkSave, setCheckSave] = useState(false);
   const [closing, setClosing] = useState(false);
@@ -78,7 +84,17 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   const automaticNoise = useRef(false);
   const radio = useCommissioningSession(api, entry, inventory);
   const { session, busy, error, run, command } = radio;
+  const stopTest = useCallback(async signal => {
+    setLiveGains({});
+    const stopped = await command({ action: 'stop' }, signal);
+    const reading = stopped.body.observations;
+    if (reading?.ptt_requested || reading?.physical_ptt) throw new HalError('commissioning_ptt_not_released');
+  }, [command]);
   const view = session?.body;
+  const sa818Supported = Array.isArray(view?.sa818_devices);
+  const sa818Detected = sa818Supported && (isSa818(view.interface) || isSa818(activeInterface));
+  const sa818Active = sa818Detected || useSa818 || Boolean(view?.sa818_channel || view?.sa818_program_uncertain);
+  const frequencyReady = !sa818Active || Boolean(view?.sa818_channel || manualChannel) && !view?.sa818_program_uncertain;
   const capabilities = view?.interface?.capabilities ?? activeInterface?.capabilities ?? {};
   const confirmedId = view?.interface?.selected_preset;
   const confirmedPreset = confirmedId && (view.interface.presets?.find(item => item.id === confirmedId) ??
@@ -89,13 +105,16 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   const result = view?.result;
   const observations = view?.observations;
   const measurementInProgress = result?.state === 'waiting' || result?.state === 'running';
-  const transmitting = observations?.ptt_requested === true || observations?.physical_ptt === true;
+  const transmitRequested = observations?.ptt_requested === true;
+  const transmitting = transmitRequested || observations?.physical_ptt === true;
   const prompt = measurementPrompt(result, t);
   const txProgress = transmitProgress(observations, transmitStarted, t);
   const setupError = Object.hasOwn(setupErrors, error?.code) ? setupErrors[error.code] : undefined;
+  const spokenTransmit = transmitProgress(observations, transmitStarted, t, true);
+  const spokenMeasurement = measurementPrompt(result, t, true);
   const showSpokenToggle = useSpokenPrompt(spokenCues && !closing,
-    (setupError && t(setupError)) || (transmitting ? txProgress : prompt ?? txProgress));
-  const dspCheckReady = automaticNoise.current && stage === 'interface' && !closing && !preferHardwareCos && capabilities.dsp_squelch &&
+    transmitting ? spokenTransmit : spokenMeasurement ?? spokenTransmit);
+  const dspCheckReady = automaticNoise.current && frequencyReady && stage === 'interface' && !closing && !preferHardwareCos && capabilities.dsp_squelch &&
     result?.kind === 'noise' && result.state === 'passed' && !transmitting && !observations?.adc_clipped;
   const stages = [...(chooseMode ? ['count'] : []), 'interface', 'port', 'voice', 'dtmf',
     ...(draft.tone_family === 'ctcss' && draft.rx_tone_enabled && draft.rx_ctcss_source === 'dsp' ? ['ctcss'] : []),
@@ -105,11 +124,28 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   useEffect(() => {
     if (!session && stage !== 'count' && stage !== 'interface' && !receipt && !checkSave) setStage('interface');
   }, [session, stage, receipt, checkSave]);
-  const checkKind = result?.kind === 'dtmf_full' ? 'dtmf' : result?.kind;
+  const checkKind = result?.kind;
   const checkState = result?.state;
   useEffect(() => {
-    if (checkKind && checkState) setChecks(current => ({ ...current, [checkKind]: checkState }));
+    if (checkKind && checkState) setChecks(current => ({ ...current, [checkKind]: checkState,
+      ...(checkKind === 'dtmf_full' && (current.dtmf !== 'passed' || checkState === 'passed') && { dtmf: checkState }) }));
   }, [checkKind, checkState]);
+  useEffect(() => {
+    if (busy || closing || stage !== 'interface' || !referenceStop) return;
+    void run(async signal => {
+      setReferenceStop(false);
+      await stopTest(signal);
+    });
+  }, [busy, closing, referenceStop, run, stage, stopTest]);
+  useEffect(() => {
+    if (busy || closing || referenceStop || stage !== 'interface' || !transmitRequested || document.hidden || !Object.keys(liveGains).length) return;
+    void run(async signal => {
+      setLiveGains({});
+      await command({ action: 'settings', settings: liveGains }, signal);
+      setEdits(current => Object.fromEntries(Object.entries(current).filter(([key, value]) =>
+        !Object.hasOwn(liveGains, key) || liveGains[key] !== value)));
+    });
+  }, [busy, closing, referenceStop, stage, transmitRequested, liveGains, run, command]);
   useEffect(() => {
     if (!automaticNoise.current || stage !== 'interface' || closing || busy || result?.kind !== 'noise') return;
     if (result.state === 'needs_verification' || preferHardwareCos || !capabilities.dsp_squelch || transmitting ||
@@ -151,6 +187,11 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
     }
   }
 
+  function adjustTransmitGain(key, value) {
+    update(key, value);
+    if (transmitRequested) setLiveGains(current => ({ ...current, [key]: value }));
+  }
+
   function selectReceiveQualifier(source) {
     setSa818Cos(source === 'sa818_audio_on');
     update('cos_source', source === 'sa818_audio_on' ? 'hardware' : source);
@@ -168,10 +209,9 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
     }
   }
 
-  async function stopTest(signal) {
-    const stopped = await command({ action: 'stop' }, signal);
-    const reading = stopped.body.observations;
-    if (reading?.ptt_requested || reading?.physical_ptt) throw new HalError('commissioning_ptt_not_released');
+  async function beginNoise(signal) {
+    automaticNoise.current = true;
+    await command({ action: 'measure', kind: 'noise' }, signal);
   }
 
   const acquire = selection => void run(async signal => {
@@ -186,13 +226,19 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
     setTransmitTested(false);
     setTransmitStarted(false);
     setSa818Cos(false);
+    setUseSa818(false);
+    setManualChannel(undefined);
     setEdits({});
+    setLiveGains({});
+    setReferenceStop(false);
     const multiport = mode === 'multiple';
     if (modeWritable && opened.body.settings?.multiport !== multiport) {
       await command({ action: 'settings', settings: { multiport } }, signal);
     }
-    automaticNoise.current = true;
-    await command({ action: 'measure', kind: 'noise' }, signal);
+    const selectedInterface = devices.find(item => item.id === selection.interface_id);
+    if (!Array.isArray(opened.body.sa818_devices) || !isSa818(opened.body.interface) && !isSa818(selectedInterface)) {
+      await beginNoise(signal);
+    }
   });
 
   async function readInventory(signal) {
@@ -226,10 +272,32 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
     setTransmitStarted(false);
   });
   const stop = () => runManual(stopTest);
+
+  const programSa818 = channel => runManual(async signal => {
+    try {
+      await command({ action: 'program_sa818', channel }, signal);
+    } catch (failure) {
+      if (failure.status === 503) throw new HalError('commissioning_sa818_unavailable', 503);
+      throw failure;
+    }
+    setChecks({});
+    setTransmitTested(false);
+    setTransmitStarted(false);
+    await beginNoise(signal);
+  });
+
+  const confirmSa818 = channel => runManual(async signal => {
+    setManualChannel(channel);
+    setChecks({});
+    await beginNoise(signal);
+  });
+
   const changeInterface = () => runManual(async signal => {
     await stopTest(signal);
     await radio.release(signal);
     setActiveInterface(undefined);
+    setUseSa818(false);
+    setManualChannel(undefined);
     await readInventory(signal);
   });
 
@@ -294,6 +362,10 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   const controlsBusy = busy || dspCheckReady;
   const common = { t, draft, update, busy: controlsBusy || checkSave || Boolean(receipt), capabilities, observations,
     test, measure, stop, applyLevels, limits, prompt, txProgress, transmitting };
+  const radioFrequencyPanel = sa818Supported && <Sa818Setup key={session.url} t={t}
+    active={sa818Active} detected={sa818Detected} devices={view.sa818_devices} reading={view.sa818_channel}
+    manualChannel={manualChannel} uncertain={view.sa818_program_uncertain} busy={controlsBusy || transmitting}
+    select={setUseSa818} program={programSa818} useExisting={confirmSa818} />;
   return <section className="radio-setup" aria-busy={busy}>
     <h3 ref={heading} tabIndex={-1}>{t('config-radio-setup-step-' + stage)}</h3>
     {setupError ? <p role="alert">{t(setupError)}</p> : <Feedback error={error} t={t} />}
@@ -304,10 +376,12 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
     </p>}
     {stage === 'count' && <PortCountStep {...{ mode, setMode, t }} />}
     {stage === 'interface' && <InterfaceStep {...{ ...common, devices, selected, setSelected, manual, setManual, manualOpen,
-      rescan, acquire, changeInterface, pins, sa818Cos, selectReceiveQualifier, confirmedPreset }} toggleManual={() => setManualOpen(value => !value)} session={view}
+      rescan, acquire, changeInterface, pins, sa818Cos, selectReceiveQualifier, confirmedPreset, checks, adjustTransmitGain,
+      transmitRequested, radioFrequencyPanel, frequencyReady }} stop={() => setReferenceStop(true)}
+      toggleManual={() => setManualOpen(value => !value)} session={view}
       interfaceName={activeInterface?.label ?? view?.interface?.label} />}
     {stage === 'port' && <PortSettingsStep {...{ ...common, form }} advance={() => navigate(1)} />}
-    {['voice', 'dtmf', 'ctcss'].includes(stage) && <CalibrationStep {...common} step={stage} result={result} />}
+    {['voice', 'dtmf', 'ctcss'].includes(stage) && <CalibrationStep {...common} step={stage} result={result} checks={checks} />}
     {stage === 'signaling' && <TransmitToneStep {...common} />}
     {stage === 'verify' && <VerifyPortStep {...{ ...common, checks, transmitTested, result }}
       confirmTransmit={heard => setChecks(current => ({ ...current, 'verify-transmit': heard ? 'passed' : 'needs_verification' }))} />}
@@ -322,7 +396,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
       {stages.indexOf(stage) > 0 && <button type="button" disabled={controlsBusy} onClick={() => navigate(-1)}>{t('config-setup-service-back')}</button>}
       {stage === 'verify' ? <button type="button" disabled={busy || !session} onClick={save}>{t('config-radio-setup-save')}</button>
         : stage === 'port' ? <button type="submit" form={form} disabled={busy}>{t('config-setup-service-next')}</button>
-          : <button type="button" disabled={controlsBusy || (stage === 'count' ? !mode : !session)}
+          : <button type="button" disabled={controlsBusy || (stage === 'count' ? !mode : !session) || stage === 'interface' && !frequencyReady}
             onClick={() => navigate(1)}>{t('config-setup-service-next')}</button>}
     </div>}
   </section>;

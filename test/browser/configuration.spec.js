@@ -22,6 +22,9 @@ const effectivePath = path => path.replace('/configuration/', '/effective/');
 const effectiveSite = sitePath.replace('/configuration/', '/effective/');
 const effectivePort = portPath.replace('/configuration/', '/effective/');
 const portStatusPath = mount + '/status/ports/' + portId + '/';
+const protocolsPath = portPath + 'protocols/';
+const setupAccountId = '58b02f16-b1f5-419f-8abb-4ad3a96f1563';
+const replacementSetupAccountId = 'f946b3fe-46f8-4e09-9cf5-1cdf694a34a4';
 const changesPath = mount + '/changes/';
 const profilePath = name => mount + '/profiles/' + name + '/';
 const schemaPath = name => mount + '/schemas/' + name + '/';
@@ -40,7 +43,8 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
   normalizeAudio = value => value, configuredPort = false, beforePortRead, denyAudioWrite = false, generalRadio = false, changeRadioAfterSiteWrite = false,
   uncertainAudioWrite = false, beforeAudioReceipt, audioNoContent = false, receiptRevision, portReceiptLocation,
   removePortOnInterfaceSave = false, interfaceTxAssignments = false, generalTelemetry = false,
-  speechVoices, discoverSpeechVoices = true, uploadSpeechModels = false, multiport, factoryProfiles, factoryRadio } = {}) {
+  speechVoices, discoverSpeechVoices = true, uploadSpeechModels = false, multiport, factoryProfiles, factoryRadio,
+  setupServices = [], uncertainSetupService, malformedSetupService, deniedSetupService, replaceSetupService } = {}) {
   const calls = [];
   let revision = 1;
   const site = { name: 'Fixture station', ...(multiport != null && { multiport }) };
@@ -181,6 +185,7 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
     [portPath]: () => port && ({ ...port, id: portId, meta: metadata(), _links: {
       self: link(portPath), profile: link(profilePath('port')), 'rpt:interface': link(interfacePath),
       'rpt:effective': link(effectivePort), 'rpt:status': link(portStatusPath),
+      ...(setupServices.length && { 'rpt:protocols': link(protocolsPath) }),
       ...(generalRadio && { 'rpt:radio': link(portRadioPath) }),
       ...(interfaceTxAssignments && { 'rpt:tx-audio': link(txAudioPath) }),
     } }),
@@ -190,6 +195,27 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
       desired_revision: 'fixture-' + revision, storage: 'ready', historical_activation: 'confirmed' } }),
   };
   const schema = JSON.parse(readFileSync(new URL('../../contracts/repeater-management.schema.json', import.meta.url), 'utf8'));
+  const savedServices = new Set();
+  if (setupServices.length) resources[protocolsPath] = () => ({ _links: Object.fromEntries(setupServices.map(service =>
+    ['rpt:' + service, link(protocolsPath + service + '/')])) });
+  for (const service of setupServices) {
+    const path = protocolsPath + service + '/';
+    const currentId = () => replaceSetupService?.(service) ? replacementSetupAccountId : setupAccountId;
+    const definition = { allstarlink: 'allstarlink', echolink: 'echolink', 'phone-patch': 'phonePatch' }[service];
+    paths[path.slice(mount.length)] = { get: {}, post: write(media, service) };
+    schemas[service] = { ...configuration(schema.$defs[definition]), $defs: schema.$defs };
+    resources[path] = () => ({ configuration: { members: savedServices.has(path) ? [currentId()] : [] },
+      _links: { self: link(path), profile: link(profilePath(service)), item: savedServices.has(path) ? [link(path + currentId() + '/')] : [] } });
+    for (const id of [setupAccountId, replacementSetupAccountId]) {
+      const account = path + id + '/';
+      resources[account] = () => savedServices.has(path) && id === currentId() && ({ id, _links: { self: link(account),
+        ...(service === 'echolink' && { 'rpt:status': link(account + 'status/') }),
+      } });
+      if (service === 'echolink') resources[account + 'status/'] = () => ({ status: {
+        registration: { registered: true, state: 'registered', fresh: true, available: true },
+      } });
+    }
+  }
   schemas.radio = configuration({
     ...object({ duplex_mode: schema.$defs.radio.properties.duplex_mode }),
     ...(factoryRadio && { 'x-factory-defaults': factoryRadio }),
@@ -317,6 +343,20 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
       port = body;
       revision++;
       return route.fulfill({ status: 201, headers: { Location: portPath }, json: receipt(portPath, portsPath) });
+    }
+    if (method === 'POST' && setupServices.some(service => pathname === protocolsPath + service + '/')) {
+      if (pathname === protocolsPath + deniedSetupService + '/') {
+        return route.fulfill({ status: 403, json: { error: 'forbidden' } });
+      }
+      savedServices.add(pathname);
+      revision++;
+      if (pathname === protocolsPath + uncertainSetupService + '/') {
+        return route.fulfill({ status: 503, json: { error: 'durability_unknown' } });
+      }
+      if (pathname === protocolsPath + malformedSetupService + '/') {
+        return route.fulfill({ status: 201, contentType: 'application/hal+json', body: '{' });
+      }
+      return route.fulfill({ status: 201, json: { ...receipt(pathname + setupAccountId + '/', pathname), created: setupAccountId } });
     }
     if (method === 'DELETE' && pathname === portPath) {
       port = null;
@@ -1944,6 +1984,208 @@ test('setup creates the single real port only after validated input and keeps it
   await expect(card.getByRole('button', { name: 'Single repeater', exact: true })).toHaveCount(0);
   await expect(card.getByRole('button', { name: homeActionName('Single repeater', 'Connect to') })).toBeVisible();
   await expect(card.getByRole('button', { name: homeActionName('Single repeater', 'Settings for', 'Remove') })).toHaveCount(0);
+});
+
+test('first port setup can skip a service and advance past an already saved account without creating it twice', async ({ page }) => {
+  const calls = await installAuthoring(page, { multiport: false, setupServices: ['allstarlink', 'echolink', 'phone-patch'] });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Set Up Port', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Set Up Port', exact: true });
+  await dialog.getByLabel('Callsign', { exact: true }).fill('N0CALL/R');
+  await dialog.getByRole('textbox', { name: 'Port ID', exact: true }).fill('single');
+  await dialog.getByRole('textbox', { name: 'Port display name', exact: true }).fill('Single repeater');
+  await dialog.getByRole('button', { name: 'Create port', exact: true }).click();
+  const next = dialog.getByRole('button', { name: 'Next', exact: true });
+  await expect(dialog.getByRole('heading', { name: 'AllStarLink', exact: true })).toBeFocused();
+  await expect(dialog.getByLabel('Callsign', { exact: true })).toHaveValue('N0CALL/R');
+  await expect(dialog.getByLabel('Node number', { exact: true })).toHaveValue('');
+  await dialog.getByRole('button', { name: 'Skip', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'EchoLink', exact: true })).toBeFocused();
+  await dialog.getByLabel('Node number', { exact: true }).fill('123458');
+  await dialog.getByLabel('Callsign', { exact: true }).fill('N0CALL-R');
+  await dialog.getByLabel('Password', { exact: true }).fill('fixture-echo-secret');
+  await next.click();
+  await expect(dialog.getByRole('heading', { name: 'PhonePatch', exact: true })).toBeFocused();
+  await dialog.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'EchoLink', exact: true })).toBeFocused();
+  await expect(dialog.getByLabel('Password', { exact: true })).toHaveCount(0);
+  await next.click();
+  await expect(dialog.getByRole('heading', { name: 'PhonePatch', exact: true })).toBeFocused();
+  await dialog.getByRole('button', { name: 'Skip remaining services', exact: true }).click();
+  await expect(dialog.getByText('Registered', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Finish', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(calls.map(({ method, pathname, etag }) => [method, pathname, etag])).toEqual([
+    ['POST', portsPath, validator(1)], ['POST', protocolsPath + 'echolink/', validator(2)],
+  ]);
+  expect(calls[1].body.configuration).toMatchObject({ callsign: 'N0CALL-R', node_number: 123458,
+    credentials: { password: 'fixture-echo-secret' } });
+});
+
+test('first port setup can skip all optional services without creating an account', async ({ page }) => {
+  const calls = await installAuthoring(page, { multiport: false, setupServices: ['allstarlink', 'echolink', 'phone-patch'] });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Set Up Port', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Set Up Port', exact: true });
+  await dialog.getByLabel('Port ID', { exact: true }).fill('single');
+  await dialog.getByLabel('Port display name', { exact: true }).fill('Single repeater');
+  await dialog.getByRole('button', { name: 'Create port', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Skip remaining services', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(calls.map(({ pathname }) => pathname)).toEqual([portsPath]);
+});
+
+test('first port setup waits for advertised activation before opening account editors', async ({ page }) => {
+  let active = false;
+  const calls = await installAuthoring(page, { multiport: false, setupServices: ['phone-patch'], changes: revision => ({
+    status: { active_revision: active ? 'fixture-' + revision : 'fixture-1', desired_revision: 'fixture-' + revision,
+      storage: 'ready', historical_activation: active ? 'confirmed' : 'pending' },
+  }) });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Set Up Port', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Set Up Port', exact: true });
+  await dialog.getByLabel('Port ID', { exact: true }).fill('single');
+  await dialog.getByLabel('Port display name', { exact: true }).fill('Single repeater');
+  await dialog.getByRole('button', { name: 'Create port', exact: true }).click();
+  await expect(dialog.getByText('Activation pending.')).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: 'PhonePatch', exact: true })).toHaveCount(0);
+  active = true;
+  await expect(dialog.getByRole('heading', { name: 'PhonePatch', exact: true })).toBeFocused();
+  await dialog.getByRole('button', { name: 'Skip remaining services', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(calls.map(({ pathname }) => pathname)).toEqual([portsPath]);
+});
+
+test('first port setup reads an uncertain account write before offering another create', async ({ page }) => {
+  const calls = await installAuthoring(page, { multiport: false, setupServices: ['phone-patch'], uncertainSetupService: 'phone-patch' });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Set Up Port', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Set Up Port', exact: true });
+  await dialog.getByLabel('Port ID', { exact: true }).fill('single');
+  await dialog.getByLabel('Port display name', { exact: true }).fill('Single repeater');
+  await dialog.getByRole('button', { name: 'Create port', exact: true }).click();
+  await dialog.getByLabel('Server', { exact: true }).fill('sip.example.invalid');
+  await dialog.getByLabel('Username', { exact: true }).fill('test-operator');
+  await dialog.getByLabel('Password', { exact: true }).fill('fixture-phone-secret');
+  const protocol = dialog.getByLabel('Protocol', { exact: true });
+  const port = dialog.getByLabel('Port', { exact: true });
+  await expect(port).toHaveValue('5060');
+  await protocol.selectOption({ label: 'Iax2' });
+  await expect(port).toHaveValue('4569');
+  await port.fill('4568');
+  await protocol.selectOption({ label: 'SIP' });
+  await expect(port).toHaveValue('4568');
+  const next = dialog.getByRole('button', { name: 'Next', exact: true });
+  await next.click();
+  await expect(dialog.getByText('An account is already configured for this port.')).toBeVisible();
+  await expect(dialog.getByLabel('Password', { exact: true })).toHaveCount(0);
+  await next.click();
+  await dialog.getByRole('button', { name: 'Finish', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(calls.map(({ pathname }) => pathname)).toEqual([portsPath, protocolsPath + 'phone-patch/']);
+});
+
+async function createSetupFixturePort(page) {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Set Up Port', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Set Up Port', exact: true });
+  await dialog.getByLabel('Port ID', { exact: true }).fill('single');
+  await dialog.getByLabel('Port display name', { exact: true }).fill('Single repeater');
+  await dialog.getByRole('button', { name: 'Create port', exact: true }).click();
+  return dialog;
+}
+
+test('first port setup removes credential inputs after a denied write and when revisited', async ({ page }) => {
+  const calls = await installAuthoring(page, { multiport: false, setupServices: ['allstarlink', 'phone-patch'],
+    deniedSetupService: 'phone-patch' });
+  const dialog = await createSetupFixturePort(page);
+  const skip = dialog.getByRole('button', { name: 'Skip', exact: true });
+  await expect(dialog.getByRole('heading', { name: 'AllStarLink', exact: true })).toBeFocused();
+  await skip.click();
+  await dialog.getByLabel('Server', { exact: true }).fill('sip.example.invalid');
+  await dialog.getByLabel('Username', { exact: true }).fill('test-operator');
+  await dialog.getByLabel('Password', { exact: true }).fill('fixture-phone-secret');
+  await dialog.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect(dialog.getByText('The controller denied this request.')).toBeVisible();
+  await expect(dialog.getByLabel('Password', { exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Back', exact: true }).click();
+  await skip.click();
+  await expect(dialog.getByText('The controller denied this request.')).toBeVisible();
+  await expect(dialog.getByLabel('Password', { exact: true })).toHaveCount(0);
+  await skip.click();
+  await expect(dialog).toHaveCount(0);
+  expect(calls.map(({ pathname }) => pathname)).toEqual([portsPath, protocolsPath + 'phone-patch/']);
+});
+
+test('first port setup reconciles a committed save with a malformed success response', async ({ page }) => {
+  const calls = await installAuthoring(page, { multiport: false, setupServices: ['echolink'], malformedSetupService: 'echolink' });
+  const dialog = await createSetupFixturePort(page);
+  await dialog.getByLabel('Node number', { exact: true }).fill('123458');
+  await dialog.getByLabel('Callsign', { exact: true }).fill('N0CALL-R');
+  await dialog.getByLabel('Password', { exact: true }).fill('fixture-echo-secret');
+  const next = dialog.getByRole('button', { name: 'Next', exact: true });
+  await next.click();
+  await expect(dialog.getByText('An account is already configured for this port.')).toBeVisible();
+  await expect(dialog.getByLabel('Password', { exact: true })).toHaveCount(0);
+  await next.click();
+  await expect(dialog.getByText('Configured', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Registered', { exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Finish', exact: true }).click();
+  expect(calls.map(({ pathname }) => pathname)).toEqual([portsPath, protocolsPath + 'echolink/']);
+});
+
+test('first port setup never reports registration from a replacement account', async ({ page }) => {
+  let replaced = false;
+  await installAuthoring(page, { multiport: false, setupServices: ['echolink', 'phone-patch'],
+    replaceSetupService: service => replaced && service === 'echolink' });
+  const dialog = await createSetupFixturePort(page);
+  await dialog.getByLabel('Node number', { exact: true }).fill('123458');
+  await dialog.getByLabel('Callsign', { exact: true }).fill('N0CALL-R');
+  await dialog.getByLabel('Password', { exact: true }).fill('fixture-echo-secret');
+  await dialog.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'PhonePatch', exact: true })).toBeFocused();
+  replaced = true;
+  await dialog.getByRole('button', { name: 'Skip remaining services', exact: true }).click();
+  const status = dialog.getByRole('list').filter({ hasText: 'EchoLink' });
+  await expect(status).toHaveAttribute('aria-busy', 'false');
+  await expect(status.getByText('Registered', { exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Finish', exact: true }).click();
+});
+
+test('Add Port offers another port with a fresh form after optional setup', async ({ page }) => {
+  const calls = await installAuthoring(page, { multiport: true, setupServices: ['phone-patch'] });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Add Port', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add port', exact: true });
+  const key = dialog.getByLabel('Key', { exact: true });
+  await key.fill('first');
+  await dialog.getByLabel('Port display name', { exact: true }).fill('First repeater');
+  await dialog.getByRole('button', { name: 'Create member', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'PhonePatch', exact: true })).toBeFocused();
+  await dialog.getByRole('button', { name: 'Skip remaining services', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'Finish', exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Set up another port', exact: true }).click();
+  await expect(key).toHaveValue('');
+  expect(calls.map(({ pathname }) => pathname)).toEqual([portsPath]);
+});
+
+test('Add Port closes after saving a disabled port even when services are advertised', async ({ page }) => {
+  const calls = await installAuthoring(page, { multiport: true, setupServices: ['phone-patch'], changes: revision => ({
+    status: { active_revision: 'fixture-' + revision, desired_revision: 'fixture-' + revision,
+      storage: 'ready', historical_activation: 'confirmed' },
+  }) });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Add Port', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add port', exact: true });
+  await dialog.getByLabel('Key', { exact: true }).fill('later');
+  await dialog.getByLabel('Port display name', { exact: true }).fill('Set up later');
+  const enabled = dialog.getByRole('checkbox', { name: 'Port Enabled', exact: true });
+  await enabled.check();
+  await enabled.uncheck();
+  await dialog.getByRole('button', { name: 'Create member', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(calls).toHaveLength(1);
+  expect(calls[0].body.configuration.enabled).toBe(false);
 });
 
 test('an accepted new port can refresh after a failed roster read without submitting again', async ({ page }) => {

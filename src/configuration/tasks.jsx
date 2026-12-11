@@ -12,6 +12,8 @@ import { GeneralEditors } from './general-actions.jsx';
 import { ActionMenu } from './action-menu.jsx';
 import { SettingsModal } from './modal.jsx';
 import { DeviceTable, deviceDefaults, deviceRows, deviceSettingsField, discoveredDevices } from './equipment.jsx';
+import { setupAccountSchema } from './protocol-accounts.jsx';
+import { SetupServices } from './setup-services.jsx';
 import {
   AccountConnectionDialog, AccountOperationFeedback,
   accountConnectionOptions, accountStatus, useAccountLinkActions,
@@ -153,7 +155,8 @@ function settingsContext(api, entry, resource, scope, task) {
 
 function SettingsEditor({ api, entry, resource, scope, task, title, t, label, onSaved, onReadback, onDiscard, onBusyChange,
   create = false, inherited, credential = false, previewActive, defaults, removalOnly, confirmRemoval, hideRemoval, eventReferences,
-  extraAccountSection, namedMember, equipment, rigModel, createLabel, setupHeading, visiblePath = settingsFieldFilters[task], Heading = "h2", messageLanguage }) {
+  extraAccountSection, namedMember, equipment, rigModel, createLabel, setupHeading, setupAccount, setupAccountCallsign,
+  visiblePath = settingsFieldFilters[task], Heading = "h2", messageLanguage }) {
   const context = useMemo(() => {
     if (inherited) return { scope: 'port', inherited };
     return create || credential ? undefined : settingsContext(api, entry, resource, scope, task);
@@ -194,6 +197,10 @@ function SettingsEditor({ api, entry, resource, scope, task, title, t, label, on
     let configured = defaults?.(draft) ?? draft;
     if (preferredProfile) configured = setField(configured, ['configuration', 'factory_profile'], preferredProfile);
     if (setupHeading) configured = setField(configured, ['configuration', 'enabled'], true);
+    if (setupAccount && task !== 'phone-patch') configured = setField(configured, ['configuration', 'node_number'], undefined);
+    if (setupAccount && task === 'allstarlink' && setupAccountCallsign && configuration.properties?.callsign) {
+      configured = setField(configured, ['configuration', 'callsign'], setupAccountCallsign.replaceAll('-', '/'));
+    }
     return configured;
   };
   const unsupportedCreate = task === 'mailboxes' && create && info?.schema && !credentialFields(info.schema).some(field => field.key === 'pin');
@@ -204,10 +211,11 @@ function SettingsEditor({ api, entry, resource, scope, task, title, t, label, on
       <button type="button" onClick={namedMember.dismiss}>{t('config-dialog-discard')}</button>
     </> : ready
       ? <Editor api={api} entry={entry} initial={resource}
-        info={task === 'allstarlink-codecs' ? { ...info, profile: task } : info} t={t} label={fieldsLabel}
+        info={task === 'allstarlink-codecs' ? { ...info, profile: task }
+          : setupAccount ? { ...info, schema: setupAccountSchema(info.schema, task) } : info} t={t} label={fieldsLabel}
         create={create} createLabel={createLabel} portSetup={Boolean(setupHeading)} onSaved={onSaved} onReadback={onReadback} onDiscard={onDiscard} onBusyChange={onBusyChange} defaults={creationDefaults}
         removalOnly={removalOnly} confirmRemoval={confirmRemoval} hideRemoval={hideRemoval} eventReferences={eventReferences} extraAccountSection={extraAccountSection}
-        visiblePath={visiblePath} namedMember={namedMember} messageLanguage={messageLanguage} equipment={equipment} rigModel={rigModel}
+        visiblePath={visiblePath} namedMember={namedMember} messageLanguage={messageLanguage} equipment={equipment} rigModel={rigModel} setupAccount={setupAccount}
         previewActive={previewActive && scope !== 'site' && !credential} DetailHeading={Heading === "h3" ? "h4" : "h3"} /> : <>
         <Progress result={result} t={t} />
         {namedMember && <button type="button" onClick={namedMember.dismiss}>{t('config-dialog-discard')}</button>}
@@ -657,32 +665,58 @@ function TaskEditor({ task, api, t, onMembersReadback, active, part, onParts, ow
 /** Reuse port authoring in the home screen's create and remove dialogs. */
 export function PortHomeAction({ action, port, api, entry, t, label, onPortsReadback, onClose, setup, returnFocusFallback }) {
   const create = action === 'add';
-  const result = useRead(signal => create ? api.follow(entry, 'rpt:ports', { signal })
-    : api.get(port.url, { signal }), [api, entry, create, port]);
+  const [portRound, setPortRound] = useState(0);
+  const result = useRead(async signal => ({ round: portRound, resource: create
+    ? await api.follow(entry, 'rpt:ports', { signal }) : await api.get(port.url, { signal }) }),
+  [api, entry, create, port, portRound]);
+  const resource = result.data?.round === portRound ? result.data.resource : undefined;
   const setupHeading = useRef(null);
   const addTitle = setup ? 'console-setup-port' : 'config-task-add-port';
   const title = t(create ? addTitle : 'config-remove-port');
   const [readbackError, setReadbackError] = useState();
-  const saved = async () => {
+  const [receipt, setReceipt] = useState(null);
+  const [servicePort, setServicePort] = useState(null);
+  const [serviceBusy, setServiceBusy] = useState(false);
+  const readSaved = async accepted => {
     try {
       const collection = await api.follow(entry, 'rpt:ports');
-      onPortsReadback?.(await members(api, collection, undefined, true));
-      onClose();
+      const ports = await members(api, collection, undefined, true);
+      onPortsReadback?.(ports);
+      const targets = [accepted?.location, ...api.links(accepted, 'self')];
+      const created = create && ports.find(resource => targets.includes(resource.url));
+      const enabled = created?.body.configuration?.enabled;
+      const hasServices = created && enabled !== false && ['protocols', ...protocols].some(name => relations(api, created, name).length);
+      const effective = hasServices && enabled === undefined ? await api.follow(created, 'rpt:effective') : undefined;
+      if (hasServices && effective?.body.effective?.enabled !== false) {
+        setReadbackError(undefined);
+        setServicePort(created);
+      } else onClose();
     } catch (error) {
       setReadbackError(error);
     }
   };
-  return <SettingsModal title={title} t={t} onClose={onClose} returnFocusFallback={returnFocusFallback}
-    headingRef={setup && create ? setupHeading : undefined}>
-    {readbackError ? <>
+  const saved = accepted => {
+    setReceipt(accepted);
+    void readSaved(accepted);
+  };
+  const addAnother = () => {
+    setPortRound(round => round + 1);
+    setReceipt(null);
+    setServicePort(null);
+    setupHeading.current?.focus();
+  };
+  return <SettingsModal title={title} t={t} onClose={() => { if (!serviceBusy) onClose(); }} returnFocusFallback={returnFocusFallback}
+    headingRef={create ? setupHeading : undefined}>
+    {servicePort ? <SetupServices {...{ api, entry, receipt, t, label, onClose }} port={servicePort}
+      Editor={SettingsEditor} busy={serviceBusy} setBusy={setServiceBusy} onAnotherPort={setup ? undefined : addAnother} /> : readbackError ? <>
       <Feedback error={readbackError} t={t} />
-      <button type="button" onClick={saved}>{t('config-stale-refresh')}</button>
-    </> : result.data ? <SettingsEditor api={api} entry={entry} resource={result.data}
+      <button type="button" onClick={() => void readSaved(receipt)}>{t('config-stale-refresh')}</button>
+    </> : resource ? <SettingsEditor api={api} entry={entry} resource={resource}
       scope={create ? 'site' : port.body.id} task="ports" title={title}
       t={t} label={label} onSaved={saved} create={create} removalOnly={!create} Heading="h3"
       createLabel={setup && create ? t('config-create-first-port') : undefined}
       setupHeading={setup && create ? setupHeading : undefined} />
-      : <Progress result={result} t={t} />}
+      : <Progress result={result.data?.round === portRound || result.error ? result : {}} t={t} />}
   </SettingsModal>;
 }
 

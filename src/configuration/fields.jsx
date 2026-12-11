@@ -83,7 +83,7 @@ export function FieldError({ id, message }) {
 
 const cornerStepFloor = hertz => hertz > 0 && hertz < 1 ? hertz : 1;
 
-function Numeric({ schema, keyName, value, update, name, presets, t, clearFieldError, firstScanRows, scanRow, omitBlank, ...inputProps }) {
+function Numeric({ schema, keyName, value, update, name, presets, t, clearFieldError, firstScanRows, scanRow, omitBlank, syncValue, ...inputProps }) {
   const field = useRef(null);
   const uncommittedNumber = useRef(undefined);
   const { exclusiveMinimum, exclusiveMaximum } = schema;
@@ -143,6 +143,9 @@ function Numeric({ schema, keyName, value, update, name, presets, t, clearFieldE
     }
     if (input.validity.valid) clearFieldError?.(input.id);
   }, [minimum, maximum, exclusiveMinimum, exclusiveMaximum, step, firstScanRows, scanRow]);
+  useLayoutEffect(() => {
+    if (syncValue && field.current.valueAsNumber !== value) field.current.value = value ?? '';
+  }, [syncValue, value]);
   return <>
     {level && <input className="audio-level-control" type="range" aria-label={t('config-level-slider', { name })}
       min={minimum} max={maximum} step={step} value={value ?? minimum}
@@ -257,6 +260,7 @@ function Scalar({ schema: declared, keyName, name, path, value, update, context,
     input = <Numeric key={type} {...common} schema={schema} keyName={keyName} value={value} update={update} name={name} t={t}
       firstScanRows={context.firstScanRows} scanRow={path.at(-1)}
       presets={presets} omitBlank={omitBlank} required={required || (!omitBlank && value !== undefined)}
+      syncValue={context.setupAccount && profile === 'phone-patch' && parent === 'provider' && keyName === 'port'}
       clearFieldError={context.clearFieldError} />;
   } else if (type === 'string' || (type === undefined && typeof value === 'string')) {
     const props = { ...common, value: value ?? '', minLength: schema.minLength, maxLength: schema.maxLength,
@@ -1390,8 +1394,8 @@ function Field({ node, path, name, value, effective, context, required, update, 
 }
 
 /** Render known fields through their advertised schema and Fluent vocabulary. */
-export function ProfileFields({ schema, draft, effective, sources, profile, t, label, api, entry, base, update, readOnly, editableAll, fieldMessages, clearFieldError, direct, authored, showSetting, creating, eventReferences, automation, collectionCommit, configurationFields, configurationParent = [], messageLanguage, rigControlOptions, equipment, rigModel, portSetup }) {
-  const context = { root: schema, update, t, label, profile, messageProfile: messageProfiles.has(profile), sources, api, entry, base, readOnly, editableAll, fieldMessages, clearFieldError, direct, authored, showSetting, creating, eventReferences, automation, collectionCommit, messageLanguage, rigControlOptions, equipment, rigModel, portSetup };
+export function ProfileFields({ schema, draft, effective, sources, profile, t, label, api, entry, base, update, readOnly, editableAll, fieldMessages, clearFieldError, direct, authored, showSetting, creating, eventReferences, automation, collectionCommit, configurationFields, configurationParent = [], messageLanguage, rigControlOptions, equipment, rigModel, portSetup, setupAccount }) {
+  const context = { root: schema, update, t, label, profile, messageProfile: messageProfiles.has(profile), sources, api, entry, base, readOnly, editableAll, fieldMessages, clearFieldError, direct, authored, showSetting, creating, eventReferences, automation, collectionCommit, messageLanguage, rigControlOptions, equipment, rigModel, portSetup, setupAccount };
   if (!schema) return null;
   if (configurationFields) {
     const path = ['configuration', ...configurationParent];

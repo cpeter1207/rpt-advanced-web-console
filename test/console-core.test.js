@@ -23,6 +23,15 @@ test("approved keys and labels resolve without localizing wire values", () => {
   assert.throws(() => compileMapping(mappingSource, { properties: { missing_label: {} } }), /missing_label/);
 });
 
+test("receive signaling labels identify the RF DTMF detector gain", () => {
+  const { catalog, entries } = compileMapping(mappingSource, schema);
+  const { label } = createLocalization({ catalog, entries });
+  assert.equal(label({ profile: "rx-signaling", pointer: "/configuration/dtmf", key: "dtmf" }), "DTMF decoder");
+  assert.equal(label({ profile: "rx-signaling", pointer: "/configuration/dtmf/gain_db", key: "gain_db" }),
+    "DTMF decoder input gain (dB)");
+  assert.equal(label({ profile: "rx-signaling", pointer: "/configuration/ctcss/gain_db", key: "gain_db" }), "Gain (dB)");
+});
+
 test("catalog selection keeps the closest installed language and script", () => {
   const installed = new Set(["en-US", "fr", "zh", "zh-Hant"]);
   assert.equal(selectLocale(["zh-hant-TW-u-nu-hanidec", "fr"], installed), "zh-Hant");

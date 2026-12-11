@@ -40,6 +40,33 @@ export function isProtocolAccount(profile) {
   return Object.hasOwn(sections, profile);
 }
 
+export const defaultPhonePort = protocol => ({ sip: 5060, iax2: 4569 })[protocol];
+
+/** A setup account needs every advertised provider identity field. */
+export function setupAccountSchema(schema, profile) {
+  const requireFields = (descriptor, keys) => {
+    const node = schemaNode(schema, descriptor);
+    const fields = keys.filter(key => Object.hasOwn(node.properties ?? {}, key));
+    return { ...node, required: [...new Set([...(node.required ?? []), ...fields])] };
+  };
+  const configuration = requireFields(schema.properties?.configuration,
+    profile === 'phone-patch' ? ['provider'] : ['node_number', 'callsign']);
+  if (profile === 'phone-patch' && configuration.properties?.provider) {
+    const provider = requireFields(configuration.properties.provider, ['protocol', 'server', 'port', 'username']);
+    const properties = { ...provider.properties };
+    const protocol = schemaNode(schema, properties.protocol);
+    const choices = protocol.enum;
+    const selected = protocol.default ?? (choices && !choices.includes('sip') ? choices[0] : 'sip');
+    if (properties.protocol) properties.protocol = { ...protocol, default: selected };
+    if (properties.port) {
+      const port = schemaNode(schema, properties.port);
+      properties.port = { ...port, default: port.default ?? defaultPhonePort(selected) };
+    }
+    configuration.properties = { ...configuration.properties, provider: { ...provider, properties } };
+  }
+  return { ...schema, properties: { ...schema.properties, configuration } };
+}
+
 function advertisedDefault(root, descriptor) {
   const field = schemaNode(root, descriptor);
   if (field.readOnly || field.writeOnly) return undefined;
@@ -139,7 +166,12 @@ function DirectoryFile({ value, limit, update, readOnly, t }) {
 }
 
 /** Native disclosures retain a single draft and validate all fields on Save. */
-export function ProtocolAccountSections({ profile, render, directory, password, extra, fieldsVersion, t }) {
+export function ProtocolAccountSections({ profile, render, directory, password, extra, fieldsVersion, setupAccount, t }) {
+  if (setupAccount) return <div key={fieldsVersion}>
+    {profile === 'phone-patch' ? render(['server', 'username', 'protocol', 'port'], ['provider'])
+      : render(sections[profile][0][1])}
+    {password}
+  </div>;
   return <div className="config-account-sections">
     {sections[profile].map(([key, fields, parent]) => key === 'proxy' ? <Fragment key={key}>{extra}</Fragment> :
       <details key={key} open={key === 'account'}>

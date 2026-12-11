@@ -11,7 +11,7 @@ import { operationNeedsAttention } from '../hal/operations.js';
 import { readRigOptions } from '../rig-control/capabilities.js';
 import { FieldError, fieldErrorAttributes, ProfileFields } from './fields.jsx';
 import { messageProfiles } from './message-parts.jsx';
-import { accountCreationDefaults, isProtocolAccount, ProtocolAccountSections } from './protocol-accounts.jsx';
+import { accountCreationDefaults, defaultPhonePort, isProtocolAccount, ProtocolAccountSections } from './protocol-accounts.jsx';
 import { GeneralActions } from './general-actions.jsx';
 import { SettingsModal } from './modal.jsx';
 import { hasPortStationSettings } from './port-station.js';
@@ -148,7 +148,7 @@ export function SecretEdit({ field, flags, create, name, t, fieldMessages, clear
 
 const passwordPlaceholder = '••••••••';
 
-function AccountPassword({ field, initial, intent, create, disabled, t, fieldMessages, onChange }) {
+function AccountPassword({ field, initial, intent, create, required, disabled, t, fieldMessages, onChange }) {
   const id = useId();
   const input = useRef(null);
   const message = fieldMessages.get(id);
@@ -156,7 +156,7 @@ function AccountPassword({ field, initial, intent, create, disabled, t, fieldMes
   return <div>
     <label htmlFor={id}>{t(pin ? 'config-mailbox-pin' : 'config-account-password')}</label>{' '}
     <input ref={input} type="password" id={id} name={field.path} defaultValue={initial}
-      autoComplete="new-password" required={intent === 'replace' || pin && create} disabled={disabled}
+      autoComplete="new-password" required={required || intent === 'replace' || pin && create} disabled={disabled}
       inputMode={pin ? 'numeric' : undefined} maxLength={pin ? field.maxLength ?? 32 : undefined}
       onChange={event => {
         const control = event.currentTarget;
@@ -202,7 +202,7 @@ function activationOutcome(status, accepted) {
 }
 
 /** Follow save receipts until the running owner reports the revision or a later outcome. */
-export function Activation({ api, receipt, t }) {
+export function Activation({ api, receipt, t, onActive }) {
   const accepted = receipt?.body?.desired_revision;
   const [observation, setObservation] = useState();
   const [refresh, setRefresh] = useState(0);
@@ -222,10 +222,13 @@ export function Activation({ api, receipt, t }) {
     }
     return true;
   }, [api, receipt, refresh]);
-  if (!accepted) return null;
   const status = observation?.receipt === receipt ? observation.status : undefined;
   const outcome = error ? 'config-activation-unavailable' : waitEnded ? 'config-activation-wait-ended'
     : activationOutcome(status, accepted) ?? 'config-activation-reading';
+  useEffect(() => {
+    if (outcome === 'active') onActive?.();
+  }, [outcome, onActive]);
+  if (!accepted) return null;
   const warning = ['config-activation-unavailable', 'config-activation-wait-ended',
     'config-newer-revision', 'config-recovery'].includes(outcome);
   return <div>
@@ -351,6 +354,7 @@ function useSettingsPreview({ api, entry, collection, form, payload, edit }) {
 
 export function Editor({ api, entry, initial, info, t, label, create, onSaved, onReadback, onDiscard, onBusyChange,
   DetailHeading, previewActive, visiblePath, defaults, removalOnly, confirmRemoval, hideRemoval, eventReferences, extraAccountSection, namedMember, messageLanguage, equipment, rigModel, createLabel, portSetup,
+  setupAccount,
 }) {
   const general = useContext(GeneralActions);
   const profile = create ? info.schema?.title?.replace(/-create$/, '').replace(/-collection$/, '') : info.profile;
@@ -392,6 +396,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
   const [resource, setResource] = useState(initial);
   const [baseline, setBaseline] = useState(() => localDocument(initial));
   const [draft, setDraft] = useState(baseline);
+  const customPhonePort = useRef(false);
   const [edits, setEdits] = useState([]);
   const [readings, setReadings] = useState(info);
   const { effective, siteEffective, comparisonBlocked } = readings;
@@ -463,14 +468,29 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
   const writable = create ? canWrite && info.methods.has('POST') : canPatch || canReplace;
   const collection = previewActive && writable && direct && !create && !secretFields.length && !writeBlocked
     ? previewCollection(api, resource) : undefined;
+  const previewingRxSignaling = collection && profile === 'rx-signaling';
+  const previewConfiguration = previewingRxSignaling
+    ? setField(localDraft.configuration ?? {}, ['dtmf'], baseline.configuration?.dtmf)
+    : localDraft.configuration ?? {};
+  const previewHasChanges = previewingRxSignaling
+    ? draftPatch(baseline.configuration ?? {}, previewConfiguration).length > 0 : hasChanges;
   const preview = useSettingsPreview({ api, entry, collection, form: editorForm, edit: previewEdit,
-    payload: hasChanges && { base_etag: resource.etag, configuration: localDraft.configuration ?? {} } });
+    payload: previewHasChanges && { base_etag: resource.etag, configuration: previewConfiguration } });
   const previewChanged = () => { if (collection) setPreviewEdit(edit => edit + 1); };
   const update = (path, value, remove) => {
     previewChanged();
     if (direct) setEdits(current => recordSettingEdit(current, formDraft(current).display, path, value, { remove, baseline }));
-    else setDraft(current => create && profile === 'event'
-      ? setNewEventField(current, path, value) : setField(current, path, value));
+    else {
+      const phoneProviderField = setupAccount && profile === 'phone-patch' && path[0] === 'configuration' && path[1] === 'provider'
+        ? path[2] : undefined;
+      if (phoneProviderField === 'port') customPhonePort.current = value !== undefined;
+      const updatePhonePort = phoneProviderField === 'protocol' && !customPhonePort.current &&
+        schemaNode(info.schema, messageConfiguration.properties?.provider).properties?.port;
+      setDraft(current => {
+        const next = create && profile === 'event' ? setNewEventField(current, path, value) : setField(current, path, value);
+        return updatePhonePort ? setField(next, ['configuration', 'provider', 'port'], defaultPhonePort(value)) : next;
+      });
+    }
   };
   const readBack = async (target, signal, allowNoComparison = false) => {
     const fresh = await api.get(target, { signal });
@@ -610,6 +630,8 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
       return accepted.body?.desired_revision;
     } catch (failure) {
       if (signal.aborted) return;
+      if (setupAccount && await setupAccount.onSaveFailure(failure, signal)) return;
+      if (signal.aborted) return;
       let feedback = failure;
       if (failure.status === 409) {
         const health = await api.follow(entry, 'rpt:health', { signal }).catch(() => undefined);
@@ -674,7 +696,10 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
   const reset = () => {
     if (inlinePassword) clearSecrets();
     previewChanged();
-    if (create && protocolAccount) setDraft(baseline);
+    if (create && protocolAccount) {
+      customPhonePort.current = false;
+      setDraft(baseline);
+    }
     else setEdits(resetPaths.map(path => ({ path, value: fieldsAt(factorySettings, path), reset: true })));
     setDraftVersion(version => version + 1);
     setError(null);
@@ -757,7 +782,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
       return label(args);
     },
     readOnly: !writable, creating: create && !inherited, fieldMessages, showSetting, eventReferences,
-    automation: Boolean(namedMember), collectionCommit, messageLanguage, equipment, portSetup,
+    automation: Boolean(namedMember), collectionCommit, messageLanguage, equipment, portSetup, setupAccount: Boolean(setupAccount),
     clearFieldError: updateFieldError,
     rigControlOptions: info.rigControlOptions, rigModel,
   };
@@ -830,12 +855,12 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
           </label>
         </div>}
         {protocolAccount ? <ProtocolAccountSections
-          profile={profile} directory={directory} extra={extraAccountSection} fieldsVersion={fieldsVersion} t={t}
+          profile={profile} directory={directory} extra={extraAccountSection} fieldsVersion={fieldsVersion} setupAccount={setupAccount} t={t}
           render={(configurationFields, configurationParent) => <ProfileFields {...profileFields}
             configurationFields={configurationFields} configurationParent={configurationParent} />}
           password={inlinePassword && <AccountPassword key={secretVersion} field={inlinePassword}
             initial={!create && resource.body.meta?.credentials?.password_configured ? passwordPlaceholder : ''}
-            intent={passwordIntent} disabled={!writable} t={t} fieldMessages={fieldMessages}
+            intent={passwordIntent} required={Boolean(setupAccount)} disabled={!writable} t={t} fieldMessages={fieldMessages}
             onChange={setPasswordIntent} />} />
           : (!showSecrets || create) && <ProfileFields key={fieldsVersion} {...profileFields} />}
         {mailbox && inlinePassword && <AccountPassword key={secretVersion} field={inlinePassword}
@@ -856,7 +881,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
             {(direct || protocolAccount) && <button type="button" disabled={!canReset} onClick={reset}><ControlIcon name="reset" />{t('config-reset-defaults')}</button>}{' '}
             {protocolAccount && removal}
           </>}
-          <button type="button" onClick={discard}><ControlIcon name="discard" />{t(namedMember ? 'config-dialog-discard' : 'config-discard')}</button>
+          {!setupAccount && <button type="button" onClick={discard}><ControlIcon name="discard" />{t(namedMember ? 'config-dialog-discard' : 'config-discard')}</button>}
         </div>}
         {preview.message === 'config-preview-active' && <p>{t(preview.message)}</p>}
         {collection && <div role="status">{preview.message && preview.message !== 'config-preview-active'

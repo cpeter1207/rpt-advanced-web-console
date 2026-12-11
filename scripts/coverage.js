@@ -6,6 +6,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import coverage from 'istanbul-lib-coverage';
 import instrumentation from 'istanbul-lib-instrument';
+import { browserTestIds, matchReportIds, proveShardPartition } from './browser-coverage.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const maps = ['statementMap', 'fnMap', 'branchMap'];
@@ -77,51 +78,107 @@ function readReports(directory, runner, requireCounters = true) {
   return reports;
 }
 
-function run(unitOnly) {
+function readJson(path) {
+  return JSON.parse(readFileSync(path, 'utf8'));
+}
+
+function writeJson(path, data, space) {
+  writeFileSync(path, JSON.stringify(data, null, space) + '\n');
+}
+
+function writeResult(out, combined, mode) {
+  const files = Object.fromEntries(combined.files().sort().map(filename => [
+    filename, combined.fileCoverageFor(filename).toSummary().toJSON(),
+  ]));
+  const { lines, branches } = combined.getCoverageSummary().toJSON();
+  assert(lines.total > 0 && branches.total > 0, 'Production coverage must contain both lines and branches');
+  writeJson(join(out, 'combined.json'), combined.toJSON());
+  writeJson(join(out, 'summary.json'), { mode, lines, branches, files }, 2);
+  console.log(`${mode} coverage from ${Object.keys(files).length} production source files`);
+  console.log(`Lines ${lines.covered}/${lines.total}. Branches ${branches.covered}/${branches.total}.`);
+  if (mode === 'partial') {
+    console.error('The browser suite failed. The coverage report is partial.');
+    process.exitCode = 1;
+  } else if (mode !== 'combined' || lines.covered !== lines.total || branches.covered !== branches.total) {
+    console.error('Required coverage is 100% of production lines and branches across both runners.');
+    process.exitCode = 1;
+  }
+}
+
+function run(unitOnly, shard, aggregate) {
   const out = join(root, 'coverage');
   const stage = mkdtempSync(join(tmpdir(), 'rpt-console-coverage-'));
   const unitDir = join(stage, 'unit-counters');
   const browserDir = join(stage, 'browser-counters');
   try {
     mkdirSync(out, { recursive: true });
-    for (const name of ['combined.json', 'summary.json']) rmSync(join(out, name), { force: true });
-    mkdirSync(unitDir);
-    mkdirSync(browserDir);
+    if (!shard) {
+      for (const name of ['combined.json', 'summary.json']) rmSync(join(out, name), { force: true });
+    }
     const inventory = stageSource(stage);
     assert(Object.keys(inventory).length > 0, 'Empty production coverage inventory');
-    const counterModule = new URL('./coverage-counters.js', import.meta.url);
-    const nodeOptions = [process.env.NODE_OPTIONS, `--import=${counterModule.href}`].filter(Boolean).join(' ');
-    runCommand(stage, 'npm', ['test'], { NODE_OPTIONS: nodeOptions, RPT_CONSOLE_UNIT_COVERAGE: unitDir });
-    const reports = readReports(unitDir, 'unit');
+    if (aggregate) {
+      const discovery = join(stage, 'discovered.json');
+      runCommand(stage, 'npm', ['run', 'test:e2e', '--', '--list', '--fully-parallel', '--reporter=json'],
+        { PLAYWRIGHT_JSON_OUTPUT_FILE: discovery });
+      const parts = [1, 2].map(index => {
+        const dir = join(out, 'shards', `console-browser-shard-${index}`);
+        const { index: actual, unit, reports } = readJson(join(dir, 'shard.json'));
+        assert.equal(actual, index, 'Wrong browser shard artifact');
+        assert.equal(unit, index === 1, 'Expected the unit suite in only the first shard');
+        return { reports, tests: readJson(join(dir, 'playwright.json')), counters: readJson(join(dir, 'counters.json')) };
+      });
+      const expected = browserTestIds(readJson(discovery), true);
+      const counts = proveShardPartition(expected, parts);
+      console.log(`Proved ${expected.length} distinct passing browser tests with matching reports: ${counts.join(' + ')}.`);
+      writeResult(out, mergeCoverage(inventory, parts.map(part => part.counters)), 'combined');
+      return;
+    }
+    const unit = !shard || shard === 1;
+    const reports = [];
+    if (unit) {
+      mkdirSync(unitDir);
+      const counterModule = new URL('./coverage-counters.js', import.meta.url);
+      const nodeOptions = [process.env.NODE_OPTIONS, `--import=${counterModule.href}`].filter(Boolean).join(' ');
+      runCommand(stage, 'npm', ['test'], { NODE_OPTIONS: nodeOptions, RPT_CONSOLE_UNIT_COVERAGE: unitDir });
+      reports.push(...readReports(unitDir, 'unit'));
+    }
     let browserFailed = false;
     if (!unitOnly) {
+      mkdirSync(browserDir);
       runCommand(stage, 'npm', ['run', 'build', '--', '--minify=false']);
       runCommand(stage, join(stage, 'node_modules', '.bin', 'esbuild'), [
         'test/browser/reader.js', '--bundle', '--platform=browser', '--format=esm', '--outfile=dist/test/browser/reader.js',
       ]);
-      const browserStatus = runCommand(stage, 'npm', ['run', 'test:e2e', '--', process.env.CI ? '--workers=4' : '--workers=1', '--reporter=line'],
-        { RPT_CONSOLE_BROWSER_COVERAGE: browserDir }, true);
+      const result = join(stage, 'playwright.json');
+      const workers = process.env.CI ? '--workers=4' : '--workers=1';
+      const browserArgs = shard
+        ? [workers, '--reporter=line,json', '--fully-parallel', `--shard=${shard}/2`]
+        : [workers, '--reporter=line'];
+      const browserStatus = runCommand(stage, 'npm', ['run', 'test:e2e', '--', ...browserArgs],
+        { RPT_CONSOLE_BROWSER_COVERAGE: browserDir, PLAYWRIGHT_JSON_OUTPUT_FILE: result }, !shard);
       browserFailed = browserStatus !== 0;
-      reports.push(...readReports(browserDir, 'browser', !browserFailed));
+      const ids = readdirSync(browserDir).filter(name => name.endsWith('.json')).map(name => name.slice(0, -5));
+      if (!browserFailed) assert(ids.length, 'No browser coverage reports');
+      const browserReports = ids.flatMap(id => {
+        const record = readJson(join(browserDir, `${id}.json`));
+        assert(Array.isArray(record) && record.length && record.every(data => Object.keys(data).length),
+          `Empty browser coverage: ${id}`);
+        return record;
+      });
+      reports.push(...browserReports);
+      if (shard) {
+        const tests = readJson(result);
+        matchReportIds(browserTestIds(tests), ids);
+        const dir = join(out, `shard-${shard}`);
+        mkdirSync(dir, { recursive: true });
+        writeJson(join(dir, 'playwright.json'), tests);
+        writeJson(join(dir, 'counters.json'), mergeCoverage(inventory, reports).toJSON());
+        writeJson(join(dir, 'shard.json'), { index: shard, unit, reports: ids });
+        return;
+      }
     }
-    const combined = mergeCoverage(inventory, reports);
-    const files = Object.fromEntries(combined.files().sort().map(filename => [
-      filename, combined.fileCoverageFor(filename).toSummary().toJSON(),
-    ]));
-    const { lines, branches } = combined.getCoverageSummary().toJSON();
-    assert(lines.total > 0 && branches.total > 0, 'Production coverage must contain both lines and branches');
-    const measured = { mode: unitOnly ? 'unit-only' : browserFailed ? 'partial' : 'combined', lines, branches, files };
-    writeFileSync(join(out, 'combined.json'), JSON.stringify(combined.toJSON()) + '\n');
-    writeFileSync(join(out, 'summary.json'), JSON.stringify(measured, null, 2) + '\n');
-    console.log(`${measured.mode} coverage from ${Object.keys(files).length} production source files`);
-    console.log(`Lines ${lines.covered}/${lines.total}. Branches ${branches.covered}/${branches.total}.`);
-    if (browserFailed) {
-      console.error('The browser suite failed. The coverage report is partial.');
-      process.exitCode = 1;
-    } else if (unitOnly || lines.covered !== lines.total || branches.covered !== branches.total) {
-      console.error('Required coverage is 100% of production lines and branches across both runners.');
-      process.exitCode = 1;
-    }
+    writeResult(out, mergeCoverage(inventory, reports), unitOnly ? 'unit-only' : browserFailed ? 'partial' : 'combined');
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }
@@ -129,6 +186,8 @@ function run(unitOnly) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [mode, ...extra] = process.argv.slice(2);
-  assert((mode === undefined || mode === '--unit-only') && !extra.length, 'Usage: npm run coverage [-- --unit-only]');
-  run(mode === '--unit-only');
+  const shard = /^--shard=([12])\/2$/u.exec(mode ?? '');
+  assert((mode === undefined || mode === '--unit-only' || mode === '--merge-shards' || shard) && !extra.length,
+    'Usage: npm run coverage [-- --unit-only|--shard=1/2|--shard=2/2|--merge-shards]');
+  run(mode === '--unit-only', shard && Number(shard[1]), mode === '--merge-shards');
 }

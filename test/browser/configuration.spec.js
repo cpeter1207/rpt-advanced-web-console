@@ -3915,10 +3915,6 @@ test('Add Port can leave the controller to choose the factory profile', async ({
   await expect(profile.locator('option:checked')).toHaveText('Simplex');
   await profile.selectOption({ label: 'Repeater' });
   await expect(profile.locator('option:checked')).toHaveText('Repeater');
-  await profile.selectOption({ label: 'USB radio interface simplex (RIM, URI, UCI120)' });
-  await expect(profile).toHaveValue('usb-simplex');
-  await profile.selectOption({ label: 'USB radio interface repeater (RIM, URI, UCI120)' });
-  await expect(profile).toHaveValue('usb-repeater');
   await profile.selectOption({ label: 'radioless' });
   await expect(profile.locator('option:checked')).toHaveText('radioless');
   await profile.selectOption({ label: 'Choose an option' });
@@ -3930,6 +3926,23 @@ test('Add Port can leave the controller to choose the factory profile', async ({
   expect(calls).toEqual([{ method: 'POST', pathname: portsPath, etag: '"fixture-1"',
     body: { key: 'field-radio', configuration: { name: 'Field radio', inherit_from: 'site' } } }]);
 });
+
+for (const topology of ['simplex', 'repeater']) {
+  test('a common USB ' + topology + ' choice reaches port creation', async ({ page }) => {
+    const calls = await installAuthoring(page, { multiport: false, factoryProfiles: publishedFactoryProfiles });
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Set Up Port', exact: true }).press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Set Up Port', exact: true });
+    const profile = dialog.getByRole('combobox', { name: 'Radio setup profile', exact: true });
+    await profile.selectOption({ label: 'USB radio interface ' + topology + ' (RIM, URI, UCI120)' });
+    await dialog.getByRole('textbox', { name: 'Port ID', exact: true }).fill('field-radio');
+    await dialog.getByRole('textbox', { name: 'Port display name', exact: true }).fill('Field radio');
+    await dialog.getByRole('button', { name: 'Create port', exact: true }).press('Enter');
+    await expect(dialog).toHaveCount(0);
+    expect(calls).toEqual([{ method: 'POST', pathname: portsPath, etag: '"fixture-1"',
+      body: { key: 'field-radio', configuration: { name: 'Field radio', inherit_from: 'site', factory_profile: 'usb-' + topology, enabled: true } } }]);
+  });
+}
 
 test('site reset stages advertised factory defaults on an existing site', async ({ page }) => {
   const calls = await installAuthoring(page, { generalRadio: true, factoryRadio: { duplex_mode: 'full' } });

@@ -14,7 +14,7 @@ const limits = {
 const affectedChecks = {
   capture_gain: ['voice', 'dtmf', 'ctcss', 'receive'], rx_gain_db: ['voice', 'receive'], dtmf_gain_db: ['dtmf'],
   ctcss_gain_db: ['ctcss', 'receive'], tx_a_gain: ['verify-transmit'], tx_b_gain: ['verify-transmit'],
-  tx_signaling_level_dbfs: ['verify-transmit'], tone_family: ['ctcss', 'receive', 'verify-transmit'],
+  tx_signaling_level_dbfs: ['verify-transmit'], tone_output: ['verify-transmit'], tone_family: ['ctcss', 'receive', 'verify-transmit'],
   rx_tone_enabled: ['ctcss', 'receive'], rx_ctcss_hz: ['ctcss', 'receive'], rx_dcs_code: ['receive'],
   rx_ctcss_source: ['ctcss', 'receive'], tx_tone_enabled: ['verify-transmit'], tx_ctcss_hz: ['verify-transmit'],
   tx_dcs_code: ['verify-transmit'], deemphasis: ['voice', 'receive'], cos_source: ['receive'], cos_pin: ['receive'],
@@ -47,6 +47,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   const [checkSave, setCheckSave] = useState(false);
   const [closing, setClosing] = useState(false);
   const delivered = useRef(false);
+  const automaticNoise = useRef(false);
   const radio = useCommissioningSession(api, entry, inventory);
   const { session, busy, error, run, command } = radio;
   const view = session?.body;
@@ -55,6 +56,10 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   const draft = { mode: 'simplex', tone_family: 'none', ...view?.settings, ...edits };
   const result = view?.result;
   const observations = view?.observations;
+  const measurementInProgress = result?.state === 'waiting' || result?.state === 'running';
+  const transmitting = observations?.ptt_requested || observations?.physical_ptt;
+  const dspCheckReady = automaticNoise.current && stage === 'interface' && !closing && capabilities.dsp_squelch &&
+    result?.kind === 'noise' && result.state === 'passed' && !transmitting && !observations?.adc_clipped;
   const stages = [...(chooseMode ? ['count'] : []), 'interface', 'port', 'voice', 'dtmf',
     ...(draft.tone_family === 'ctcss' && draft.rx_tone_enabled && draft.rx_ctcss_source === 'dsp' ? ['ctcss'] : []),
     ...(draft.tone_family !== 'none' && draft.tx_tone_enabled ? ['signaling'] : []), 'verify'];
@@ -68,6 +73,20 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   useEffect(() => {
     if (checkKind && checkState) setChecks(current => ({ ...current, [checkKind]: checkState }));
   }, [checkKind, checkState]);
+  useEffect(() => {
+    if (!automaticNoise.current || stage !== 'interface' || closing || busy || result?.kind !== 'noise') return;
+    if (result.state === 'needs_verification' || !capabilities.dsp_squelch || transmitting ||
+      result.state === 'passed' && observations?.adc_clipped) {
+      automaticNoise.current = false;
+      return;
+    }
+    if (dspCheckReady) {
+      void run(async signal => {
+        automaticNoise.current = false;
+        await command({ action: 'measure', kind: 'squelch' }, signal);
+      });
+    }
+  }, [stage, closing, busy, result, capabilities.dsp_squelch, observations, transmitting, dspCheckReady, run, command]);
 
   useLayoutEffect(() => {
     const close = () => setClosing(true);
@@ -85,6 +104,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   }, [busy, closing, onClose, radio.release, run]);
 
   function update(key, value) {
+    automaticNoise.current = false;
     setEdits(current => ({ ...current, [key]: value,
       ...(key === 'callsign' && (!draft.name || draft.name === draft.callsign) && { name: value }) }));
     const affected = affectedChecks[key];
@@ -109,6 +129,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   }
 
   const acquire = selection => void run(async signal => {
+    automaticNoise.current = false;
     const opened = await radio.acquire(selection, signal);
     if (!opened) return;
     if (selection.manual) {
@@ -122,6 +143,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
     if (modeWritable && opened.body.settings?.multiport !== multiport) {
       await command({ action: 'settings', settings: { multiport } }, signal);
     }
+    automaticNoise.current = true;
     await command({ action: 'measure', kind: 'noise' }, signal);
   });
 
@@ -133,18 +155,23 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   }
   const rescan = () => void run(readInventory);
 
-  const test = testSignal => void run(async signal => {
+  const runManual = operation => {
+    automaticNoise.current = false;
+    void run(operation);
+  };
+  const test = testSignal => runManual(async signal => {
+    if (measurementInProgress) await stopTest(signal);
     await applyDraft(signal);
     await command({ action: 'test', signal: testSignal }, signal);
     if (testSignal === 'verify') setTransmitTested(true);
   });
-  const measure = kind => void run(async signal => {
-    if (observations?.ptt_requested || observations?.physical_ptt) await stopTest(signal);
+  const measure = kind => runManual(async signal => {
+    if (transmitting) await stopTest(signal);
     await applyDraft(signal);
     await command({ action: 'measure', kind }, signal);
   });
-  const stop = () => void run(stopTest);
-  const changeInterface = () => void run(async signal => {
+  const stop = () => runManual(stopTest);
+  const changeInterface = () => runManual(async signal => {
     await stopTest(signal);
     await radio.release(signal);
     setActiveInterface(undefined);
@@ -152,6 +179,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   });
 
   const navigate = direction => {
+    automaticNoise.current = false;
     const target = stages[stages.indexOf(stage) + direction];
     if (!target) return;
     if (!session) {
@@ -198,8 +226,12 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
     if (await reconcile(signal) === 'idle') throw outcomeError ?? new HalError('invalid_response');
   });
 
-  const applyLevels = () => void run(applyDraft);
-  const common = { t, draft, update, busy: busy || checkSave || Boolean(receipt), capabilities, observations,
+  const applyLevels = () => runManual(async signal => {
+    if (measurementInProgress) await stopTest(signal);
+    await applyDraft(signal);
+  });
+  const controlsBusy = busy || dspCheckReady;
+  const common = { t, draft, update, busy: controlsBusy || checkSave || Boolean(receipt), capabilities, observations,
     test, measure, stop, applyLevels, limits };
   return <section className="radio-setup" aria-busy={busy}>
     <h3 ref={heading} tabIndex={-1}>{t('config-radio-setup-step-' + stage)}</h3>
@@ -222,10 +254,10 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
       <p role="status">{t('config-radio-setup-save-check')}</p>
       <button type="button" disabled={busy} onClick={() => void run(reconcile)}>{t('config-readback-refresh')}</button>
     </> : <div className="config-account-actions">
-      {stages.indexOf(stage) > 0 && <button type="button" disabled={busy} onClick={() => navigate(-1)}>{t('config-setup-service-back')}</button>}
+      {stages.indexOf(stage) > 0 && <button type="button" disabled={controlsBusy} onClick={() => navigate(-1)}>{t('config-setup-service-back')}</button>}
       {stage === 'verify' ? <button type="button" disabled={busy || !session} onClick={save}>{t('config-radio-setup-save')}</button>
         : stage === 'port' ? <button type="submit" form={form} disabled={busy}>{t('config-setup-service-next')}</button>
-          : <button type="button" disabled={busy || (stage === 'count' ? !mode : !session)}
+          : <button type="button" disabled={controlsBusy || (stage === 'count' ? !mode : !session)}
             onClick={() => navigate(1)}>{t('config-setup-service-next')}</button>}
     </div>}
   </section>;

@@ -101,6 +101,7 @@ export function InterfaceStep({ devices, selected, setSelected, manual, setManua
       <fieldset disabled={busy}>
         <legend>{t('config-radio-setup-interface-checks')}</legend>
         {capabilities.cos && <p>{t('config-radio-setup-cos-instructions')}</p>}
+        {capabilities.dsp_squelch && <p>{t('config-radio-setup-squelch-instructions')}</p>}
         <button type="button" onClick={() => measure('noise')}>{t('config-radio-setup-noise')}</button>{' '}
         {capabilities.cos && <button type="button" onClick={() => measure('cos')}>{t('config-radio-setup-cos')}</button>}{' '}
         {capabilities.dsp_squelch && <button type="button" onClick={() => measure('squelch')}>{t('config-radio-setup-squelch')}</button>}
@@ -122,6 +123,11 @@ export function InterfaceStep({ devices, selected, setSelected, manual, setManua
           <Toggle label={t('config-radio-setup-ptt-inverted')} value={draft.ptt_inverted} change={value => update('ptt_inverted', value)} />
         </div>}
         <Toggle label={t('config-radio-setup-deemphasis')} value={draft.deemphasis} change={value => update('deemphasis', value)} />
+        {session.interface?.audio?.playback_channels >= 2 && <Choice name={t('config-radio-setup-transmit-wiring')}
+          value={draft.tone_output ?? 'shared'} change={value => update('tone_output', value)} options={[
+            ['shared', t('config-radio-setup-wiring-shared')], ['b', t('config-radio-setup-wiring-tone-b')],
+            ['a', t('config-radio-setup-wiring-tone-a')],
+          ]} />}
         <GainInputs {...{ draft, update, limits, t }} keys={inputs} />
         <button type="button" onClick={applyLevels}>{t('config-radio-setup-apply-interface')}</button>
       </fieldset>
@@ -240,7 +246,7 @@ export function CalibrationStep({ step, result, observations, draft, busy, measu
   </>;
 }
 
-export function TransmitToneStep({ draft, update, capabilities, busy, observations, test, stop, applyLevels, limits, t }) {
+export function TransmitToneStep({ draft, update, capabilities, busy, observations, test, stop, limits, t }) {
   const split = draft.tone_output === 'a' && capabilities.tx_a_gain ? 'tx_a_gain'
     : draft.tone_output === 'b' && capabilities.tx_b_gain ? 'tx_b_gain' : undefined;
   return <>
@@ -250,7 +256,6 @@ export function TransmitToneStep({ draft, update, capabilities, busy, observatio
       <legend>{t('config-radio-setup-signaling-level')}</legend>
       <GainInputs {...{ draft, update, limits, t }} keys={['tx_signaling_level_dbfs', ...(split ? [split] : [])]} />
       <div className="config-account-actions">
-        <button type="button" onClick={applyLevels}>{t('config-radio-setup-apply-levels')}</button>
         <button type="button" onClick={() => test('signaling')}>{t('config-radio-setup-test-signaling')}</button>
         <button type="button" onClick={stop}>{t('config-radio-setup-stop')}</button>
       </div>

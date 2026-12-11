@@ -174,7 +174,10 @@ function SettingsEditor({ api, entry, resource, scope, task, title, t, label, on
     if (setupHeading && args.pointer === '/key') return t('config-port-id');
     if (task === 'ports' && create && args.pointer === '/configuration/factory_profile') {
       if (args.value === undefined) return t('config-port-factory-profile');
-      const name = { simplex: 'simplex', repeater: 'repeater', 'sa818-simplex': 'sa818' }[args.value];
+      const name = {
+        simplex: 'simplex', repeater: 'repeater', 'sa818-simplex': 'sa818',
+        'usb-simplex': 'usb-simplex', 'usb-repeater': 'usb-repeater',
+      }[args.value];
       if (name) return t('config-port-factory-' + name);
     }
     if (task === 'tx-hangtimes' && args.key === 'hang_ms') {

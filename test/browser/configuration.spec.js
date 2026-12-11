@@ -34,7 +34,7 @@ const write = (type, schema) => ({
   ...(type && { requestBody: { content: { [type]: schema ? { schema: { $ref: schemaPath(schema) } } : {} } } }),
 });
 
-const publishedFactoryProfiles = ['simplex', 'repeater', 'sa818-simplex'];
+const publishedFactoryProfiles = ['simplex', 'repeater', 'sa818-simplex', 'usb-simplex', 'usb-repeater'];
 
 async function installAuthoring(page, { stale = false, changes, audioReadStatus, effectiveAudioStatus, patchAudio = true,
   normalizeAudio = value => value, configuredPort = false, beforePortRead, denyAudioWrite = false, generalRadio = false, changeRadioAfterSiteWrite = false,
@@ -3915,6 +3915,10 @@ test('Add Port can leave the controller to choose the factory profile', async ({
   await expect(profile.locator('option:checked')).toHaveText('Simplex');
   await profile.selectOption({ label: 'Repeater' });
   await expect(profile.locator('option:checked')).toHaveText('Repeater');
+  await profile.selectOption({ label: 'USB radio interface simplex (RIM, URI, UCI120)' });
+  await expect(profile).toHaveValue('usb-simplex');
+  await profile.selectOption({ label: 'USB radio interface repeater (RIM, URI, UCI120)' });
+  await expect(profile).toHaveValue('usb-repeater');
   await profile.selectOption({ label: 'radioless' });
   await expect(profile.locator('option:checked')).toHaveText('radioless');
   await profile.selectOption({ label: 'Choose an option' });

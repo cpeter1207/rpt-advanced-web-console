@@ -9,6 +9,8 @@ const site = api + '/configuration/site/';
 const changes = api + '/changes/';
 const portId = 'b6f44841-6d3c-47a6-9edd-e5d7ac956b2e';
 const port = ports + portId + '/';
+const protocols = port + 'protocols/';
+const phone = protocols + 'phone-patch/';
 const link = href => ({ href });
 const post = { requestBody: { content: { 'application/json': { schema: { type: 'object' } } } } };
 
@@ -18,7 +20,7 @@ const radio = {
     dsp_squelch: true, dsp_ctcss: true, dcs: true }, control_pins: ['gpio1', 'gpio2'],
 };
 
-async function installCommissioning(page, { interfaces = () => [radio], multiport = true, siteModeWritable = true, malformedSave = false,
+async function installCommissioning(page, { interfaces = () => [radio], multiport = true, siteModeWritable = true, malformedSave = false, phonePatch = false,
   isActive = () => true, refuseStop = () => false } = {}) {
   const writes = [];
   let state = { save_state: 'idle', settings: { multiport, tone_output: 'b', capture_gain: 500, tx_a_gain: 500, tx_b_gain: 500 },
@@ -26,6 +28,13 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
     _links: { self: link(session) } };
   let revision = 1;
   const etag = () => '"session-' + revision + '"';
+  const phoneSchema = { type: 'object', title: 'phone-patch', required: ['configuration'], properties: {
+    configuration: { type: 'object', properties: {
+      provider: { type: 'object', properties: { server: { type: 'string' }, username: { type: 'string' },
+        port: { type: 'integer', minimum: 1, maximum: 65535 }, protocol: { type: 'string', enum: ['sip'] } } },
+      credentials: { type: 'object', properties: { password: { type: 'string', writeOnly: true } } },
+    } },
+  } };
   await installFixture(page, { resources: {
     [api + '/']: { _links: { 'rpt:site': link(site), 'rpt:ports': link(ports),
       'rpt:commissioning': link(commissioning), describedby: link(api + '/openapi.json') } },
@@ -33,7 +42,11 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
     [ports]: { configuration: { members: [] }, _links: { self: link(ports), item: [] } },
     [api + '/openapi.json']: { servers: [{ url: api }], paths: {
       '/commissioning/': { get: {}, post }, '/commissioning/{session}/': { get: {}, post, delete: {} },
+      ...(phonePatch && { '/configuration/ports/{port}/protocols/phone-patch/': { get: {}, post: { requestBody: {
+        content: { 'application/hal+json': { schema: phoneSchema } },
+      } } } }),
     } },
+    ...(phonePatch && { [protocols]: { _links: { 'rpt:phone-patch': link(phone) } } }),
   } });
   await page.route('**' + ports + '**', route => {
     const path = new URL(route.request().url()).pathname;
@@ -42,9 +55,17 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
     } });
     if (path === port && state.saved) return route.fulfill({ json: {
       id: portId, key: 'fixture-port', configuration: { name: state.settings.name, callsign: state.settings.callsign, enabled: true },
-      _links: { self: link(port) },
+      _links: { self: link(port), ...(phonePatch && { 'rpt:protocols': link(protocols) }) },
     } });
     return route.fallback();
+  });
+  if (phonePatch) await page.route('**' + phone, route => {
+    const request = route.request();
+    const headers = { ETag: '"phone-account-1"' };
+    if (request.method() === 'GET') return route.fulfill({ headers, json: { configuration: { members: [] }, _links: { item: [] } } });
+    expect(request.headers()['if-match']).toBe(headers.ETag);
+    writes.push({ method: request.method(), path: phone, body: request.postDataJSON() });
+    return route.fulfill({ status: 201, json: { _links: {} } });
   });
   await page.route('**' + site, route => route.fulfill({ json: {
     configuration: { name: 'Radio site', multiport: state.saved ? state.settings.multiport : multiport }, _links: {},
@@ -240,5 +261,33 @@ test('commissioning skips receive CTCSS calibration for transmit-only DCS', asyn
   await expect(dialog.getByRole('heading', { name: 'Set transmit signaling level' })).toBeFocused();
   expect(writes.find(({ body }) => body?.settings?.tone_family)?.body.settings).toMatchObject({
     mode: 'repeater', tone_family: 'dcs', tx_tone_enabled: true, tx_dcs_code: '023I',
+  });
+});
+
+test('commissioning opens optional PhonePatch only after the exact new port is active', async ({ page }) => {
+  let active = false;
+  const { dialog, writes } = await installCommissioning(page, { phonePatch: true, isActive: () => active });
+  const next = dialog.getByRole('button', { name: 'Next', exact: true });
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  await next.click();
+  await dialog.getByLabel('Callsign', { exact: true }).fill('N0CALL');
+  await next.click();
+  await expect(dialog.getByRole('heading', { name: 'Receive voice calibration' })).toBeFocused();
+  await next.click();
+  await expect(dialog.getByRole('heading', { name: 'DTMF calibration', exact: true })).toBeFocused();
+  await next.click();
+  await dialog.getByRole('button', { name: 'Save port', exact: true }).click();
+  await expect(dialog.getByText('Activation pending.', { exact: true })).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: 'PhonePatch', exact: true })).toHaveCount(0);
+  active = true;
+  await expect(dialog.getByRole('heading', { name: 'PhonePatch', exact: true })).toBeFocused();
+  await dialog.getByLabel('Server', { exact: true }).fill('sip.example.invalid');
+  await dialog.getByLabel('Username', { exact: true }).fill('fixture-operator');
+  await dialog.getByLabel('Password', { exact: true }).fill('fixture-password');
+  await next.click();
+  await dialog.getByRole('button', { name: 'Finish', exact: true }).click();
+  expect(writes.filter(({ path }) => path === phone)).toHaveLength(1);
+  expect(writes.find(({ path }) => path === phone).body.configuration.provider).toMatchObject({
+    server: 'sip.example.invalid', username: 'fixture-operator', protocol: 'sip', port: 5060,
   });
 });

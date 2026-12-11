@@ -7,6 +7,7 @@ import {
   rebaseDraft, recordSettingEdit, resetSettingPaths, schemaNode, setField, setNewEventField, settingsRevisionMatches, validCredentialValue,
 } from './authoring.js';
 import { isUuid } from '../display-names.js';
+import { strongValidator } from '../hal/client.js';
 import { operationNeedsAttention } from '../hal/operations.js';
 import { readRigOptions } from '../rig-control/capabilities.js';
 import { FieldError, fieldErrorAttributes, ProfileFields } from './fields.jsx';
@@ -506,6 +507,9 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
     if (next.comparisonBlocked && !allowNoComparison) throw new Error('settings_defaults_unavailable');
     return { fresh, local: localDocument(fresh), readings: next };
   };
+  const sameSettings = ({ local, readings: next }) => !draftPatch(baseline, local).length &&
+    !draftPatch(effectiveFields, effectiveDocument(next.effective)).length &&
+    !draftPatch(siteFields, effectiveDocument(next.siteEffective)).length;
   const syncAccepted = async (signal, focusSettings = false, saved = pendingRead ?? { local: localDraft }) => {
     try {
       const { fresh, local, readings: next } = await readBack(resource.url, signal);
@@ -527,9 +531,9 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
       setError({ code: 'readback_failed' });
     }
   };
-  const readLatest = async (signal, allowNoComparison) => {
+  const readLatest = async (signal, allowNoComparison, read) => {
     try {
-      const current = await readBack(resource.url, signal, allowNoComparison);
+      const current = await (read ?? readBack(resource.url, signal, allowNoComparison));
       signal.throwIfAborted();
       setLatest(current);
     } catch {
@@ -590,6 +594,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
     setError(null);
     setFieldErrors([]);
     setFallback(false);
+    let conflictRead;
     try {
       if (disablingMultiport && !await confirmSinglePort(controller)) return;
       let body = method === 'DELETE' ? undefined : selectedSave?.local ?? localDraft;
@@ -614,13 +619,31 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
           // A successful sibling write can advance the shared ETag. Only use its exact
           // revision when the authored resource and its displayed defaults still match.
           const current = await readBack(resource.url, signal);
-          if (current.fresh.body.meta?.configuration_revision === siblingRevision &&
-              !draftPatch(baseline, current.local).length &&
-              !draftPatch(effectiveFields, effectiveDocument(current.readings.effective)).length &&
-              !draftPatch(siteFields, effectiveDocument(current.readings.siteEffective)).length) target = current.fresh;
+          if (current.fresh.body.meta?.configuration_revision === siblingRevision && sameSettings(current)) target = current.fresh;
         }
-        signal.throwIfAborted();
-        return api.write(entry, target, method, { etag: target.etag, body, signal });
+        const send = candidate => {
+          signal.throwIfAborted();
+          return api.write(entry, candidate, method, { etag: candidate.etag, body, signal });
+        };
+        try {
+          return await send(target);
+        } catch (failure) {
+          if (signal.aborted || failure.status !== 412 || secretFields.length || disablingMultiport ||
+              !['PATCH', 'PUT'].includes(method)) throw failure;
+          // A controller revision change invalidates every resource validator. Replay
+          // once only when the refreshed resource and all displayed settings match.
+          conflictRead = readBack(resource.url, signal);
+          const current = await conflictRead.catch(() => undefined);
+          if (!current || !sameSettings(current)) throw failure;
+          const { fresh, readings: { effective, siteEffective } } = current;
+          const projections = [effective, siteEffective].filter(Boolean);
+          if (!strongValidator.test(fresh.etag ?? '') || fresh.etag === target.etag ||
+              fresh.body.id !== target.body.id || fresh.body.key !== target.body.key ||
+              (!effective && api.links(fresh, 'rpt:effective').length > 0) ||
+              (projections.length && !settingsRevisionMatches(fresh, ...projections))) throw failure;
+          conflictRead = undefined;
+          return send(fresh);
+        }
       };
       const session = preview.session.current;
       const accepted = await (session ? session.save(write) : write());
@@ -646,7 +669,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
       if (showSecrets) setSecretVersion(version => version + 1);
       if (failure.status === 412) {
         setStale(true);
-        await readLatest(signal, method === 'DELETE');
+        await readLatest(signal, method === 'DELETE', conflictRead);
       }
       if (selectedSave) throw failure;
     } finally {

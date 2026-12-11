@@ -154,12 +154,12 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
     } }),
     [effectivePort + 'radio/']: () => ({ effective: { duplex_mode: duplex }, meta: metadata() }),
     [effectiveSite]: () => ({ effective: { enabled: true, ...site }, meta: metadata() }),
-    [audioPath]: () => ({ configuration: audio, _links: {
+    [audioPath]: () => ({ configuration: audio, meta: metadata(), _links: {
       self: link(audioPath), profile: link(profilePath('rx-audio')),
       'rpt:effective': link(mount + '/effective/site/rx/audio/'),
     } }),
     [mount + '/effective/site/rx/audio/']: () => ({ effective: { enabled: false, input_gain_db: 0, ...audio },
-      meta: { sources: { '/configuration/enabled': { kind: 'resource', href: audioPath } } }, _links: {} }),
+      meta: { ...metadata(), sources: { '/configuration/enabled': { kind: 'resource', href: audioPath } } }, _links: {} }),
     [interfacePath]: () => port && ({
       configuration: { gpio, ...(interfaceTxAssignments && { audio: hardwareAudio }) }, meta: metadata(), _links: {
         self: link(interfacePath), profile: link(profilePath('interface')), 'rpt:effective': link(effectiveInterface),
@@ -255,8 +255,9 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
     const body = request.postDataJSON();
     const etag = request.headers()['if-match'];
     calls.push({ method, pathname, body, etag, csrf: request.headers()['x-csrf-token'] });
-    if (stale && revision === 1) {
-      audio = { ...audio, input_gain_db: 2 };
+    if (stale && (revision === 1 || stale === 'twice' && revision === 2)) {
+      if (stale === true) audio = { ...audio, input_gain_db: 2 };
+      else site.name = 'Updated fixture station ' + revision;
       revision++;
       return route.fulfill({ status: 412, json: { error: 'precondition_failed' } });
     }
@@ -1401,6 +1402,57 @@ async function openSiteAudioDefaults(page, task) {
   await page.goto('/?view=configuration&task=' + task);
   return page.getByRole('main').locator('.workspace-page');
 }
+
+test('ordinary settings save uses the current ETag after an unrelated resource advances the revision', async ({ page }) => {
+  const calls = await installAuthoring(page, { stale: 'other-resource' });
+  await saveAudioChange(page);
+
+  await expect(page.getByText(/Active revision.*fixture-3/)).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(calls.map(({ body, etag }) => ({ body, etag }))).toEqual([validator(1), validator(2)].map(etag => ({
+    etag, body: [{ op: 'replace', path: '/configuration/enabled', value: false }],
+  })));
+});
+
+test('ordinary replacement settings also save after a revision-only conflict', async ({ page }) => {
+  const calls = await installAuthoring(page, { stale: 'other-resource', patchAudio: false });
+  await saveAudioChange(page);
+
+  await expect(page.getByText(/Active revision.*fixture-3/)).toBeVisible();
+  expect(calls.map(({ method, body, etag }) => ({ method, body, etag }))).toEqual([validator(1), validator(2)].map(etag => ({
+    method: 'PUT', etag, body: { configuration: { enabled: false, input_gain_db: 1 } },
+  })));
+});
+
+test('ordinary settings save stops after a second revision-only conflict', async ({ page }) => {
+  const calls = await installAuthoring(page, { stale: 'twice' });
+  await saveAudioChange(page);
+
+  await expect(page.getByRole('button', { name: 'Review draft against current values' })).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: 'Enable receive audio' })).not.toBeChecked();
+  expect(calls.map(({ etag }) => etag)).toEqual([validator(1), validator(2)]);
+});
+
+test('ordinary settings save preserves a same-field draft when the controller changed it', async ({ page }) => {
+  const calls = await installAuthoring(page, { stale: true });
+  await openSiteAudioDefaults(page, 'rx-audio');
+  const gain = page.getByRole('spinbutton', { name: 'Receive input gain (dB)', exact: true });
+  await gain.fill('3.5');
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  await save.click();
+
+  await expect(page.getByRole('alert')).toContainText('The configuration changed');
+  await expect(page.getByText('/configuration/input_gain_db')).toBeVisible();
+  await expect(gain).toHaveValue('3.5');
+  expect(calls).toHaveLength(1);
+  await page.getByRole('button', { name: 'Review draft against current values' }).click();
+  await expect(gain).toHaveValue('3.5');
+  await save.click();
+
+  await expect(page.getByText(/Active revision.*fixture-3/)).toBeVisible();
+  expect(calls[1]).toMatchObject({ etag: validator(2),
+    body: [{ op: 'replace', path: '/configuration/input_gain_db', value: 3.5 }] });
+});
 
 test('sparse patch survives stale ETag and needs deliberate review against current values', async ({ page }) => {
   const calls = await installAuthoring(page, { stale: true });

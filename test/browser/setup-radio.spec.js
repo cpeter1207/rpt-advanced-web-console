@@ -23,9 +23,10 @@ const radio = {
 };
 
 async function installCommissioning(page, { interfaces = () => [radio], multiport = true, siteModeWritable = true, malformedSave = false, phonePatch = false,
-  isActive = () => true, refuseStop = () => false, noiseState = () => 'passed', conflict } = {}) {
+  isActive = () => true, refuseStop = () => false, noiseState = () => 'passed', conflict, progress = () => undefined,
+  transmitFailure = () => false, feedback = () => true, settings = {} } = {}) {
   const writes = [];
-  let state = { save_state: 'idle', settings: { multiport, tone_output: 'shared', capture_gain: 500, tx_a_gain: 500, tx_b_gain: 500 },
+  let state = { save_state: 'idle', settings: { multiport, tone_output: 'shared', capture_gain: 500, tx_a_gain: 500, tx_b_gain: 500, ...settings },
     interface: radio, observations: {}, lease_seconds: 60,
     _links: { self: link(session) } };
   let revision = 1;
@@ -84,6 +85,7 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
     const method = request.method();
     if (method === 'GET') {
       if (state.result?.kind === 'noise') state.result = { ...state.result, state: noiseState() };
+      if (state.result) state.result = { ...state.result, ...progress(state.result.kind) };
       return route.fulfill({ headers: { ETag: etag() },
         json: url.pathname === commissioning ? { interfaces: interfaces(), multiport, site_mode_writable: siteModeWritable,
           _links: { self: link(commissioning) } } : state });
@@ -94,23 +96,31 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
     if (request.headers()['if-match'] !== expected) return route.fulfill({ status: 412, json: { error: 'precondition_failed' } });
     const action = url.pathname === commissioning ? 'acquire' : body?.action;
     if (conflict && conflict.action === action) return route.fulfill({ status: 409, json: { error: 'conflict' } });
+    if (action === 'test' && transmitFailure()) return route.fulfill({ status: 503, json: { error: 'unavailable' } });
     if (body?.action !== 'keepalive') revision++;
     if (method === 'DELETE') return route.fulfill({ status: 204 });
     if (url.pathname === commissioning) {
       state.interface = interfaces().find(device => device.id === body.interface_id) ?? radio;
       return route.fulfill({ status: 201, headers: { Location: session, ETag: etag() }, json: state });
     }
-    if (body.action === 'settings') state = { ...state, settings: { ...state.settings, ...body.settings } };
+    if (body.action === 'settings') {
+      state = { ...state, settings: { ...state.settings, ...body.settings } };
+      if (state.result?.kind === 'cos' && Object.hasOwn(body.settings, 'cos_inverted')) {
+        state.observations = { ...state.observations, cos: state.settings.cos_inverted };
+      }
+    }
     if (body.action === 'measure') {
       state = { ...state, result: { kind: body.kind, state: body.kind === 'noise' ? noiseState() : 'passed',
         ...(body.kind === 'dtmf' && { received: ['1', 'A', 'D', '*'] }) } };
       if (body.kind === 'squelch') state.settings = { ...state.settings, cos_source: 'dsp', deemphasis: true };
+      if (body.kind === 'cos') state.observations = { ...state.observations, cos: state.settings.cos_inverted };
       if (body.kind === 'voice') state.observations = { ...state.observations,
         voice_lufs: -23, voice_rms_dbfs: -24, voice_peak_dbfs: -10.5 };
       if (body.kind === 'ctcss') state.observations = { ...state.observations, ctcss_detected: true, ctcss_decoder_peak_codes: 2400 };
     }
-    if (body.action === 'test') state = { ...state, observations: { ...state.observations, ptt_requested: true, physical_ptt: true } };
-    if (body.action === 'stop') state = { ...state, observations: { ...state.observations, ptt_requested: false, physical_ptt: refuseStop() } };
+    if (body.action === 'test') state = { ...state, observations: { ...state.observations, ptt_requested: true, physical_ptt: feedback() } };
+    if (body.action === 'stop') state = { ...state, observations: { ...state.observations, ptt_requested: false,
+      physical_ptt: feedback() == null ? null : refuseStop() } };
     if (body.action === 'save') {
       const saved = { created: portId, location: port, desired_revision: 'test-2',
         _links: { self: link(port), 'rpt:changes': link(changes) } };
@@ -167,11 +177,113 @@ test('commissioning preserves the site mode when the operator cannot change it',
   expect(writes.some(({ body }) => body?.settings?.multiport !== undefined)).toBe(false);
 });
 
-test('commissioning automatically probes DSP squelch once after usable receive noise', async ({ page }) => {
-  const { dialog, writes } = await installCommissioning(page);
+test('commissioning speaks each controller receive prompt only when the operator turns it on', async ({ page }) => {
+  await page.addInitScript(() => {
+    globalThis.spokenSetup = [];
+    Object.defineProperty(globalThis, 'SpeechSynthesisUtterance', { value: class {
+      constructor(text) { this.text = text; }
+    } });
+    Object.defineProperty(globalThis, 'speechSynthesis', { value: {
+      speak(utterance) { globalThis.spokenSetup.push(utterance.text); }, cancel() {},
+    } });
+  });
+  let prompt = 'wait_for_idle';
+  const { dialog } = await installCommissioning(page, { progress: kind => kind === 'squelch'
+    ? { state: 'running', prompt } : undefined });
+  const spoken = () => page.evaluate(() => globalThis.spokenSetup);
+  const cues = dialog.getByRole('checkbox', { name: 'Speak setup instructions' });
+  await expect(cues).not.toBeChecked();
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  await expect(dialog.getByText('Leave the test radio unkeyed while the receiver settles.')).toBeVisible();
+  expect(await spoken()).toEqual([]);
+  await cues.check();
+  await expect.poll(spoken).toEqual(['Leave the test radio unkeyed while the receiver settles.']);
+
+  prompt = 'key_radio';
+  await expect(dialog.getByText('Key the test radio now without speaking or sending tones.')).toBeVisible();
+  await expect.poll(spoken).toEqual([
+    'Leave the test radio unkeyed while the receiver settles.',
+    'Key the test radio now without speaking or sending tones.',
+  ]);
+  await cues.uncheck();
+  prompt = 'unkey_radio';
+  await expect(dialog.getByText('Release the test radio’s push-to-talk now.')).toBeVisible();
+  expect(await spoken()).toHaveLength(2);
+});
+
+test('commissioning separates pending carrier polarity from the applied live qualifier', async ({ page }) => {
+  const { dialog } = await installCommissioning(page, { noiseState: () => 'needs_verification',
+    settings: { cos_source: 'hardware', cos_inverted: true } });
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  const applied = dialog.getByRole('group', { name: 'Live receive qualification' });
+  await expect(applied).toContainText('Hardware carrier detect');
+  await expect(applied).toContainText('Active low (inverted)');
+  await dialog.getByRole('checkbox', { name: 'Invert carrier detect', exact: true }).uncheck();
+  await expect(applied).toContainText('Active low (inverted)');
+  await expect(applied).toContainText('Receive changes are pending');
+  await dialog.getByRole('button', { name: 'Apply interface adjustments', exact: true }).click();
+  await expect(applied).toContainText('Active high (normal)');
+  await dialog.getByRole('combobox', { name: 'Receive qualifier', exact: true }).selectOption('dsp');
+  await dialog.getByRole('button', { name: 'Apply interface adjustments', exact: true }).click();
+  await expect(applied).toContainText('DSP squelch');
+  await expect(applied).toContainText('DSP squelch does not use hardware COS polarity.');
+});
+
+test('commissioning updates the temporary hardware carrier reading without stopping the check', async ({ page }) => {
+  const { dialog, writes } = await installCommissioning(page, { noiseState: () => 'needs_verification',
+    settings: { cos_source: 'dsp', cos_inverted: false }, progress: kind => kind === 'cos'
+      ? { state: 'running', prompt: 'open_squelch' } : undefined });
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Check carrier detect', exact: true }).click();
+  const live = dialog.getByRole('group', { name: 'Live receive qualification' });
+  await expect(live).toContainText('Carrier absent');
+  await expect(live).toContainText('Active high (normal)');
+  await dialog.getByRole('checkbox', { name: 'Invert carrier detect', exact: true }).check();
+  await expect(live).toContainText('Carrier absent');
+  await dialog.getByRole('button', { name: 'Apply interface adjustments', exact: true }).click();
+  await expect(live).toContainText('Carrier present');
+  await expect(live).toContainText('Active low (inverted)');
+  await expect(live).toContainText(/Applied receive qualifier:.*DSP squelch/);
+  const probe = writes.findIndex(({ body }) => body?.kind === 'cos');
+  expect(writes.slice(probe + 1).map(({ body }) => body?.action)).toEqual(['settings']);
+});
+
+test('commissioning selects factory SHARI carrier polarity and uses the interface default PTT', async ({ page }) => {
+  const { dialog, writes } = await installCommissioning(page, { noiseState: () => 'needs_verification',
+    settings: { cos_source: 'hardware', cos_pin: 'gpio1', cos_inverted: false, ptt_pin: null } });
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  await expect(dialog.getByText(/Push-to-talk uses the interface default output/)).toBeVisible();
+  await expect(dialog.getByRole('combobox', { name: 'Push-to-talk output', exact: true })).toHaveCount(0);
+  await dialog.getByRole('combobox', { name: 'Receive qualifier', exact: true })
+    .selectOption({ label: 'SHARI / SA818 carrier detect' });
+  await expect(dialog.getByRole('combobox', { name: 'Carrier detect input', exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Apply interface adjustments', exact: true }).click();
+  await expect.poll(() => writes.findLast(({ body }) => body?.settings)?.body.settings).toEqual({
+    cos_source: 'hardware', cos_pin: null, cos_inverted: true,
+  });
+  await expect(dialog.getByRole('group', { name: 'Live receive qualification' })).toContainText('Active low (inverted)');
+});
+
+test('commissioning explains a refused PTT test and does not claim physical feedback', async ({ page }) => {
+  let fail = true;
+  const { dialog } = await installCommissioning(page, { transmitFailure: () => fail, feedback: () => null });
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  const testPtt = dialog.getByRole('button', { name: 'Test push-to-talk', exact: true });
+  await testPtt.click();
+  await expect(dialog.getByRole('alert')).toContainText('The controller could not start the transmit test.');
+  fail = false;
+  await testPtt.click();
+  await expect(dialog.getByText('PTT is requested. Check the radio’s transmit indicator for actual keying.')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Stop test', exact: true }).click();
+  await expect(dialog.getByText('PTT request ended. Check that the radio actually unkeyed.')).toBeVisible();
+});
+
+test('commissioning automatically probes DSP squelch once and reports the calibrated result', async ({ page }) => {
+  const { dialog, writes } = await installCommissioning(page, { settings: { squelch_level: 430 } });
   await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
   await expect(dialog.getByText(/key a test radio without voice or tones/i)).toBeVisible();
   await expect(dialog.getByLabel('Apply receive de-emphasis')).toBeChecked();
+  await expect(dialog.getByRole('status').getByText('DSP squelch set and verified.')).toBeVisible();
   expect(writes.filter(({ body }) => body?.action === 'measure').map(({ body }) => body.kind)).toEqual(['noise', 'squelch']);
 });
 

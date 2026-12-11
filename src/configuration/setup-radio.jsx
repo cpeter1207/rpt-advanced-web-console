@@ -2,7 +2,8 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { HalError } from '../hal/client.js';
 import { Activation, configurationConflict, Feedback } from './resource.jsx';
 import { savedPortReceipt, useCommissioningSession } from './setup-radio-session.js';
-import { CalibrationStep, InterfaceStep, PortCountStep, PortSettingsStep, TransmitToneStep, VerifyPortStep } from './setup-radio-steps.jsx';
+import { CalibrationStep, InterfaceStep, measurementPrompt, PortCountStep, PortSettingsStep, transmitProgress,
+  TransmitToneStep, VerifyPortStep } from './setup-radio-steps.jsx';
 import './setup-radio.css';
 
 const limits = {
@@ -25,8 +26,32 @@ function availableInterfaces(resource) {
   return (resource.body.interfaces ?? []).filter(item => item.available === true && item.id && item.label);
 }
 
+function useSpokenPrompt(enabled, message) {
+  const synth = globalThis.speechSynthesis;
+  const Utterance = globalThis.SpeechSynthesisUtterance;
+  useEffect(() => {
+    if (!enabled || !message || !synth || !Utterance || document.hidden) return;
+    const utterance = new Utterance(message);
+    utterance.lang = document.documentElement.lang;
+    const hide = () => { if (document.hidden) synth.cancel(); };
+    document.addEventListener('visibilitychange', hide);
+    synth.speak(utterance);
+    return () => {
+      document.removeEventListener('visibilitychange', hide);
+      synth.cancel();
+    };
+  }, [enabled, message, synth, Utterance]);
+  return Boolean(synth && Utterance);
+}
+
+const setupErrors = {
+  commissioning_ptt_not_released: 'config-radio-setup-ptt-not-released',
+  commissioning_ptt_unavailable: 'config-radio-setup-ptt-unavailable',
+};
+
 export function PortSetupWizard({ api, entry, collection, existingPorts, t, closeRequest, onClose, onSaved }) {
   const form = useId();
+  const spokenHelp = useId();
   const heading = useRef(null);
   const initialDevices = availableInterfaces(collection);
   const modeWritable = !existingPorts && collection.body.site_mode_writable !== false;
@@ -43,6 +68,9 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   const [edits, setEdits] = useState({});
   const [checks, setChecks] = useState({});
   const [transmitTested, setTransmitTested] = useState(false);
+  const [transmitStarted, setTransmitStarted] = useState(false);
+  const [spokenCues, setSpokenCues] = useState(false);
+  const [sa818Cos, setSa818Cos] = useState(false);
   const [receipt, setReceipt] = useState();
   const [checkSave, setCheckSave] = useState(false);
   const [closing, setClosing] = useState(false);
@@ -57,7 +85,12 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   const result = view?.result;
   const observations = view?.observations;
   const measurementInProgress = result?.state === 'waiting' || result?.state === 'running';
-  const transmitting = observations?.ptt_requested || observations?.physical_ptt;
+  const transmitting = observations?.ptt_requested === true || observations?.physical_ptt === true;
+  const prompt = measurementPrompt(result, t);
+  const txProgress = transmitProgress(observations, transmitStarted, t);
+  const setupError = Object.hasOwn(setupErrors, error?.code) ? setupErrors[error.code] : undefined;
+  const showSpokenToggle = useSpokenPrompt(spokenCues && !closing,
+    (setupError && t(setupError)) || (transmitting ? txProgress : prompt ?? txProgress));
   const dspCheckReady = automaticNoise.current && stage === 'interface' && !closing && capabilities.dsp_squelch &&
     result?.kind === 'noise' && result.state === 'passed' && !transmitting && !observations?.adc_clipped;
   const stages = [...(chooseMode ? ['count'] : []), 'interface', 'port', 'voice', 'dtmf',
@@ -114,6 +147,15 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
     }
   }
 
+  function selectReceiveQualifier(source) {
+    setSa818Cos(source === 'sa818_audio_on');
+    update('cos_source', source === 'sa818_audio_on' ? 'hardware' : source);
+    if (source === 'sa818_audio_on') {
+      update('cos_pin', null);
+      update('cos_inverted', true);
+    }
+  }
+
   async function applyDraft(signal) {
     const settings = Object.fromEntries(Object.entries(edits).filter(([, value]) => value !== undefined));
     if (Object.keys(settings).length) {
@@ -138,6 +180,8 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
     } else setActiveInterface(devices.find(item => item.id === selection.interface_id));
     setChecks({});
     setTransmitTested(false);
+    setTransmitStarted(false);
+    setSa818Cos(false);
     setEdits({});
     const multiport = mode === 'multiple';
     if (modeWritable && opened.body.settings?.multiport !== multiport) {
@@ -162,13 +206,20 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   const test = testSignal => runManual(async signal => {
     if (measurementInProgress) await stopTest(signal);
     await applyDraft(signal);
-    await command({ action: 'test', signal: testSignal }, signal);
+    try {
+      await command({ action: 'test', signal: testSignal }, signal);
+    } catch (failure) {
+      if (failure.status === 503) throw new HalError('commissioning_ptt_unavailable', 503);
+      throw failure;
+    }
+    setTransmitStarted(true);
     if (testSignal === 'verify') setTransmitTested(true);
   });
   const measure = kind => runManual(async signal => {
     if (transmitting) await stopTest(signal);
     await applyDraft(signal);
     await command({ action: 'measure', kind }, signal);
+    setTransmitStarted(false);
   });
   const stop = () => runManual(stopTest);
   const changeInterface = () => runManual(async signal => {
@@ -192,6 +243,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
         await radio.release(signal);
         setActiveInterface(undefined);
       } else if (direction > 0) await applyDraft(signal);
+      setTransmitStarted(false);
       setStage(target);
     });
   };
@@ -230,24 +282,30 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   });
 
   const applyLevels = () => runManual(async signal => {
-    if (measurementInProgress) await stopTest(signal);
+    const changeLivePolarity = result?.kind === 'cos' && !transmitting && Object.keys(edits).length === 1 &&
+      typeof edits.cos_inverted === 'boolean' && edits.cos_inverted !== view?.settings?.cos_inverted;
+    if (measurementInProgress && !changeLivePolarity) await stopTest(signal);
     await applyDraft(signal);
   });
   const controlsBusy = busy || dspCheckReady;
   const common = { t, draft, update, busy: controlsBusy || checkSave || Boolean(receipt), capabilities, observations,
-    test, measure, stop, applyLevels, limits };
+    test, measure, stop, applyLevels, limits, prompt, txProgress, transmitting };
   return <section className="radio-setup" aria-busy={busy}>
     <h3 ref={heading} tabIndex={-1}>{t('config-radio-setup-step-' + stage)}</h3>
-    {error?.code === 'commissioning_ptt_not_released'
-      ? <p role="alert">{t('config-radio-setup-ptt-not-released')}</p> : <Feedback error={error} t={t} />}
+    {setupError ? <p role="alert">{t(setupError)}</p> : <Feedback error={error} t={t} />}
+    {stage !== 'count' && showSpokenToggle && <p>
+      <label><input type="checkbox" checked={spokenCues} aria-describedby={spokenHelp}
+        onChange={event => setSpokenCues(event.target.checked)} />{t('config-radio-setup-spoken')}</label>{' '}
+      <span id={spokenHelp}>{t('config-radio-setup-spoken-help')}</span>
+    </p>}
     {stage === 'count' && <PortCountStep {...{ mode, setMode, t }} />}
     {stage === 'interface' && <InterfaceStep {...{ ...common, devices, selected, setSelected, manual, setManual, manualOpen,
-      rescan, acquire, changeInterface, pins }} toggleManual={() => setManualOpen(value => !value)} session={view}
+      rescan, acquire, changeInterface, pins, sa818Cos, selectReceiveQualifier }} toggleManual={() => setManualOpen(value => !value)} session={view}
       interfaceName={activeInterface?.label ?? view?.interface?.label} />}
     {stage === 'port' && <PortSettingsStep {...{ ...common, form }} advance={() => navigate(1)} />}
     {['voice', 'dtmf', 'ctcss'].includes(stage) && <CalibrationStep {...common} step={stage} result={result} />}
     {stage === 'signaling' && <TransmitToneStep {...common} />}
-    {stage === 'verify' && <VerifyPortStep {...{ ...common, checks, transmitTested }}
+    {stage === 'verify' && <VerifyPortStep {...{ ...common, checks, transmitTested, result }}
       confirmTransmit={heard => setChecks(current => ({ ...current, 'verify-transmit': heard ? 'passed' : 'needs_verification' }))} />}
     {receipt ? <Activation {...{ api, receipt, t }} onActive={() => {
       if (delivered.current) return;

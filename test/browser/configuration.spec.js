@@ -4228,7 +4228,7 @@ for (const topology of ['simplex', 'repeater']) {
     await page.getByRole('button', { name: 'Set Up Port', exact: true }).press('Enter');
     const dialog = page.getByRole('dialog', { name: 'Set Up Port', exact: true });
     const profile = dialog.getByRole('combobox', { name: 'Radio setup profile', exact: true });
-    await profile.selectOption({ label: 'USB radio interface ' + topology + ' (RIM, URI, UCI120)' });
+    await profile.selectOption({ label: 'USB radio interface ' + topology + ' (RIM, URI)' });
     await dialog.getByRole('textbox', { name: 'Port ID', exact: true }).fill('field-radio');
     await dialog.getByRole('textbox', { name: 'Port display name', exact: true }).fill('Field radio');
     await dialog.getByRole('button', { name: 'Create port', exact: true }).press('Enter');

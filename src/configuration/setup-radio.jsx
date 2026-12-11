@@ -17,7 +17,7 @@ const affectedChecks = {
   ctcss_gain_db: ['ctcss', 'receive'], tx_a_gain: ['verify-transmit'], tx_b_gain: ['verify-transmit'],
   tx_signaling_level_dbfs: ['verify-transmit'], tone_output: ['verify-transmit'], tone_family: ['ctcss', 'receive', 'verify-transmit'],
   rx_tone_enabled: ['ctcss', 'receive'], rx_ctcss_hz: ['ctcss', 'receive'], rx_dcs_code: ['receive'],
-  rx_ctcss_source: ['ctcss', 'receive'], tx_tone_enabled: ['verify-transmit'], tx_ctcss_hz: ['verify-transmit'],
+  rx_ctcss_source: ['ctcss', 'receive'], rx_ctcss_inverted: ['receive'], tx_tone_enabled: ['verify-transmit'], tx_ctcss_hz: ['verify-transmit'],
   tx_dcs_code: ['verify-transmit'], deemphasis: ['voice', 'receive'], cos_source: ['receive'], cos_pin: ['receive'],
   cos_inverted: ['receive'], ptt_pin: ['verify-transmit'], ptt_inverted: ['verify-transmit'],
 };
@@ -80,6 +80,10 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   const { session, busy, error, run, command } = radio;
   const view = session?.body;
   const capabilities = view?.interface?.capabilities ?? activeInterface?.capabilities ?? {};
+  const confirmedId = view?.interface?.selected_preset;
+  const confirmedPreset = confirmedId && (view.interface.presets?.find(item => item.id === confirmedId) ??
+    activeInterface?.presets?.find(item => item.id === confirmedId));
+  const preferHardwareCos = confirmedPreset?.prefer_hardware_cos === true;
   const pins = view?.interface?.control_pins ?? activeInterface?.control_pins ?? [];
   const draft = { mode: 'simplex', tone_family: 'none', ...view?.settings, ...edits };
   const result = view?.result;
@@ -91,7 +95,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   const setupError = Object.hasOwn(setupErrors, error?.code) ? setupErrors[error.code] : undefined;
   const showSpokenToggle = useSpokenPrompt(spokenCues && !closing,
     (setupError && t(setupError)) || (transmitting ? txProgress : prompt ?? txProgress));
-  const dspCheckReady = automaticNoise.current && stage === 'interface' && !closing && capabilities.dsp_squelch &&
+  const dspCheckReady = automaticNoise.current && stage === 'interface' && !closing && !preferHardwareCos && capabilities.dsp_squelch &&
     result?.kind === 'noise' && result.state === 'passed' && !transmitting && !observations?.adc_clipped;
   const stages = [...(chooseMode ? ['count'] : []), 'interface', 'port', 'voice', 'dtmf',
     ...(draft.tone_family === 'ctcss' && draft.rx_tone_enabled && draft.rx_ctcss_source === 'dsp' ? ['ctcss'] : []),
@@ -108,7 +112,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   }, [checkKind, checkState]);
   useEffect(() => {
     if (!automaticNoise.current || stage !== 'interface' || closing || busy || result?.kind !== 'noise') return;
-    if (result.state === 'needs_verification' || !capabilities.dsp_squelch || transmitting ||
+    if (result.state === 'needs_verification' || preferHardwareCos || !capabilities.dsp_squelch || transmitting ||
       result.state === 'passed' && observations?.adc_clipped) {
       automaticNoise.current = false;
       return;
@@ -119,7 +123,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
         await command({ action: 'measure', kind: 'squelch' }, signal);
       });
     }
-  }, [stage, closing, busy, result, capabilities.dsp_squelch, observations, transmitting, dspCheckReady, run, command]);
+  }, [stage, closing, busy, result, preferHardwareCos, capabilities.dsp_squelch, observations, transmitting, dspCheckReady, run, command]);
 
   useLayoutEffect(() => {
     const close = () => setClosing(true);
@@ -300,7 +304,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
     </p>}
     {stage === 'count' && <PortCountStep {...{ mode, setMode, t }} />}
     {stage === 'interface' && <InterfaceStep {...{ ...common, devices, selected, setSelected, manual, setManual, manualOpen,
-      rescan, acquire, changeInterface, pins, sa818Cos, selectReceiveQualifier }} toggleManual={() => setManualOpen(value => !value)} session={view}
+      rescan, acquire, changeInterface, pins, sa818Cos, selectReceiveQualifier, confirmedPreset }} toggleManual={() => setManualOpen(value => !value)} session={view}
       interfaceName={activeInterface?.label ?? view?.interface?.label} />}
     {stage === 'port' && <PortSettingsStep {...{ ...common, form }} advance={() => navigate(1)} />}
     {['voice', 'dtmf', 'ctcss'].includes(stage) && <CalibrationStep {...common} step={stage} result={result} />}

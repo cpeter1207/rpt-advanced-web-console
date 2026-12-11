@@ -22,6 +22,10 @@ const radio = {
     dsp_squelch: true, dsp_ctcss: true, dcs: true }, control_pins: ['gpio1', 'gpio2'],
 };
 
+const standardPreset = { id: 'standard_usb', name: 'Standard USB interface', description: 'Confirm the wiring of your radio cable.' };
+const shariPreset = { id: 'shari', name: 'SHARI / SA818', description: 'Factory wiring uses active-low hardware carrier detect.',
+  prefer_hardware_cos: true };
+
 async function installCommissioning(page, { interfaces = () => [radio], multiport = true, siteModeWritable = true, malformedSave = false, phonePatch = false,
   isActive = () => true, refuseStop = () => false, noiseState = () => 'passed', conflict, progress = () => undefined,
   transmitFailure = () => false, feedback = () => true, settings = {} } = {}) {
@@ -101,6 +105,11 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
     if (method === 'DELETE') return route.fulfill({ status: 204 });
     if (url.pathname === commissioning) {
       state.interface = interfaces().find(device => device.id === body.interface_id) ?? radio;
+      if (body.preset) {
+        const preset = state.interface.presets.find(item => item.id === body.preset);
+        state.interface = { ...state.interface, selected_preset: preset.id };
+        if (preset.prefer_hardware_cos) state.settings = { ...state.settings, cos_source: 'hardware', cos_inverted: true };
+      }
       return route.fulfill({ status: 201, headers: { Location: session, ETag: etag() }, json: state });
     }
     if (body.action === 'settings') {
@@ -134,6 +143,87 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
   await page.getByRole('button', { name: multiport ? 'Add Port' : 'Set Up Port', exact: true }).click();
   return { dialog: page.getByRole('dialog'), writes };
 }
+
+test('commissioning requires an explicit wiring choice for shared USB identity before acquisition', async ({ page }) => {
+  const { dialog, writes } = await installCommissioning(page, {
+    interfaces: () => [{ ...radio, presets: [standardPreset, shariPreset],
+      usb_identity: { vendor_id: '0d8c', product_id: '0013', manufacturer: 'C-Media', product: 'USB Audio Device' },
+      capabilities: { ...radio.capabilities, external_ctcss: false } }],
+    settings: { rx_ctcss_inverted: false, rx_ctcss_source: 'dsp', rx_ctcss_hz: 100 },
+  });
+  await expect(dialog.getByText(/0d8c:0013/)).toBeVisible();
+  const setup = dialog.getByRole('button', { name: 'Test interface', exact: true });
+  await expect(setup).toBeDisabled();
+  expect(writes).toEqual([]);
+  await dialog.getByRole('combobox', { name: 'Interface wiring profile' }).selectOption('shari');
+  await expect(dialog.getByText(shariPreset.description)).toBeVisible();
+
+  await setup.click();
+  await expect(dialog.getByText(/Confirmed wiring profile.*SHARI/)).toBeVisible();
+  const live = dialog.getByRole('group', { name: 'Live receive qualification' });
+  await expect(live).toContainText('Active low (inverted)');
+  expect(writes[0].body).toEqual({ interface_id: 'usb1', preset: 'shari' });
+  const next = dialog.getByRole('button', { name: 'Next', exact: true });
+  await next.click();
+  expect(writes.filter(({ body }) => body?.action === 'measure').map(({ body }) => body.kind)).toEqual(['noise']);
+  await dialog.getByLabel('Signaling type').selectOption('ctcss');
+  await dialog.getByLabel('Require signaling on receive').check();
+  const source = dialog.getByRole('combobox', { name: 'Receive CTCSS source' });
+  await expect(source).toHaveValue('dsp');
+  await expect(source.getByRole('option', { name: /External/ })).toHaveCount(0);
+});
+
+test('commissioning labels a recommended wiring profile without acquiring it until Test interface', async ({ page }) => {
+  const aioc = { id: 'aioc', name: 'AIOC' };
+  const { dialog, writes } = await installCommissioning(page, {
+    interfaces: () => [{ ...radio, presets: [standardPreset, aioc], recommended_preset: aioc.id,
+      usb_identity: { vendor_id: 4617, product_id: 29576, manufacturer: 'AIOC' } }],
+  });
+  await expect(dialog.getByText(/Suggested wiring profile.*AIOC/)).toBeVisible();
+  const chooser = dialog.getByRole('combobox', { name: 'Interface wiring profile' });
+  await expect(chooser).toHaveValue(aioc.id);
+  expect(writes).toEqual([]);
+  await chooser.selectOption('standard_usb');
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  await expect(dialog.getByText(/Confirmed wiring profile.*Standard USB interface/)).toBeVisible();
+  expect(writes[0].body).toEqual({ interface_id: 'usb1', preset: 'standard_usb' });
+});
+
+test('commissioning explains a separate control path without acquiring or showing a claimed interface', async ({ page }) => {
+  const controlNote = 'This interface needs a separate serial PTT binding.';
+  const { dialog, writes } = await installCommissioning(page, {
+    interfaces: () => [{ ...radio, control_note: controlNote },
+      { ...radio, id: 'claimed', label: 'Claimed radio', available: false }],
+  });
+  await expect(dialog.getByText(controlNote)).toBeVisible();
+  await expect(dialog.getByRole('option', { name: 'Claimed radio' })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: 'Test interface', exact: true })).toBeDisabled();
+  expect(writes).toEqual([]);
+});
+
+test('commissioning saves dedicated external CTCSS polarity independently of hardware COS', async ({ page }) => {
+  const { dialog, writes } = await installCommissioning(page, {
+    interfaces: () => [{ ...radio, capabilities: { ...radio.capabilities, external_ctcss: true } }],
+    noiseState: () => 'needs_verification',
+    settings: { cos_source: 'hardware', cos_inverted: false, cos_pin: 'gpio1', rx_ctcss_inverted: false,
+      rx_ctcss_source: 'dsp', rx_ctcss_hz: 100 },
+  });
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  const next = dialog.getByRole('button', { name: 'Next', exact: true });
+  await next.click();
+  await dialog.getByLabel('Callsign', { exact: true }).fill('N0CALL');
+  await dialog.getByLabel('Signaling type').selectOption('ctcss');
+  await dialog.getByLabel('Require signaling on receive').check();
+  await dialog.getByRole('combobox', { name: 'Receive CTCSS source' }).selectOption('external');
+  await expect(dialog.getByText(/dedicated CTCSS input/)).toBeVisible();
+  await dialog.getByRole('checkbox', { name: 'Invert receive CTCSS input' }).check();
+  await next.click();
+  await expect(dialog.getByRole('heading', { name: 'Receive voice calibration' })).toBeVisible();
+  const saved = writes.find(({ body }) => body?.settings?.callsign).body.settings;
+  expect(saved).toMatchObject({ rx_ctcss_source: 'external', rx_ctcss_inverted: true });
+  expect(saved).not.toHaveProperty('cos_inverted');
+  expect(saved).not.toHaveProperty('cos_pin');
+});
 
 test('commissioning chooses single port for one available interface and stops the test before moving on', async ({ page }) => {
   const { dialog, writes } = await installCommissioning(page, { interfaces: () => [radio,

@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useId, useState } from 'react';
 
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const stateLabels = {
@@ -72,6 +72,13 @@ function deviceNames(devices) {
   });
 }
 
+function usbDescription(identity) {
+  if (!identity) return undefined;
+  const { manufacturer, product, vendor_id: vendor, product_id: productId } = identity;
+  const showId = value => typeof value === 'number' ? value.toString(16).padStart(4, '0') : value;
+  return [manufacturer, product, vendor && productId && showId(vendor) + ':' + showId(productId)].filter(Boolean).join(' · ');
+}
+
 const receiverReadings = [['cos'], ['squelch_open'], ['raw_peak_dbfs', 'dbfs'], ['deemphasized_peak_dbfs', 'dbfs'], ['adc_clipped']];
 const transmitReadings = [['ptt_requested'], ['physical_ptt'], ['tx_peak_dbfs', 'dbfs']];
 const receiveQualifiers = {
@@ -125,7 +132,17 @@ export function GainInputs({ keys, draft, update, limits, t }) {
 
 export function InterfaceStep({ devices, selected, setSelected, manual, setManual, manualOpen, toggleManual, rescan,
   acquire, changeInterface, session, interfaceName, capabilities, pins, draft, update, busy, measure, test, stop, applyLevels,
-  limits, prompt, txProgress, transmitting, sa818Cos, selectReceiveQualifier, t }) {
+  limits, prompt, txProgress, transmitting, sa818Cos, selectReceiveQualifier, confirmedPreset, t }) {
+  const [wiringChoice, setWiringChoice] = useState();
+  const device = devices.find(item => item.id === selected);
+  const presets = device?.presets;
+  const typedWiring = Array.isArray(presets);
+  const recommendation = typedWiring ? presets.find(item => item.id === device.recommended_preset) : undefined;
+  const chosen = wiringChoice?.device === selected ? wiringChoice.preset : recommendation?.id;
+  const preset = typedWiring ? presets.find(item => item.id === chosen) : undefined;
+  const usb = usbDescription(device?.usb_identity);
+  const controlNote = typeof device?.control_note === 'string' ? device.control_note : undefined;
+  const testAvailable = Boolean(preset) || !typedWiring && !controlNote;
   const voiceOutput = draft.tone_output === 'a' ? 'tx_b_gain' : draft.tone_output === 'b' || capabilities.tx_a_gain
     ? 'tx_a_gain' : 'tx_b_gain';
   const inputs = [capabilities.capture_gain && 'capture_gain', capabilities[voiceOutput] && voiceOutput].filter(Boolean);
@@ -142,11 +159,25 @@ export function InterfaceStep({ devices, selected, setSelected, manual, setManua
     {!devices.length && <p>{t('config-radio-setup-no-interfaces')}</p>}
     {devices.length > 0 && <Choice name={t('config-radio-setup-interface')} value={selected} change={setSelected}
       options={deviceNames(devices)} empty={t('config-choose')} disabled={busy || Boolean(session)} />}
+    {!session && !manualOpen && <>
+      {usb && <p>{t('config-radio-setup-usb-identity', { identity: usb })}</p>}
+      {controlNote && <p>{controlNote}</p>}
+      {typedWiring && (presets.length ? <>
+        <Choice name={t('config-radio-setup-wiring-profile')} value={preset?.id}
+          change={id => setWiringChoice({ device: selected, preset: id })}
+          options={presets.map(item => [item.id, item.name])} empty={t('config-choose')} disabled={busy} />
+        {recommendation
+          ? <p>{t('config-radio-setup-wiring-suggested', { profile: recommendation.name })}</p>
+          : <p>{t('config-radio-setup-wiring-match')}</p>}
+        {preset?.description && <p>{preset.description}</p>}
+      </> : <p>{t('config-radio-setup-wiring-unavailable')}</p>)}
+    </>}
     <div className="config-account-actions">
       {session ? <button type="button" disabled={busy} onClick={changeInterface}>{t('config-radio-setup-change-interface')}</button> : <>
         <button type="button" disabled={busy} onClick={rescan}>{t('config-setup-service-retry')}</button>
         <button type="button" disabled={busy} aria-expanded={manualOpen} onClick={toggleManual}>{t('config-radio-setup-manual')}</button>
-        {selected && !manualOpen && <button type="button" disabled={busy} onClick={() => acquire({ interface_id: selected })}>
+        {selected && !manualOpen && <button type="button" disabled={busy || !testAvailable}
+          onClick={() => acquire({ interface_id: selected, ...(preset && { preset: preset.id }) })}>
           {t('config-radio-setup-open-interface')}
         </button>}
       </>}
@@ -165,6 +196,8 @@ export function InterfaceStep({ devices, selected, setSelected, manual, setManua
     </fieldset>}
     {session && <>
       {interfaceName && <p>{t('config-radio-setup-active-interface', { device: interfaceName })}</p>}
+      {confirmedPreset && <p>{t('config-radio-setup-wiring-confirmed', { profile: confirmedPreset.name })}</p>}
+      {confirmedPreset?.prefer_hardware_cos && <p>{t('config-radio-setup-wiring-check-carrier')}</p>}
       <ReceiveQualification {...{ session, draft, sa818Cos, hardwareCheck, t }} />
       {checked?.adc_clipped && <p role="status">{t('config-radio-setup-clipping')}</p>}
       {['noise', 'cos', 'squelch'].includes(check) && <p>{t('config-radio-setup-latest-receive-check', {
@@ -187,7 +220,8 @@ export function InterfaceStep({ devices, selected, setSelected, manual, setManua
             options={[
               ...(capabilities.dsp_squelch ? [['dsp', t(receiveQualifiers.dsp)]] : []),
               ...(capabilities.cos ? [['hardware', t(receiveQualifiers.hardware)],
-                ['sa818_audio_on', t('config-radio-setup-source-sa818')], ['external_ctcss', t(receiveQualifiers.external_ctcss)]] : []),
+                ...(!session.interface?.selected_preset ? [['sa818_audio_on', t('config-radio-setup-source-sa818')]] : []),
+                ['external_ctcss', t(receiveQualifiers.external_ctcss)]] : []),
             ]} empty={t('config-choose')} />
           {sa818Selected && <p>{t('config-radio-setup-sa818-cos-help')}</p>}
           {hardwareControls && !sa818Selected && pinChoices.length > 0 && <Choice name={t('config-radio-setup-cos-pin')} value={draft.cos_pin}
@@ -244,11 +278,18 @@ function ToneSettings({ direction, draft, update, capabilities, t }) {
       <label>{t('config-radio-setup-ctcss-tone')}{' '}<input type="number" inputMode="decimal" step="0.1" min="50" max="300"
         required value={draft[toneKey] ?? ''} onChange={event => update(toneKey, event.target.value === '' ? undefined
           : event.target.valueAsNumber)} /></label>
-      {rx && <Choice name={t('config-radio-setup-ctcss-source')} value={draft.rx_ctcss_source}
-        change={value => update('rx_ctcss_source', value)} options={[
-          ...(capabilities.dsp_ctcss ? [['dsp', t('config-radio-setup-source-dsp')]] : []),
-          ['external', t('config-radio-setup-source-external')],
-        ]} />}
+      {rx && <>
+        <Choice name={t('config-radio-setup-ctcss-source')} value={draft.rx_ctcss_source}
+          change={value => update('rx_ctcss_source', value)} options={[
+            ...(capabilities.dsp_ctcss ? [['dsp', t('config-radio-setup-source-dsp')]] : []),
+            ...(capabilities.external_ctcss !== false ? [['external', t('config-radio-setup-source-external')]] : []),
+          ]} />
+        {draft.rx_ctcss_source === 'external' && Object.hasOwn(draft, 'rx_ctcss_inverted') && <>
+          <p>{t('config-radio-setup-ctcss-dedicated-input')}</p>
+          <Toggle label={t('config-radio-setup-ctcss-inverted')} value={draft.rx_ctcss_inverted}
+            change={value => update('rx_ctcss_inverted', value)} />
+        </>}
+      </>}
     </> : <>
       <label>{t('config-radio-setup-dcs-code')}{' '}<input inputMode="numeric" pattern="[0-7]{3}" maxLength={3} required
         value={code.replace(/[NI]$/, '')} onChange={event => update(codeKey, event.target.value + polarity)} /></label>
@@ -269,7 +310,9 @@ export function PortSettingsStep({ draft, update, capabilities, busy, form, adva
       update('tx_tone_enabled', false);
     }
     if (family === 'ctcss' && draft.tone_family !== 'ctcss') {
-      update('rx_ctcss_source', capabilities.dsp_ctcss && draft.cos_source === 'dsp' ? 'dsp' : 'external');
+      const dedicated = capabilities.external_ctcss;
+      const preferDsp = dedicated === undefined ? draft.cos_source === 'dsp' : draft.rx_ctcss_source !== 'external' || !dedicated;
+      update('rx_ctcss_source', capabilities.dsp_ctcss && preferDsp ? 'dsp' : 'external');
     }
   };
   return <form id={form} onSubmit={event => { event.preventDefault(); advance(); }}>

@@ -86,9 +86,8 @@ export function useCommissioningSession(api, entry, collection) {
 
   const command = useCallback(async (body, signal) => {
     const resource = current.current;
-    if (!resource) throw new HalError('link_unavailable');
     try {
-      const result = await api.write(entry, resource, 'POST', { body, etag: resource.etag, signal });
+      const result = await api.write(entry, resource, 'POST', { body, etag: resource?.etag, signal });
       if (body.action === 'save') return result;
       const adjustingTransmit = body.action === 'settings' && resource.body.observations?.ptt_requested;
       if (body.action === 'test' || body.action === 'keepalive' || adjustingTransmit) renewed.current = Date.now();
@@ -103,7 +102,7 @@ export function useCommissioningSession(api, entry, collection) {
       if (failure.status === 412) {
         const fresh = await api.get(resource.url, { signal });
         publish(fresh);
-      } else if (body.action === 'program_sa818') {
+      } else if (resource && body.action === 'program_sa818') {
         const fresh = await api.get(resource.url, { signal }).catch(() => undefined);
         if (fresh) publish(fresh);
       }
@@ -117,10 +116,9 @@ export function useCommissioningSession(api, entry, collection) {
     const controller = new AbortController();
     let timer;
     async function read() {
-      if (controller.signal.aborted) return;
       const before = revision.current;
       const resource = current.current;
-      if (resource?.url === url && !resource.body.saved && !pending.current) {
+      if (!controller.signal.aborted && resource?.url === url && !resource.body.saved && !pending.current) {
         try {
           const now = Date.now();
           const duration = resource.body.observations?.ptt_requested && resource.body.reference_heartbeat_seconds || resource.body.lease_seconds;
@@ -156,8 +154,9 @@ export function useCommissioningSession(api, entry, collection) {
   }, [url, api, command, publish, run]);
 
   return { session, busy: Boolean(activity), foregroundBusy: activity === 'foreground', error, run, command,
-    noteSaved(receipt) {
-      if (current.current) publish({ ...current.current, body: { ...current.current.body, saved: receipt.body } });
+    noteSaved() {
+      // The review can keep its readings while the accepted save activates.
+      current.current = undefined;
     },
     async acquire(body, signal) {
       if (current.current) await releaseSession(api, entry, current.current.url, signal);

@@ -356,7 +356,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, existin
     const current = await radio.refresh(signal);
     const recovered = savedPortReceipt(api, current);
     if (recovered) {
-      radio.noteSaved(recovered);
+      radio.noteSaved();
       setReceipt(recovered);
     }
     if (recovered || current?.body.save_state === 'idle') setCheckSave(false);
@@ -370,7 +370,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, existin
     try {
       const accepted = await command({ action: 'save' }, signal);
       if (accepted.body?.created && (accepted.location || api.links(accepted, 'self').length)) {
-        radio.noteSaved(accepted);
+        radio.noteSaved();
         setReceipt(accepted);
         return;
       }

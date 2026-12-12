@@ -414,6 +414,16 @@ test('an EchoLink proxy credential resource shows presence without exposing a pa
   assert.doesNotMatch(editor, /<input[^>]+type="password"/u);
 });
 
+test('a generic create editor uses advertised defaults when no caller provides replacements', () => {
+  const schema = { title: 'device-collection', type: 'object', required: ['configuration'], properties: { key: { type: 'string' },
+    configuration: { type: 'object', required: ['name'], properties: { name: { type: 'string', default: 'Spare device' } } },
+  } };
+  const editor = render(Editor, { create: true, initial: { body: {}, url: '/configuration/devices/', etag: '"revision"' },
+    info: { schema, methods: new Set(['POST']) }, label: ({ key }) => key, DetailHeading: 'h3' });
+  assert.match(editor, /value="Spare device"/);
+  assert.match(editor, /config-create<\/button>/);
+});
+
 test('radio operation receipts announce failure and retain untranslated state text', () => {
   const localized = { submitted: 'Submitted', rejected: 'Rejected', indeterminate: 'Indeterminate' };
   const receipt = state => renderToStaticMarkup(createElement(OperationReceipt, {

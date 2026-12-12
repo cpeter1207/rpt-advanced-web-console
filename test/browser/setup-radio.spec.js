@@ -34,7 +34,7 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
   sa818Devices, sa818Readback, beforeSa818Program, beforeTransmitGain, beforeReference, beforeSignaling, beforeKeepalive, beforeMeasure,
   leaseSeconds = 60, onSessionRead, talkButton, dtmfDeemphasis, ctcssPeak = () => 2400, portIdentity = {}, portModes,
   independentReceiverChecks = false, existing, commissioningResponse, omitPresetCatalog = false,
-  publishPort = () => true, phoneWritable = true, linksOnlyRoster = false } = {}) {
+  publishPort = () => true, phoneWritable = true, linksOnlyRoster = false, advertiseSite = true } = {}) {
   const writes = [];
   let state = { save_state: 'idle', settings: { multiport, tone_output: 'shared', capture_gain: 500, tx_a_gain: 500, tx_b_gain: 500, ...settings },
     interface: radio, observations: independentReceiverChecks ? { dsp_squelch_verified: false, hardware_cos_verified: false } : {},
@@ -52,7 +52,7 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
     } },
   } };
   await installFixture(page, { resources: {
-    [api + '/']: { _links: { 'rpt:site': link(site), 'rpt:ports': link(ports),
+    [api + '/']: { _links: { ...(advertiseSite && { 'rpt:site': link(site) }), 'rpt:ports': link(ports),
       'rpt:commissioning': link(commissioning), describedby: link(api + '/openapi.json'),
       ...(conflict && { 'rpt:health': link(health) }) } },
     [site]: { configuration: { name: 'Radio site', multiport }, _links: {} },
@@ -408,12 +408,21 @@ test('commissioning manually selects an SA818 serial port and gates testing afte
   const preset = { device: devices[1], rx_hz: 146_520_000, offset_hz: 0,
     bandwidth: 'wide', squelch: 4, rx_tone: '0000', tx_tone: '0000' };
   let refuseProgram = true;
+  let failReadback = false;
+  let unavailableAfterProgram = false;
   const { dialog, writes } = await installCommissioning(page, { sa818Devices: devices,
     sa818Readback: device => device === preset.device ? preset : undefined,
-    commissioningResponse: ({ body, state }) => {
+    commissioningResponse: ({ body, method, path, state }) => {
+      if (failReadback && method === 'GET' && path === session) {
+        failReadback = false;
+        return { status: 500, json: {} };
+      }
       if (body?.action !== 'program_sa818') return;
       state.sa818_program_uncertain = refuseProgram;
-      if (refuseProgram) return { status: 503, json: {} };
+      if (refuseProgram) {
+        failReadback = unavailableAfterProgram;
+        return { status: 503, json: {} };
+      }
     } });
   await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
   const next = dialog.getByRole('button', { name: 'Next', exact: true });
@@ -440,10 +449,14 @@ test('commissioning manually selects an SA818 serial port and gates testing afte
   await expect(dialog.getByRole('button', { name: 'Use programmed frequencies', exact: true })).toBeDisabled();
   const programs = () => writes.filter(({ body }) => body?.action === 'program_sa818');
   expect(programs()[0].body.channel).toEqual({ ...preset, rx_tone: '0001', tx_tone: '025I', bandwidth: 'narrow', squelch: 3 });
+  unavailableAfterProgram = true;
+  await program.click();
+  await expect(dialog.getByText(/could not confirm programming/).first()).toBeVisible();
+  await expect(program).toBeEnabled();
   refuseProgram = false;
   await program.click();
   await expect(next).toBeEnabled();
-  expect(programs()).toHaveLength(2);
+  expect(programs()).toHaveLength(3);
 });
 
 test('commissioning uses only verified SA818 readback to accept the existing frequencies', async ({ page }) => {
@@ -632,7 +645,10 @@ test('commissioning saves dedicated external CTCSS polarity independently of har
   await next.click();
   await dialog.getByLabel('Squelch type').selectOption('ctcss');
   await dialog.getByLabel('Require signaling on receive').check();
-  await expect(dialog.getByRole('combobox', { name: 'Receive CTCSS source' })).toHaveValue('external');
+  const source = dialog.getByRole('combobox', { name: 'Receive CTCSS source' });
+  await expect(source).toHaveValue('external');
+  await source.selectOption('dsp');
+  await source.selectOption('external');
   await expect(dialog.getByText(/dedicated CTCSS input/)).toBeVisible();
   await dialog.getByRole('checkbox', { name: 'Invert receive CTCSS input' }).check();
   await next.click();
@@ -689,6 +705,18 @@ test('commissioning preserves the site mode when the operator cannot change it',
   await dialog.getByRole('button', { name: 'Next', exact: true }).click();
   await expect(dialog.getByRole('heading', { name: 'Configure the port' })).toBeFocused();
   expect(writes.some(({ body }) => body?.settings?.multiport !== undefined)).toBe(false);
+});
+
+test('closing setup from identity leaves hardware unclaimed and a missing port count blocks advance', async ({ page }) => {
+  const { dialog, writes } = await installCommissioning(page, { portIdentity: null,
+    interfaces: () => [radio, { ...radio, id: 'usb2', label: 'Spare radio' }] });
+  await dialog.getByRole('textbox', { name: 'Callsign', exact: true }).fill('N0SITE');
+  await expect(dialog.getByRole('button', { name: 'Next', exact: true })).toBeDisabled();
+  await dialog.locator('form').dispatchEvent('submit');
+  await expect(dialog.getByRole('heading', { name: 'Identify the port' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(writes).toEqual([]);
 });
 
 test('commissioning announces receiver and transmit prompts in one stable live region', async ({ page }) => {
@@ -1101,15 +1129,20 @@ test('commissioning does not replace a manually selected carrier source after au
   expect(writes.some(({ body }) => body?.kind === 'squelch')).toBe(false);
 });
 
-test('commissioning checks hardware carrier directly on an interface without DSP squelch', async ({ page }) => {
-  const { dialog, writes } = await installCommissioning(page, {
-    interfaces: () => [{ ...radio, capabilities: { ...radio.capabilities, dsp_squelch: false } }],
+for (const [name, unsupported, measure] of [['hardware carrier', 'dsp_squelch', 'cos'], ['DSP squelch', 'cos', 'squelch']]) {
+  test(`commissioning runs ${name} on an interface that reports only that receiver qualifier`, async ({ page }) => {
+    const { dialog, writes } = await installCommissioning(page, {
+      interfaces: () => [{ ...radio, capabilities: { ...radio.capabilities, [unsupported]: false } }],
+    });
+    await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+    await expect(dialog.getByRole('button', { name: 'Test transmit', exact: true })).toBeEnabled();
+    const unavailable = measure === 'cos' ? 'DSP squelch' : 'Hardware carrier detect';
+    await expect(dialog.getByRole('combobox', { name: 'Receiver squelch source' })
+      .getByRole('option', { name: unavailable, exact: true })).toHaveCount(0);
+    expect(writes.filter(({ body }) => body?.action === 'measure').map(({ body }) => body.kind)).toEqual(['noise', measure]);
+    expect(writes.some(({ body }) => body?.action === 'test')).toBe(false);
   });
-  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
-  await expect(dialog.getByRole('button', { name: 'Test transmit', exact: true })).toBeEnabled();
-  expect(writes.filter(({ body }) => body?.action === 'measure').map(({ body }) => body.kind)).toEqual(['noise', 'cos']);
-  expect(writes.some(({ body }) => body?.action === 'test')).toBe(false);
-});
+}
 
 test('commissioning stages separate tone wiring and tests the other voice DAC', async ({ page }) => {
   const { dialog, writes } = await installCommissioning(page);
@@ -1435,6 +1468,24 @@ test('commissioning checks the provisional session link before beginning hardwar
   expect(writes.filter(({ body }) => body?.action === 'measure').map(({ body }) => body.kind)).toEqual(['noise', 'squelch']);
 });
 
+test('commissioning releases the previous provisional session before retrying a failed opening read', async ({ page }) => {
+  let failRead = true;
+  const { dialog, writes } = await installCommissioning(page, { commissioningResponse: ({ method, path }) => {
+    if (failRead && method === 'GET' && path === session) {
+      failRead = false;
+      return { status: 500, json: {} };
+    }
+  } });
+  const acquire = dialog.getByRole('button', { name: 'Test interface', exact: true });
+  await acquire.click();
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await acquire.click();
+  await expect(dialog.getByRole('button', { name: 'Next', exact: true })).toBeEnabled();
+  expect(writes.slice(0, 3).map(({ method, body }) => [method, body])).toEqual([
+    ['POST', { interface_id: radio.id }], ['DELETE', null], ['POST', { interface_id: radio.id }],
+  ]);
+});
+
 test('leaving saved-port settings releases a test session returned after navigation', async ({ page }) => {
   const started = Promise.withResolvers();
   const release = Promise.withResolvers();
@@ -1481,6 +1532,47 @@ test('legacy saved-port setup uses the authored name and asks for a missing call
   await expect(panel.getByRole('button', { name: 'Test current interface' })).toBeEnabled();
   expect(writes).toEqual([]);
 });
+
+for (const status of [200, 500]) {
+  test(`leaving saved-port setup cancels a queued adjustment after keepalive status ${status}`, async ({ page }) => {
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    let hold = false;
+    const { writes } = await installCommissioning(page, {
+      existing: { name: 'Saved radio', callsign: 'N0FIX', radio: { duplex_mode: 'half' } },
+      leaseSeconds: 3, settings: { tx_preemphasis: false },
+      commissioningResponse: async ({ body, state }) => {
+        if (!hold || body?.action !== 'keepalive') return;
+        hold = false;
+        const previous = structuredClone(state);
+        entered.resolve();
+        await release.promise;
+        return { status, headers: { ETag: '"late-keepalive"' }, json: status === 200 ? previous : {} };
+      },
+    });
+    await openPortConfiguration(page, 'Saved radio');
+    const panel = await selectPortSetting(page, 'Port Setup Wizard');
+    const next = panel.getByRole('button', { name: 'Next', exact: true });
+    await next.click();
+    await panel.getByRole('button', { name: 'Test current interface' }).click();
+    await expect(next).toBeEnabled();
+    hold = true;
+    let late;
+    try {
+      await entered.promise;
+      late = page.waitForResponse(response => response.headers().etag === '"late-keepalive"');
+      await panel.getByRole('checkbox', { name: 'Apply transmit pre-emphasis' }).check();
+      await panel.getByRole('button', { name: 'Apply interface adjustments' }).click();
+      await panel.locator('.port-settings-header').getByRole('button', { name: 'Back', exact: true }).click();
+      await expect(page.getByRole('banner').getByRole('heading', { level: 1 })).toBeVisible();
+    } finally {
+      release.resolve();
+    }
+    await late;
+    await expect.poll(() => writes.filter(({ method }) => method === 'DELETE')).toHaveLength(1);
+    expect(writes.some(({ body }) => body?.settings?.tx_preemphasis === true)).toBe(false);
+  });
+}
 
 test('commissioning does not replace an acknowledged adjustment with an older in-flight meter read', async ({ page }) => {
   const reading = Promise.withResolvers();
@@ -1571,19 +1663,30 @@ test('commissioning refreshes a stale session validator without replaying the re
 
 test('commissioning offers full-keypad verification with the complete DTMF prompt', async ({ page }) => {
   let keypad = { state: 'running', prompt: 'send_digits' };
-  const { dialog, writes } = await installCommissioning(page, { progress: kind => kind === 'dtmf_full' ? keypad : undefined });
+  let updatedDecoder = false;
+  const { dialog, writes } = await installCommissioning(page, { progress: kind => kind === 'dtmf_full' ? keypad : undefined,
+    commissioningResponse: ({ method, path, state }) => {
+      if (updatedDecoder && method === 'GET' && path === session && state.result?.kind === 'dtmf_full') {
+        state.result = { kind: 'dtmf', state: 'passed' };
+        state.observations.dtmf_deemphasis_changed = true;
+      }
+    } });
   const next = dialog.getByRole('button', { name: 'Next', exact: true });
   await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
   for (const heading of ['Configure the port', 'Receive voice calibration', 'DTMF calibration']) {
     await next.click();
     await expect(dialog.getByRole('heading', { name: heading, exact: true })).toBeFocused();
   }
+  await dialog.getByRole('button', { name: 'Start check', exact: true }).click();
+  await expect(dialog.getByText('Verified', { exact: true })).toBeVisible();
   const keypadCheck = dialog.getByRole('button', { name: 'Verify full keypad', exact: true });
   await keypadCheck.click();
   await expect(dialog.getByRole('status').filter({ hasText: 'Send every key on the keypad with a pause between keys.' })).toBeVisible();
   keypad = { state: 'passed', prompt: null, received: ['1', '2', '3', 'A', '4', '5', '6', 'B', '7', '8', '9', 'C', '*', '0', '#', 'D'] };
   await expect(keypadCheck).toBeDisabled();
   await expect(dialog.getByText(/Decoded keys.*7 8 9 C \* 0 # D/)).toBeVisible();
+  updatedDecoder = true;
+  await expect(keypadCheck).toBeEnabled();
   await next.click();
   await expect(dialog.getByRole('listitem').filter({ hasText: 'DTMF decoder' })).toContainText('Verified');
   expect(writes.filter(({ body }) => body?.kind === 'dtmf_full')).toHaveLength(1);
@@ -1621,6 +1724,39 @@ test('commissioning reads an uncertain save until the exact receipt arrives with
   expect(writes.filter(({ body }) => body?.action === 'save')).toHaveLength(1);
 });
 
+test('closing a wizard with a delayed save receipt leaves the saved port intact', async ({ page }) => {
+  await page.clock.install();
+  let published = false;
+  let savedReads = 0;
+  const saved = { created: portId, desired_revision: 'test-2', _links: { self: link(port) } };
+  const { dialog, writes } = await installCommissioning(page, { commissioningResponse: ({ body, method, path, state }) => {
+    if (body?.action === 'save') {
+      state.save_state = 'uncertain';
+      return { status: 503, json: {} };
+    }
+    if (published && method === 'GET' && path === session) {
+      state.save_state = 'saved';
+      state.saved = saved;
+      savedReads++;
+    }
+  } });
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  const next = dialog.getByRole('button', { name: 'Next', exact: true });
+  for (const heading of ['Configure the port', 'Receive voice calibration', 'DTMF calibration', 'Review and save the port']) {
+    await next.click();
+    await expect(dialog.getByRole('heading', { name: heading, exact: true })).toBeFocused();
+  }
+  await dialog.getByRole('button', { name: 'Save port', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'Read saved settings', exact: true })).toBeEnabled();
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 5_000);
+  published = true;
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(savedReads).toBe(1);
+  expect(writes.filter(({ body }) => body?.action === 'save')).toHaveLength(1);
+  expect(writes.some(({ method }) => method === 'DELETE')).toBe(false);
+});
+
 test('commissioning keeps the wizard editable after a definitive port save rejection', async ({ page }) => {
   let writesReceived = 0;
   const { dialog, writes } = await installCommissioning(page, { commissioningResponse: ({ body, state }) => {
@@ -1656,7 +1792,8 @@ test('commissioning keeps the wizard editable after a definitive port save rejec
 test('commissioning waits for the saved port roster and omits read-only services before another port', async ({ page }) => {
   let published = false;
   const { dialog, writes } = await installCommissioning(page, { publishPort: () => published, linksOnlyRoster: true,
-    phonePatch: true, phoneWritable: false, interfaces: () => [radio, { ...radio, id: 'usb2', label: 'Spare radio' }] });
+    phonePatch: true, phoneWritable: false, advertiseSite: false,
+    interfaces: () => [radio, { ...radio, id: 'usb2', label: 'Spare radio' }] });
   await dialog.getByRole('combobox', { name: 'Radio interface', exact: true }).selectOption(radio.id);
   await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
   const next = dialog.getByRole('button', { name: 'Next', exact: true });

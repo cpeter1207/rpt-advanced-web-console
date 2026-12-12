@@ -95,7 +95,7 @@ function ServicesComplete({ api, t, tasks, accepted, onClose, onAnotherPort }) {
   </section>;
 }
 
-export function SetupServices({ api, entry, port, receipt, t, label, Editor, busy, setBusy, onClose, onAnotherPort, onNoServices = onClose, verifiedActive }) {
+export function SetupServices({ api, entry, port, receipt, t, label, Editor, busy, setBusy, onClose, onAnotherPort, onNoServices, verifiedActive }) {
   const [step, setStep] = useState(0);
   const [accepted, setAccepted] = useState({});
   const [denied, setDenied] = useState({});

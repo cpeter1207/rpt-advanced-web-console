@@ -106,11 +106,21 @@ test('the AllStarLink directory file is staged and downloads with its original b
   await choose.setInputFiles({ name: 'extnodes.conf', mimeType: 'text/plain', buffer: Buffer.from(contents) });
   await expect(download).toBeEnabled();
   await expect(dialog.getByText(/Selected.*extnodes.conf/)).toBeVisible();
+  await page.clock.install();
+  await page.evaluate(() => {
+    const revoke = URL.revokeObjectURL;
+    URL.revokeObjectURL = url => {
+      document.documentElement.dataset.revokedDirectoryUrl = url;
+      revoke.call(URL, url);
+    };
+  });
   const exported = page.waitForEvent('download');
   await download.click();
   const file = await exported;
   expect(file.suggestedFilename()).toBe('allstarlink-directory.conf');
   expect(await readFile(await file.path(), 'utf8')).toBe(contents);
+  await page.clock.fastForward(1000);
+  await expect(page.locator('html')).toHaveAttribute('data-revoked-directory-url', /^blob:/);
   await open.click();
   expect(writes).toHaveLength(0);
   await editor.getByRole('button', { name: 'Save', exact: true }).click();

@@ -45,7 +45,8 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
   uncertainAudioWrite = false, beforeAudioReceipt, audioNoContent = false, receiptRevision, portReceiptLocation,
   removePortOnInterfaceSave = false, interfaceTxAssignments = false, interfacePreview = false, generalTelemetry = false,
   speechVoices, discoverSpeechVoices = true, uploadSpeechModels = false, multiport, factoryProfiles, factoryRadio,
-  setupServices = [], uncertainSetupService, malformedSetupService, deniedSetupService, replaceSetupService } = {}) {
+  setupServices = [], uncertainSetupService, malformedSetupService, deniedSetupService, replaceSetupService,
+  beforeServiceRead, serviceCollection, serviceSchema, serviceReceipt, serviceWriteStatus, serviceRegistration } = {}) {
   const calls = [];
   let revision = 1;
   const site = { name: 'Fixture station', ...(multiport != null && { multiport }) };
@@ -212,16 +213,20 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
     const currentId = () => replaceSetupService?.(service) ? replacementSetupAccountId : setupAccountId;
     const definition = { allstarlink: 'allstarlink', echolink: 'echolink', 'phone-patch': 'phonePatch' }[service];
     paths[path.slice(mount.length)] = { get: {}, post: write(media, service) };
-    schemas[service] = { ...configuration(schema.$defs[definition]), $defs: schema.$defs };
-    resources[path] = () => ({ configuration: { members: savedServices.has(path) ? [currentId()] : [] },
-      _links: { self: link(path), profile: link(profilePath(service)), item: savedServices.has(path) ? [link(path + currentId() + '/')] : [] } });
+    const advertisedSchema = { ...configuration(schema.$defs[definition]), $defs: schema.$defs };
+    schemas[service] = serviceSchema?.(service, advertisedSchema) ?? advertisedSchema;
+    resources[path] = () => {
+      const collection = { configuration: { members: savedServices.has(path) ? [currentId()] : [] },
+        _links: { self: link(path), profile: link(profilePath(service)), item: savedServices.has(path) ? [link(path + currentId() + '/')] : [] } };
+      return serviceCollection?.(service, collection, path) ?? collection;
+    };
     for (const id of [setupAccountId, replacementSetupAccountId]) {
       const account = path + id + '/';
       resources[account] = () => savedServices.has(path) && id === currentId() && ({ id, _links: { self: link(account),
         ...(service === 'echolink' && { 'rpt:status': link(account + 'status/') }),
       } });
       if (service === 'echolink') resources[account + 'status/'] = () => ({ status: {
-        registration: { registered: true, state: 'registered', fresh: true, available: true },
+        registration: serviceRegistration ? serviceRegistration() : { registered: true, state: 'registered', fresh: true, available: true },
       } });
     }
   }
@@ -255,8 +260,9 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
     const method = request.method();
     if (method === 'GET') {
       if (pathname === portsPath) await beforePortRead?.(revision);
+      const serviceReadStatus = pathname.startsWith(protocolsPath) && await beforeServiceRead?.(pathname);
       const failure = (pathname === audioPath && audioReadStatus?.(revision))
-        || (pathname === mount + '/effective/site/rx/audio/' && effectiveAudioStatus?.(revision));
+        || (pathname === mount + '/effective/site/rx/audio/' && effectiveAudioStatus?.(revision)) || serviceReadStatus;
       if (failure) return route.fulfill({ status: failure, json: { error: failure === 403 ? 'forbidden' : 'storage_fault' } });
       const body = resources[pathname]?.();
       return route.fulfill({ status: body ? 200 : 404, headers: { ETag: validator(revision) }, json: body ?? {} });
@@ -362,6 +368,8 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
       if (pathname === protocolsPath + deniedSetupService + '/') {
         return route.fulfill({ status: 403, json: { error: 'forbidden' } });
       }
+      const rejected = serviceWriteStatus?.(pathname);
+      if (rejected) return route.fulfill({ status: rejected, json: { error: 'storage_fault' } });
       savedServices.add(pathname);
       revision++;
       if (pathname === protocolsPath + uncertainSetupService + '/') {
@@ -370,7 +378,8 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
       if (pathname === protocolsPath + malformedSetupService + '/') {
         return route.fulfill({ status: 201, contentType: 'application/hal+json', body: '{' });
       }
-      return route.fulfill({ status: 201, json: { ...receipt(pathname + setupAccountId + '/', pathname), created: setupAccountId } });
+      const saved = { ...receipt(pathname + setupAccountId + '/', pathname), created: setupAccountId };
+      return route.fulfill({ status: 201, json: serviceReceipt?.(saved, pathname) ?? saved });
     }
     if (method === 'DELETE' && pathname === portPath) {
       port = null;
@@ -2160,6 +2169,119 @@ async function createSetupFixturePort(page) {
   await dialog.getByRole('button', { name: 'Create port', exact: true }).click();
   return dialog;
 }
+
+async function fillSetupEchoLink(dialog) {
+  await dialog.getByLabel('Node number', { exact: true }).fill('123458');
+  await dialog.getByLabel('Callsign', { exact: true }).fill('N0CALL-R');
+  await dialog.getByLabel('Password', { exact: true }).fill('fixture-echo-secret');
+}
+
+test('optional service discovery and its collection can be retried after a read failure', async ({ page }) => {
+  let discovery = 503;
+  let collection = 503;
+  const path = protocolsPath + 'echolink/';
+  const calls = await installAuthoring(page, { multiport: false, setupServices: ['echolink'],
+    beforeServiceRead: url => url === protocolsPath ? discovery : url === path ? collection : undefined });
+  const dialog = await createSetupFixturePort(page);
+  const retry = dialog.getByRole('button', { name: 'Check again', exact: true });
+  await expect(retry).toBeVisible();
+  discovery = 0;
+  await retry.click();
+  await expect(dialog.getByRole('heading', { name: 'EchoLink', exact: true })).toBeFocused();
+  await expect(retry).toBeVisible();
+  collection = 0;
+  await retry.click();
+  await expect(dialog.getByLabel('Node number', { exact: true })).toBeVisible();
+  expect(calls.map(({ pathname }) => pathname)).toEqual([portsPath]);
+});
+
+test('an ambiguous optional account roster must be checked before another write', async ({ page }) => {
+  let roster = 'normal';
+  let readFailure = 0;
+  let rejected = 422;
+  const path = protocolsPath + 'echolink/';
+  const calls = await installAuthoring(page, { multiport: false, setupServices: ['echolink'],
+    beforeServiceRead: url => url === path && readFailure,
+    serviceCollection: (_, collection) => {
+      if (roster === 'unknown') return { _links: { ...collection._links, item: undefined } };
+      if (roster === 'empty') return { _links: collection._links };
+      return collection;
+    },
+    serviceWriteStatus: () => rejected });
+  const dialog = await createSetupFixturePort(page);
+  const next = dialog.getByRole('button', { name: 'Next', exact: true });
+  const retry = dialog.getByRole('button', { name: 'Check again', exact: true });
+  await fillSetupEchoLink(dialog);
+  await next.click();
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  rejected = 503;
+  await fillSetupEchoLink(dialog);
+  await next.click();
+  await expect.poll(() => calls.length).toBe(3);
+  await expect(next).toBeEnabled();
+  await expect(retry).toHaveCount(0);
+  roster = 'unknown';
+  await fillSetupEchoLink(dialog);
+  await next.click();
+  await expect(dialog.getByRole('alert')).toHaveText(/could not confirm the account settings/);
+  await expect(next).toHaveCount(0);
+  roster = 'empty';
+  await retry.click();
+  await fillSetupEchoLink(dialog);
+  readFailure = 503;
+  await next.click();
+  await expect(dialog.getByRole('alert')).toHaveText(/could not confirm the account settings/);
+  await expect(next).toHaveCount(0);
+  readFailure = 0;
+  await retry.click();
+  await expect(next).toBeEnabled();
+  expect(calls.map(({ pathname }) => pathname)).toEqual([portsPath, path, path, path, path]);
+});
+
+for (const [caseName, status, expected] of [
+  ['pending', { registered: false, state: 'retrying' }, 'Registration pending'],
+  ['unregistered', { registered: false, state: 'stopped' }, 'Not registered'],
+  ['unknown', {}, 'Account settings saved for this port.'],
+  ['unavailable', { registered: true, available: false }, 'Account settings saved for this port.'],
+  ['stale', { registered: true, fresh: false }, 'Account settings saved for this port.'],
+]) {
+  test(`optional service summary reports ${caseName} registration for the saved account`, async ({ page }) => {
+    await installAuthoring(page, { multiport: false, setupServices: ['echolink'], serviceRegistration: () => status,
+      serviceReceipt: receipt => caseName === 'pending' ? { ...receipt, _links: { ...receipt._links, self: undefined } }
+        : caseName === 'unknown' ? { ...receipt, created: undefined } : receipt });
+    const dialog = await createSetupFixturePort(page);
+    await fillSetupEchoLink(dialog);
+    await dialog.getByRole('button', { name: 'Next', exact: true }).click();
+    const summary = dialog.getByRole('list').filter({ hasText: 'EchoLink' });
+    await expect(summary).toHaveAttribute('aria-busy', 'false');
+    await expect(summary.getByText(expected, { exact: true })).toBeVisible();
+  });
+}
+
+test('optional setup only trusts registration from the account named in the save receipt', async ({ page }) => {
+  await installAuthoring(page, { multiport: false, setupServices: ['echolink'],
+    serviceCollection: (service, collection, path) => ({ ...collection, _links: { ...collection._links,
+      item: collection.configuration.members.length ? [link(path + replacementSetupAccountId + '/')] : [] } }) });
+  const dialog = await createSetupFixturePort(page);
+  await fillSetupEchoLink(dialog);
+  await dialog.getByRole('button', { name: 'Next', exact: true }).click();
+  const summary = dialog.getByRole('list').filter({ hasText: 'EchoLink' });
+  await expect(summary).toHaveAttribute('aria-busy', 'false');
+  await expect(summary.getByText('Account settings saved for this port.', { exact: true })).toBeVisible();
+});
+
+test('optional PhonePatch setup respects a schema with no configurable protocol or port', async ({ page }) => {
+  await installAuthoring(page, { multiport: false, setupServices: ['phone-patch'],
+    serviceSchema: (_, schema) => ({ ...schema, properties: { configuration: object({ provider: object({
+      server: { type: 'string' }, username: { type: 'string' },
+    }) }) } }) });
+  const dialog = await createSetupFixturePort(page);
+  await expect(dialog.getByLabel('Server', { exact: true })).toBeVisible();
+  await expect(dialog.getByLabel('Username', { exact: true })).toBeVisible();
+  await expect(dialog.getByLabel('Protocol', { exact: true })).toHaveCount(0);
+  await expect(dialog.getByLabel('Port', { exact: true })).toHaveCount(0);
+});
 
 test('first port setup removes credential inputs after a denied write and when revisited', async ({ page }) => {
   const calls = await installAuthoring(page, { multiport: false, setupServices: ['allstarlink', 'phone-patch'],

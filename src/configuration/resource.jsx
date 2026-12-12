@@ -17,7 +17,7 @@ import { GeneralActions } from './general-actions.jsx';
 import { SettingsModal } from './modal.jsx';
 import { hasPortStationSettings } from './port-station.js';
 import { publicSettingPreview, publicSettingText } from './presentation.js';
-import { createSettingsPreview, previewCollection } from './preview.js';
+import { createSettingsPreview, interfaceLevelPreview, previewCollection } from './preview.js';
 
 /** Abort reads when their view is retired and discard any late responses. */
 export function useRead(read, deps) {
@@ -325,18 +325,6 @@ export async function editorData(api, entry, resource, signal, create, context) 
   ]);
   return { schema, methods, profile: profileName ?? schema?.title, ...readings, context,
     rigControlOptions: rigOptions };
-}
-
-const interfaceGainKeys = ['input_gain_db', 'output_a_gain_db', 'output_b_gain_db'];
-
-function interfaceLevelPreview(saved, draft) {
-  if (interfaceGainKeys.every(key => saved.audio?.[key] === draft.audio?.[key])) return saved;
-  const audio = { ...saved.audio };
-  for (const key of interfaceGainKeys) {
-    if (draft.audio?.[key] === undefined) delete audio[key];
-    else audio[key] = draft.audio[key];
-  }
-  return setField(saved, ['audio'], Object.keys(audio).length ? audio : undefined);
 }
 
 function useSettingsPreview({ api, entry, collection, form, payload, edit }) {
@@ -677,7 +665,6 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
     } catch (failure) {
       if (signal.aborted) return;
       if (setupAccount && await setupAccount.onSaveFailure(failure, signal)) return;
-      if (signal.aborted) return;
       const feedback = await configurationConflict(api, entry, failure, signal);
       if (signal.aborted) return;
       setError(feedback);

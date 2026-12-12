@@ -86,8 +86,8 @@ async function installAudio(page, {
       }
       if (path === portAudio) await waitForReadback?.(revision);
       const body = responses[path]?.();
-      const etag = path === portAudio && revision > 1 ? conflictValidator?.(revision) ?? tag(revision) : tag(revision);
-      return route.fulfill({ status: body ? 200 : 404, headers: { ETag: etag }, json: body ?? {} });
+      const etag = path === portAudio && revision > 1 && conflictValidator ? conflictValidator(revision) : tag(revision);
+      return route.fulfill({ status: body ? 200 : 404, headers: etag ? { ETag: etag } : {}, json: body ?? {} });
     }
     if (request.method() !== 'PATCH' || path !== portAudio) return route.fulfill({ status: 405, json: {} });
     const etag = request.headers()['if-match'];
@@ -336,7 +336,7 @@ test('a stale site value is compared again against the preserved typed edit', as
   ]);
 });
 
-test('leaving settings aborts a pending stale-draft comparison', async ({ page }) => {
+test('switching settings scope aborts a pending stale-draft comparison', async ({ page }) => {
   const read = Promise.withResolvers();
   const release = Promise.withResolvers();
   let hold = false;
@@ -352,8 +352,12 @@ test('leaving settings aborts a pending stale-draft comparison', async ({ page }
   try {
     await refresh.click();
     await read.promise;
-    await openNavigationPage(page, 'Home');
-    await expect(homeHeading(page)).toBeVisible();
+    const aborted = page.waitForEvent('requestfailed', request => new URL(request.url()).pathname === portAudio);
+    await page.evaluate(() => {
+      history.pushState(null, '', '?view=configuration');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    expect((await aborted).failure()).toBeTruthy();
   } finally {
     hold = false;
     release.resolve();
@@ -362,7 +366,7 @@ test('leaving settings aborts a pending stale-draft comparison', async ({ page }
   await expect(page.getByRole('button', { name: 'Review draft against current values' })).toHaveCount(0);
 });
 
-for (const [name, validator] of [['unchanged', () => tag(1)], ['weak', revision => 'W/' + tag(revision)]]) {
+for (const [name, validator] of [['unchanged', () => tag(1)], ['weak', revision => 'W/' + tag(revision)], ['absent', () => null]]) {
   test(`ordinary settings retain edits and avoid a replay after a ${name} readback validator`, async ({ page }) => {
     const calls = await installAudio(page, { conflictValidator: validator });
     await openAudio(page);

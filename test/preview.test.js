@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
-import { createSettingsPreview, previewCollection } from '../src/configuration/preview.js';
+import { createSettingsPreview, interfaceLevelPreview, previewCollection } from '../src/configuration/preview.js';
 import { createHalClient } from '../src/hal/client.js';
 
 const origin = 'https://console.test';
@@ -10,6 +10,16 @@ const collectionPath = sectionPath + 'preview/';
 const collection = origin + collectionPath;
 const base = '"saved"';
 const settings = value => ({ base_etag: base, configuration: { input_gain_db: value } });
+
+test('interface gain preview preserves saved bindings and clears an empty audio override', () => {
+  const gpio = { ptt_pin: 3 };
+  const saved = { gpio, audio: { device_identifier: 'usb', output_b_gain_db: -3 } };
+  assert.strictEqual(interfaceLevelPreview(saved, { audio: { output_b_gain_db: -3 } }), saved);
+  assert.deepEqual(interfaceLevelPreview(saved, { gpio: { ptt_pin: 4 }, audio: {
+    device_identifier: 'other', input_gain_db: 2,
+  } }), { gpio, audio: { device_identifier: 'usb', input_gain_db: 2 } });
+  assert.deepEqual(interfaceLevelPreview({ gpio, audio: { input_gain_db: 2 } }, {}), { gpio });
+});
 
 function fixture(context, fault, readFault) {
   context.mock.timers.enable({ apis: ['setTimeout'] });

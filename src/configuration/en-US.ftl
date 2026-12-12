@@ -70,6 +70,7 @@ config-port-details = Port details
 config-port-settings = Port settings
 config-port-id = Port ID
 config-port-id-help = Use a short internal identifier, such as radio. This is not a password or the port display name.
+config-settle-grace-help = Apply the settle delay when the transmitter has been unkeyed for at least this long. Set to 0 to apply the settle delay after every key-up.
 config-port-language-inherit = Use site language
 config-sections = Configuration sections
 config-ports = Controller ports

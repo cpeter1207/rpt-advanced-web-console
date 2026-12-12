@@ -770,6 +770,7 @@ field	*	serviced_generation		controller-ui-field-serviced-generation	Serviced ge
 field	*	serviced_high_mask		controller-ui-field-serviced-high-mask	Serviced high mask	schema	Use the runtime profile
 field	*	serviced_ptt		controller-ui-field-serviced-ptt	Serviced PTT	schema,status	Use the runtime profile
 field	*	session_id		controller-ui-field-session-id	Session ID	rest,webrtc	Protocol metadata
+field	*	settle_grace_ms		controller-ui-field-settle-grace-ms	Settle grace period (ms)	schema	Use the runtime profile
 field	*	settle_ms		controller-ui-field-settle-ms	Settle (ms)	schema	Use the runtime profile
 field	*	sidechain		controller-ui-field-sidechain	Sidechain	schema	Use the runtime profile
 field	*	signal		controller-ui-field-signal	Signal	rest,status	Use the runtime profile

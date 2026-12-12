@@ -58,21 +58,30 @@ export function useCommissioningSession(api, entry, collection) {
   }, [api, entry]);
 
   const run = useCallback(async (operation, background = false) => {
-    if (pending.current) return undefined;
-    const signal = requestTimeout();
-    pending.current = signal;
+    const previous = pending.current;
+    if (previous && (background || !previous.background)) return undefined;
+    // A foreground control can queue behind a heartbeat without racing its response.
+    const job = { background };
+    pending.current = job;
     revision.current++;
     setActivity(background ? 'background' : 'foreground');
-    setError(undefined);
-    try {
-      return await operation(signal);
-    } catch (failure) {
-      if (mounted.current) setError(failure);
-      return undefined;
-    } finally {
-      pending.current = undefined;
-      if (mounted.current) setActivity(undefined);
-    }
+    job.done = (async () => {
+      try {
+        if (previous) await previous.done;
+        if (!mounted.current) return undefined;
+        setError(undefined);
+        return await operation(requestTimeout());
+      } catch (failure) {
+        if (mounted.current && pending.current === job) setError(failure);
+        return undefined;
+      } finally {
+        if (pending.current === job) {
+          pending.current = undefined;
+          if (mounted.current) setActivity(undefined);
+        }
+      }
+    })();
+    return job.done;
   }, []);
 
   const command = useCallback(async (body, signal) => {

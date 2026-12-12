@@ -25,6 +25,11 @@ function availableInterfaces(resource) {
   return (resource.body.interfaces ?? []).filter(item => item.available === true && item.id && item.label);
 }
 
+function pendingSettings(current, applied) {
+  return Object.fromEntries(Object.entries(current).filter(([key, value]) =>
+    !Object.hasOwn(applied, key) || applied[key] !== value));
+}
+
 function useSpokenPrompt(enabled, message) {
   const synth = globalThis.speechSynthesis;
   const Utterance = globalThis.SpeechSynthesisUtterance;
@@ -67,7 +72,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   const [activeInterface, setActiveInterface] = useState();
   const [edits, setEdits] = useState({});
   const [liveGains, setLiveGains] = useState({});
-  const [referenceStop, setReferenceStop] = useState(false);
+  const [stopRequested, setStopRequested] = useState(false);
   const [checks, setChecks] = useState({});
   const [transmitStarted, setTransmitStarted] = useState(false);
   const [spokenCues, setSpokenCues] = useState(false);
@@ -80,7 +85,10 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   const delivered = useRef(false);
   const radio = useCommissioningSession(api, entry, inventory);
   const { session, busy, error, run, command } = radio;
+  const controlsBusy = radio.foregroundBusy || checkSave || Boolean(receipt);
+  const transmitTestStep = stage === 'interface' || stage === 'signaling';
   const stopTest = useCallback(async signal => {
+    setStopRequested(false);
     setLiveGains({});
     const stopped = await command({ action: 'stop' }, signal);
     const reading = stopped.body.observations;
@@ -136,21 +144,17 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
     }));
   }, [checkKind, checkState, dtmfDeemphasisChanged]);
   useEffect(() => {
-    if (busy || closing || stage !== 'interface' || !referenceStop) return;
-    void run(async signal => {
-      setReferenceStop(false);
-      await stopTest(signal);
-    });
-  }, [busy, closing, referenceStop, run, stage, stopTest]);
+    if (busy || closing || !transmitTestStep || !stopRequested) return;
+    void run(stopTest);
+  }, [busy, closing, run, stopRequested, stopTest, transmitTestStep]);
   useEffect(() => {
-    if (busy || closing || referenceStop || stage !== 'interface' || !transmitRequested || document.hidden || !Object.keys(liveGains).length) return;
+    if (busy || closing || stopRequested || !transmitTestStep || !transmitRequested || document.hidden || !Object.keys(liveGains).length) return;
     void run(async signal => {
       setLiveGains({});
       await command({ action: 'settings', settings: liveGains }, signal);
-      setEdits(current => Object.fromEntries(Object.entries(current).filter(([key, value]) =>
-        !Object.hasOwn(liveGains, key) || liveGains[key] !== value)));
+      setEdits(current => pendingSettings(current, liveGains));
     });
-  }, [busy, closing, referenceStop, stage, transmitRequested, liveGains, run, command]);
+  }, [busy, closing, stopRequested, transmitTestStep, transmitRequested, liveGains, run, command]);
   const measureAutomatically = useCallback(async (kind, signal) => {
     setAutomaticCheck(kind);
     try {
@@ -202,8 +206,8 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   function adjustTransmitGain(key, value) {
     if (transmitRequested) {
       setEdits(current => ({ ...current, [key]: value }));
-      setLiveGains(current => ({ ...current, [key]: value }));
     } else update(key, value);
+    setLiveGains(current => ({ ...current, [key]: value }));
   }
 
   function selectReceiveQualifier(source) {
@@ -219,7 +223,8 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
     const settings = Object.fromEntries(Object.entries(edits).filter(([, value]) => value !== undefined));
     if (Object.keys(settings).length) {
       await command({ action: 'settings', settings }, signal);
-      setEdits({});
+      setEdits(current => pendingSettings(current, settings));
+      setLiveGains(current => pendingSettings(current, settings));
     }
   }
 
@@ -237,7 +242,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
     setUseSa818(false);
     setEdits({});
     setLiveGains({});
-    setReferenceStop(false);
+    setStopRequested(false);
     const multiport = mode === 'multiple';
     if (modeWritable && opened.body.settings?.multiport !== multiport) {
       await command({ action: 'settings', settings: { multiport } }, signal);
@@ -288,7 +293,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
     else await command({ action: 'measure', kind }, signal);
     setTransmitStarted(false);
   });
-  const stop = () => runManual(stopTest);
+  const stop = () => setStopRequested(true);
 
   const programSa818 = channel => runManual(async signal => {
     try {
@@ -379,14 +384,14 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
     if (measurementInProgress && !changeLivePolarity) await stopTest(signal);
     await applyDraft(signal);
   });
-  const common = { t, draft, update, busy: busy || checkSave || Boolean(receipt), capabilities, observations, radioless,
+  const common = { t, draft, update, busy: controlsBusy, capabilities, observations, radioless,
     test, measure, stop, applyLevels, limits, prompt, txProgress, transmitting };
   const radioFrequencyPanel = sa818Supported && <Sa818Setup key={session.url} t={t}
     active={sa818Active} detected={sa818Detected} devices={view.sa818_devices} reading={view.sa818_channel}
     readback={view.sa818_readback} readbackStatus={view.sa818_read_status}
-    uncertain={view.sa818_program_uncertain} busy={busy || transmitting}
+    uncertain={view.sa818_program_uncertain} busy={controlsBusy || transmitting}
     select={setUseSa818} program={programSa818} read={readSa818} useExisting={confirmSa818} />;
-  return <section className="radio-setup" aria-busy={busy}>
+  return <section className="radio-setup" aria-busy={controlsBusy}>
     <h3 ref={heading} tabIndex={-1}>{t('config-radio-setup-step-' + (stage === 'voice' && radioless ? 'microphone' : stage))}</h3>
     {setupError ? <p role="alert">{t(setupError)}</p> : <Feedback error={error} t={t} />}
     {stage !== 'count' && showSpokenToggle && <p>
@@ -398,13 +403,12 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
     {stage === 'interface' && <InterfaceStep {...{ ...common, devices, selected, setSelected, manual, setManual, manualOpen,
       rescan, acquire, changeInterface, pins, sa818Cos, selectReceiveQualifier, confirmedPreset, checks, adjustTransmitGain,
       transmitRequested, radioFrequencyPanel, frequencyReady, checkingReceiver: Boolean(automaticCheck), radioOwnsTone }}
-      stop={() => setReferenceStop(true)}
       toggleManual={() => setManualOpen(value => !value)} session={view}
       interfaceName={activeInterface?.label ?? view?.interface?.label} />}
-    {stage === 'port' && <PortSettingsStep {...{ ...common, form }} busy={radio.foregroundBusy || checkSave || Boolean(receipt)}
+    {stage === 'port' && <PortSettingsStep {...{ ...common, form }}
       advance={() => navigate(1)} />}
     {['voice', 'dtmf', 'ctcss'].includes(stage) && <CalibrationStep {...common} step={stage} result={result} checks={checks} radioOwnsTone={radioOwnsTone} />}
-    {stage === 'signaling' && <TransmitToneStep {...common} />}
+    {stage === 'signaling' && <TransmitToneStep {...common} adjustTransmitGain={adjustTransmitGain} />}
     {stage === 'verify' && <VerifyPortStep {...{ checks, draft, capabilities, radioless, t }} />}
     {receipt ? <Activation {...{ api, receipt, t }} onActive={() => {
       if (delivered.current) return;
@@ -414,10 +418,10 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
       <p role="status">{t('config-radio-setup-save-check')}</p>
       <button type="button" disabled={busy} onClick={() => void run(reconcile)}>{t('config-readback-refresh')}</button>
     </> : <div className="config-account-actions">
-      {stages.indexOf(stage) > 0 && <button type="button" disabled={busy} onClick={() => navigate(-1)}>{t('config-setup-service-back')}</button>}
-      {stage === 'verify' ? <button type="button" disabled={busy || !session} onClick={save}>{t('config-radio-setup-save')}</button>
-        : stage === 'port' ? <button type="submit" form={form} disabled={busy}>{t('config-setup-service-next')}</button>
-          : <button type="button" disabled={busy || (stage === 'count' ? !mode : !session) || stage === 'interface' && (!frequencyReady || Boolean(automaticCheck))}
+      {stages.indexOf(stage) > 0 && <button type="button" disabled={controlsBusy} onClick={() => navigate(-1)}>{t('config-setup-service-back')}</button>}
+      {stage === 'verify' ? <button type="button" disabled={controlsBusy || !session} onClick={save}>{t('config-radio-setup-save')}</button>
+        : stage === 'port' ? <button type="submit" form={form} disabled={controlsBusy}>{t('config-setup-service-next')}</button>
+          : <button type="button" disabled={controlsBusy || (stage === 'count' ? !mode : !session) || stage === 'interface' && (!frequencyReady || Boolean(automaticCheck))}
             onClick={() => navigate(1)}>{t('config-setup-service-next')}</button>}
     </div>}
   </section>;

@@ -29,8 +29,8 @@ const shariPreset = { id: 'shari', name: 'SHARI / SA818', description: 'Factory 
 async function installCommissioning(page, { interfaces = () => [radio], multiport = true, siteModeWritable = true, malformedSave = false, phonePatch = false,
   isActive = () => true, refuseStop = () => false, noiseState = () => 'passed', conflict, progress = () => undefined,
   transmitFailure = () => false, feedback = () => true, settings = {}, clearMeasurementOnStop = false,
-  sa818Devices, sa818Readback, beforeSa818Program, beforeTransmitGain, beforeReference, beforeKeepalive, leaseSeconds = 60,
-  talkButton, dtmfDeemphasis } = {}) {
+  sa818Devices, sa818Readback, beforeSa818Program, beforeTransmitGain, beforeReference, beforeSignaling, beforeKeepalive,
+  leaseSeconds = 60, onSessionRead, talkButton, dtmfDeemphasis } = {}) {
   const writes = [];
   let state = { save_state: 'idle', settings: { multiport, tone_output: 'shared', capture_gain: 500, tx_a_gain: 500, tx_b_gain: 500, ...settings },
     interface: radio, observations: {}, lease_seconds: leaseSeconds, reference_heartbeat_seconds: 6,
@@ -92,6 +92,7 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
     const url = new URL(request.url());
     const method = request.method();
     if (method === 'GET') {
+      if (url.pathname === session) onSessionRead?.();
       if (state.result?.kind === 'noise') state.result = { ...state.result, state: noiseState() };
       if (state.result) state.result = { ...state.result, ...progress(state.result.kind) };
       if (talkButton) state.observations = { ...state.observations, cos: talkButton() !== Boolean(state.settings.cos_inverted) };
@@ -110,6 +111,7 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
     if (conflict && conflict.action === action) return route.fulfill({ status: 409, json: { error: 'conflict' } });
     if (action === 'test' && transmitFailure()) return route.fulfill({ status: 503, json: { error: 'unavailable' } });
     if (body?.action === 'test' && body.signal === 'reference') await beforeReference?.();
+    if (body?.action === 'test' && body.signal === 'signaling') await beforeSignaling?.();
     if (body?.action === 'keepalive') await beforeKeepalive?.();
     if (body?.action !== 'keepalive') revision++;
     if (method === 'DELETE') return route.fulfill({ status: 204 });
@@ -136,7 +138,9 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
       state = { ...state, sa818_channel: state.sa818_readback };
     }
     if (body.action === 'settings') {
-      if (body.settings.tx_a_gain != null || body.settings.tx_b_gain != null) await beforeTransmitGain?.(body.settings);
+      if (body.settings.tx_a_gain != null || body.settings.tx_b_gain != null || body.settings.tx_signaling_level_dbfs != null) {
+        await beforeTransmitGain?.(body.settings);
+      }
       state = { ...state, settings: { ...state.settings, ...body.settings } };
       if (state.result?.kind === 'cos' && Object.hasOwn(body.settings, 'cos_inverted')) {
         state.observations = { ...state.observations, cos: state.settings.cos_inverted };
@@ -617,7 +621,7 @@ test('commissioning retains port name focus while a lease keepalive is pending',
   hold = true;
   try {
     await entered.promise;
-    await expect(dialog.locator('.radio-setup')).toHaveAttribute('aria-busy', 'true');
+    await expect(dialog.locator('.radio-setup')).toHaveAttribute('aria-busy', 'false');
     await page.keyboard.type(' repeater');
     await expect(name).toBeFocused();
     await expect(name).toHaveValue('North repeater');
@@ -625,6 +629,45 @@ test('commissioning retains port name focus while a lease keepalive is pending',
     hold = false;
     release.resolve();
   }
+});
+
+test('commissioning keeps interface fields focused during polling and queues actions behind a delayed keepalive', async ({ page }) => {
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let hold = false;
+  let reads = 0;
+  const { dialog, writes } = await installCommissioning(page, {
+    leaseSeconds: 3,
+    onSessionRead: () => { reads++; },
+    beforeKeepalive: () => {
+      if (!hold) return;
+      entered.resolve();
+      return release.promise;
+    },
+  });
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  const wiring = dialog.getByRole('combobox', { name: 'Transmit audio wiring', exact: true });
+  await expect(wiring).toBeEnabled();
+  await wiring.focus();
+  const priorReads = reads;
+  await expect.poll(() => reads).toBeGreaterThan(priorReads);
+  await expect(wiring).toBeFocused();
+  hold = true;
+  try {
+    await entered.promise;
+    await expect(wiring).toBeEnabled();
+    await expect(wiring).toBeFocused();
+    await wiring.selectOption('b');
+    const apply = dialog.getByRole('button', { name: 'Apply interface adjustments', exact: true });
+    await apply.focus();
+    await page.keyboard.press('Space');
+    expect(writes.some(({ body }) => body?.settings?.tone_output === 'b')).toBe(false);
+  } finally {
+    hold = false;
+    release.resolve();
+  }
+  await expect.poll(() => writes.filter(({ body }) => body?.settings?.tone_output === 'b')).toHaveLength(1);
+  await expect(wiring).toHaveValue('b');
 });
 
 test('commissioning keeps the transmit toggle focused until the test starts and after it stops', async ({ page }) => {
@@ -851,7 +894,10 @@ test('commissioning calibrates independent CTCSS and recovers the exact saved po
   await expect(dialog.getByRole('slider', { name: /^Interface output gain \(A\)/ })).toHaveCount(0);
   await expect(dialog.getByRole('spinbutton')).toHaveCount(0);
   await expect(dialog.getByRole('button', { name: 'Apply levels', exact: true })).toHaveCount(0);
-  await dialog.getByRole('button', { name: 'Test transmit signaling' }).click();
+  const signaling = dialog.getByRole('button', { name: 'Test transmit signaling', exact: true });
+  await expect(signaling).toHaveAttribute('aria-pressed', 'false');
+  await signaling.click();
+  await expect(signaling).toHaveAttribute('aria-pressed', 'true');
   await next.click();
   await expect(dialog.getByRole('heading', { name: 'Review and save the port' })).toBeFocused();
   await expect(dialog.getByRole('listitem').filter({ hasText: /Receiver noise.*Verified/ })).toBeVisible();
@@ -900,10 +946,28 @@ test('commissioning distinguishes a manual device selection from the discovered 
   expect(writes.some(({ method }) => method === 'DELETE')).toBe(true);
 });
 
-test('commissioning skips receive CTCSS calibration for transmit-only DCS', async ({ page }) => {
-  const { dialog, writes } = await installCommissioning(page);
+test('commissioning tests transmit-only DCS from the keyboard with live signaling gains and priority stop', async ({ page }) => {
+  const enteredTest = Promise.withResolvers();
+  const releaseTest = Promise.withResolvers();
+  const enteredHeartbeat = Promise.withResolvers();
+  const releaseHeartbeat = Promise.withResolvers();
+  const releaseGain = Promise.withResolvers();
+  let holdHeartbeat = false;
+  const { dialog, writes } = await installCommissioning(page, {
+    beforeSignaling: () => {
+      enteredTest.resolve();
+      return releaseTest.promise;
+    },
+    beforeKeepalive: () => {
+      if (!holdHeartbeat) return;
+      enteredHeartbeat.resolve();
+      return releaseHeartbeat.promise;
+    },
+    beforeTransmitGain: ({ tx_b_gain: level }) => level === 501 ? releaseGain.promise : undefined,
+  });
   const next = dialog.getByRole('button', { name: 'Next', exact: true });
   await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  await dialog.getByRole('combobox', { name: 'Transmit audio wiring', exact: true }).selectOption('b');
   await next.click();
   await dialog.getByLabel('Callsign', { exact: true }).fill('N0CALL');
   await dialog.getByRole('combobox', { name: 'Radio operation', exact: true }).selectOption('repeater');
@@ -923,6 +987,64 @@ test('commissioning skips receive CTCSS calibration for transmit-only DCS', asyn
   expect(writes.find(({ body }) => body?.settings?.tone_family)?.body.settings).toMatchObject({
     mode: 'repeater', tone_family: 'dcs', tx_tone_enabled: true, tx_dcs_code: '023I',
   });
+  const toggle = dialog.getByRole('button', { name: 'Test transmit signaling', exact: true });
+  const encoder = dialog.getByRole('slider', { name: /^Encoder output level/ });
+  const splitGain = dialog.getByRole('slider', { name: /^Interface output gain \(B\)/ });
+  const firstTestWrite = writes.length;
+  const relevantWrites = () => writes.slice(firstTestWrite);
+  await expect(dialog.getByRole('button', { name: 'Stop test', exact: true })).toHaveCount(0);
+  await toggle.focus();
+  try {
+    await page.keyboard.press('Space');
+    await enteredTest.promise;
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(toggle).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(encoder).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(encoder).toHaveValue('-19.9');
+  } finally {
+    releaseTest.resolve();
+  }
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(encoder).toBeFocused();
+  const encoderWrites = () => relevantWrites().filter(({ body }) => body?.settings?.tx_signaling_level_dbfs != null)
+    .map(({ body }) => body.settings.tx_signaling_level_dbfs);
+  await expect.poll(encoderWrites).toEqual([-19.9]);
+  holdHeartbeat = true;
+  try {
+    await enteredHeartbeat.promise;
+    await expect(encoder).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(encoder).toHaveValue('-19.8');
+    expect(encoderWrites()).toEqual([-19.9]);
+  } finally {
+    holdHeartbeat = false;
+    releaseHeartbeat.resolve();
+  }
+  await expect.poll(encoderWrites).toEqual([-19.9, -19.8]);
+  await page.keyboard.press('Shift+Tab');
+  await expect(splitGain).toBeFocused();
+  try {
+    await page.keyboard.press('ArrowRight');
+    await expect.poll(() => relevantWrites().some(({ body }) => body?.settings?.tx_b_gain === 501)).toBe(true);
+    await page.keyboard.press('ArrowRight');
+    await expect(splitGain).toHaveValue('502');
+    await page.keyboard.press('Tab');
+    await expect(encoder).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(toggle).toBeFocused();
+    await page.keyboard.press('Space');
+    expect(relevantWrites().some(({ body }) => body?.action === 'stop')).toBe(false);
+  } finally {
+    releaseGain.resolve();
+  }
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(toggle).toBeFocused();
+  expect(relevantWrites().filter(({ body }) => ['test', 'stop'].includes(body?.action)).map(({ body }) => body))
+    .toEqual([{ action: 'test', signal: 'signaling' }, { action: 'stop' }]);
+  expect(relevantWrites().filter(({ body }) => body?.settings?.tx_b_gain != null).map(({ body }) => body.settings.tx_b_gain))
+    .toEqual([501]);
 });
 
 test('commissioning opens optional PhonePatch only after the exact new port is active', async ({ page }) => {

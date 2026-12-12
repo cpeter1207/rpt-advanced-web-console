@@ -475,18 +475,21 @@ export function CalibrationStep({ step, result, observations, draft, update, lim
   </>;
 }
 
-export function TransmitToneStep({ draft, update, capabilities, busy, observations, test, stop, limits, txProgress, transmitting, t }) {
+export function TransmitToneStep({ draft, capabilities, busy, observations, test, stop, limits, txProgress, transmitting,
+  adjustTransmitGain, t }) {
   const split = draft.tone_output === 'a' && capabilities.tx_a_gain ? 'tx_a_gain'
     : draft.tone_output === 'b' && capabilities.tx_b_gain ? 'tx_b_gain' : undefined;
+  const requested = observations?.ptt_requested === true;
   return <>
     <p>{t('config-radio-setup-instructions-signaling')}</p>
     <TransmitReadback {...{ observations, txProgress, t }} />
-    {capabilities.ptt ? <fieldset disabled={busy}>
+    {capabilities.ptt ? <fieldset>
       <legend>{t('config-radio-setup-signaling-level')}</legend>
-      <GainInputs {...{ draft, update, limits, t }} keys={['tx_signaling_level_dbfs', ...(split ? [split] : [])]} />
+      <GainInputs {...{ draft, limits, t }} keys={[...(split ? [split] : []), 'tx_signaling_level_dbfs']}
+        update={adjustTransmitGain} />
       <div className="config-account-actions">
-        <button type="button" disabled={transmitting} onClick={() => test('signaling')}>{t('config-radio-setup-test-signaling')}</button>
-        <button type="button" onClick={stop}>{t('config-radio-setup-stop')}</button>
+        <ReferenceToggle {...{ busy, requested, transmitting, stop }} label={t('config-radio-setup-test-signaling')}
+          start={() => test('signaling')} />
       </div>
     </fieldset> : <p>{t('config-radio-setup-external-signaling')}</p>}
   </>;

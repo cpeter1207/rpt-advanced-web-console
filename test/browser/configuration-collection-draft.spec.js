@@ -27,6 +27,7 @@ test('message parts retain the remaining rows after a removal and a failed roste
   const messages = new Map([[opening, { ...original }]]);
   let revision = 1;
   let allowMessageEdit = false;
+  const meta = () => ({ configuration_revision: 'messages-' + revision });
 
   await installFixture(page, { resources: {
     [api + '/']: { _links: { 'rpt:site': link(site), describedby: link(openapi) } },
@@ -48,11 +49,13 @@ test('message parts retain the remaining rows after a removal and a failed roste
   });
   await page.route('**' + projection + '**', route => {
     const path = new URL(route.request().url()).pathname;
-    if (path === projection) return route.fulfill({ json: { _links: {
+    if (path === projection) return route.fulfill({ json: { meta: meta(), _links: {
       self: link(projection), item: [...messages.keys()].map(target => link(target.replace('/configuration/', '/effective/'))),
     } } });
     const current = messages.get(path.replace('/effective/', '/configuration/'));
-    return route.fulfill({ status: current ? 200 : 404, json: current ? { key: current.key, effective: current.configuration } : {} });
+    if (!current) return route.fulfill({ status: 404, json: {} });
+    const effective = revision === 1 ? { content: 'Effective opening message' } : current.configuration;
+    return route.fulfill({ json: { key: current.key, effective, meta: meta() } });
   });
   await page.route('**' + collection + '**', async route => {
     const request = route.request();
@@ -70,7 +73,7 @@ test('message parts retain the remaining rows after a removal and a failed roste
         // This member is removed by another operator between collection and member reads.
         if (revision === 2) listed.push(retired);
         return route.fulfill({ headers: { ETag: '"messages-' + revision + '"' }, json: {
-          _links: { self: link(collection), item: listed.map(link), 'rpt:effective': link(projection) },
+          meta: meta(), _links: { self: link(collection), item: listed.map(link), 'rpt:effective': link(projection) },
         } });
       }
       if (path === retired) retiredReads++;
@@ -78,7 +81,7 @@ test('message parts retain the remaining rows after a removal and a failed roste
       if (!current) return route.fulfill({ status: 404, json: { error: 'not_found' } });
       if (path === opening) openingReads.push(current.etag);
       return route.fulfill({ headers: { ETag: current.etag }, json: {
-        key: current.key, configuration: current.configuration,
+        key: current.key, configuration: current.configuration, meta: meta(),
         _links: { self: link(path), profile: link(profile), 'rpt:effective': link(path.replace('/configuration/', '/effective/')) },
       } });
     }
@@ -114,7 +117,7 @@ test('message parts retain the remaining rows after a removal and a failed roste
   const table = panel.getByRole('table', { name: 'Message Parts', exact: true });
   const first = table.getByRole('row', { name: /net-opening/ });
   const second = table.getByRole('row', { name: /net-closing/ });
-  await expect(first).toContainText('Original opening message');
+  await expect(first).toContainText('Effective opening message');
   const addPart = panel.getByRole('button', { name: 'Add Message Part', exact: true });
   expect.soft(await addPart.evaluate(button => Boolean(button.compareDocumentPosition(
     button.closest('section').querySelector('table'),

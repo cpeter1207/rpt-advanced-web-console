@@ -15,6 +15,7 @@ const portId = '23c18c72-3313-453c-a51b-c1ff0591cdb7';
 const portPath = portsPath + portId + '/';
 const portRadioPath = portPath + 'radio/';
 const interfacePath = portPath + 'interface/';
+const interfacePreviewPath = interfacePath + 'preview/';
 const effectiveInterface = interfacePath.replace('/configuration/', '/effective/');
 const txAudioPath = portPath + 'tx/audio/';
 const siteTxAudioPath = sitePath + 'tx/audio/';
@@ -42,7 +43,7 @@ const publishedFactoryProfiles = ['simplex', 'repeater', 'sa818-simplex', 'usb-s
 async function installAuthoring(page, { stale = false, changes, audioReadStatus, effectiveAudioStatus, patchAudio = true,
   normalizeAudio = value => value, configuredPort = false, beforePortRead, denyAudioWrite = false, generalRadio = false, changeRadioAfterSiteWrite = false,
   uncertainAudioWrite = false, beforeAudioReceipt, audioNoContent = false, receiptRevision, portReceiptLocation,
-  removePortOnInterfaceSave = false, interfaceTxAssignments = false, generalTelemetry = false,
+  removePortOnInterfaceSave = false, interfaceTxAssignments = false, interfacePreview = false, generalTelemetry = false,
   speechVoices, discoverSpeechVoices = true, uploadSpeechModels = false, multiport, factoryProfiles, factoryRadio,
   setupServices = [], uncertainSetupService, malformedSetupService, deniedSetupService, replaceSetupService } = {}) {
   const calls = [];
@@ -112,6 +113,13 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
     },
     '/configuration/ports/{port}/radio/': { get: {}, patch: write('application/json-patch+json') },
     '/configuration/ports/{port}/interface/': { get: {}, patch: write('application/json-patch+json') },
+    ...(interfacePreview && {
+      '/configuration/ports/{port}/interface/preview/{id}/': {
+        put: { parameters: ['If-Match', 'If-None-Match'].map(name => ({ in: 'header', name, required: false })),
+          requestBody: { content: { [media]: {} } } },
+        delete: write(),
+      },
+    }),
     ...(interfaceTxAssignments && {
       '/configuration/ports/{port}/tx/audio/': { get: {}, patch: write('application/json-patch+json') },
     }),
@@ -163,6 +171,7 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
     [interfacePath]: () => port && ({
       configuration: { gpio, ...(interfaceTxAssignments && { audio: hardwareAudio }) }, meta: metadata(), _links: {
         self: link(interfacePath), profile: link(profilePath('interface')), 'rpt:effective': link(effectiveInterface),
+        ...(interfacePreview && { 'rpt:preview': link(interfacePreviewPath) }),
       },
     }),
     [effectiveInterface]: () => port && ({ effective: {
@@ -255,6 +264,10 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
     const body = request.postDataJSON();
     const etag = request.headers()['if-match'];
     calls.push({ method, pathname, body, etag, csrf: request.headers()['x-csrf-token'] });
+    if (interfacePreview && pathname.startsWith(interfacePreviewPath)) {
+      if (method === 'DELETE') return route.fulfill({ status: 204 });
+      return route.fulfill({ headers: { ETag: '"interface-preview"' }, json: { phase: 'applied', lease_seconds: 60 } });
+    }
     if (stale && (revision === 1 || stale === 'twice' && revision === 2)) {
       if (stale === true) audio = { ...audio, input_gain_db: 2 };
       else site.name = 'Updated fixture station ' + revision;
@@ -2380,6 +2393,27 @@ test('Interface edits output assignments in TX Audio and shares actions with har
   await expect(siteTx.getByRole('table', { name: 'Audio processing chain', exact: true })).toBeVisible();
   await expect(siteTx.getByRole('combobox', assignments)).toHaveCount(0);
   expect(calls).toHaveLength(3);
+});
+
+test('Interface applies hardware gains before Save and restores them on Discard', async ({ page }) => {
+  const calls = await installAuthoring(page, { configuredPort: true, interfaceTxAssignments: true, interfacePreview: true });
+  await page.goto('/?view=configuration&port=' + portId);
+  const panel = await openConfigurationTask(page, 'Radio & Audio', 'Interface');
+  const input = panel.getByRole('spinbutton', { name: 'Input gain (dB)', exact: true });
+  await expect(panel.getByText(/gain changes take effect while you edit/)).toBeVisible();
+  await panel.getByRole('combobox', { name: /Value type for.*Clip LED pin/ }).selectOption('integer');
+  await panel.getByRole('spinbutton', { name: 'Clip LED pin', exact: true }).fill('3');
+  await input.fill('-7');
+  await expect(panel.getByText('Preview active', { exact: true })).toBeVisible();
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toMatchObject({ method: 'PUT', body: { base_etag: validator(1), configuration: {
+    gpio: { clip_led_pin: null }, audio: { input_gain_db: -7, output_a_gain_db: -2, output_b_gain_db: 1 },
+  } } });
+  expect(calls[0].pathname.startsWith(interfacePreviewPath)).toBe(true);
+  await panel.getByRole('button', { name: 'Discard draft', exact: true }).click();
+  await expect(input).toHaveValue('3');
+  await expect.poll(() => calls.map(call => call.method)).toEqual(['PUT', 'DELETE']);
+  expect(calls[1]).toMatchObject({ pathname: calls[0].pathname, etag: '"interface-preview"' });
 });
 
 test('the clip LED can use a numbered or named pin and Reset preserves its binding', async ({ page }) => {

@@ -1,5 +1,6 @@
 import { expect, test } from './runner.js';
 import { installFixture } from './fixture.js';
+import AxeBuilder from '@axe-core/playwright';
 
 const api = '/api/v1';
 const commissioning = api + '/commissioning/';
@@ -189,6 +190,48 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
   return { dialog, writes };
 }
 
+test('commissioning keeps step context, form help, and touch controls usable in compact layouts', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  const { dialog } = await installCommissioning(page, { portIdentity: null });
+  const identity = dialog.getByRole('heading', { name: 'Identify the port', exact: true });
+  const iface = dialog.getByRole('heading', { name: 'Choose and test a radio interface', exact: true });
+  const callsign = dialog.getByRole('textbox', { name: 'Callsign', exact: true });
+  const next = dialog.getByRole('button', { name: 'Next', exact: true });
+  const noHorizontalOverflow = () => dialog.evaluate(modal => modal.scrollWidth === modal.clientWidth);
+  const accessibility = () => new AxeBuilder({ page }).include('dialog[open]')
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+  await expect(identity).toBeFocused();
+  await expect(identity).toHaveAccessibleDescription(/Step.*1/);
+  await expect(callsign).toHaveAccessibleDescription(/up to 16 letters, numbers, slashes, or hyphens/i);
+  const field = await callsign.evaluate(input => {
+    const rect = input.getBoundingClientRect();
+    return { height: rect.height, fromLabelTop: rect.top - input.labels[0].getBoundingClientRect().top };
+  });
+  expect(field.height).toBeGreaterThanOrEqual(48);
+  expect(field.fromLabelTop).toBeGreaterThan(16);
+  expect((await next.boundingBox()).height).toBeGreaterThanOrEqual(48);
+  expect(await noHorizontalOverflow()).toBe(true);
+  const identityAudit = await accessibility();
+  expect(identityAudit.violations).toEqual([]);
+  await callsign.fill('N0CALL?');
+  await next.click();
+  await expect(callsign).toBeFocused();
+  expect(await callsign.evaluate(input => input.validity.patternMismatch)).toBe(true);
+  await callsign.fill('N0CALL');
+  await next.click();
+  await expect(iface).toBeFocused();
+  await expect(iface).toHaveAccessibleDescription(/Step.*2/);
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  await expect(dialog.getByRole('combobox', { name: 'Receiver squelch source' })).toBeVisible();
+  expect(await noHorizontalOverflow()).toBe(true);
+  await page.setViewportSize({ width: 640, height: 320 });
+  expect(await noHorizontalOverflow()).toBe(true);
+  await dialog.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(identity).toBeFocused();
+  await expect(callsign).toHaveValue('N0CALL');
+  expect((await accessibility()).violations).toEqual([]);
+});
+
 test('commissioning confirms shared USB wiring and programs SHARI frequency before testing', async ({ page }) => {
   const acknowledge = Promise.withResolvers();
   const device = '/dev/serial/by-path/fixture-sa818';
@@ -211,7 +254,7 @@ test('commissioning confirms shared USB wiring and programs SHARI frequency befo
   await setup.click();
   await expect(dialog.getByText(/Confirmed wiring profile.*SHARI/)).toBeVisible();
   expect(writes[0].body).toEqual({ interface_id: 'usb1', preset: 'shari' });
-  const live = dialog.getByRole('group', { name: 'Live receive qualification' });
+  const live = dialog.getByRole('group', { name: 'Receiver status' });
   const next = dialog.getByRole('button', { name: 'Next', exact: true });
   const frequency = dialog.getByLabel('Node receive frequency (MHz)', { exact: true });
   const offset = dialog.getByLabel('Transmit offset (MHz)', { exact: true });
@@ -377,7 +420,7 @@ test('commissioning tests a radio-less talk button, speaker, and microphone with
   expect(writes.find(({ body }) => body?.settings?.cos_inverted)?.body.settings).toEqual({ cos_inverted: true });
   await expect(dialog.getByLabel('Apply transmit pre-emphasis')).toHaveCount(0);
   await expect(dialog.getByRole('button', { name: 'Test transmit', exact: true })).toHaveCount(0);
-  await expect(dialog.getByText(/service monitor|Live receive qualification/i)).toHaveCount(0);
+  await expect(dialog.getByText(/service monitor|Receiver status/i)).toHaveCount(0);
   expect(writes.some(({ body }) => body?.action === 'measure')).toBe(false);
 
   const speaker = dialog.getByRole('button', { name: 'Test speaker', exact: true });
@@ -416,6 +459,7 @@ test('commissioning tests a radio-less talk button, speaker, and microphone with
   await expect(dialog.getByText('Verified', { exact: true })).toBeVisible();
   await next.click();
   await expect(dialog.getByRole('heading', { name: 'Review and save the port' })).toBeFocused();
+  await expect(dialog.getByRole('heading', { name: 'Review and save the port' })).toHaveAccessibleDescription(/Step.*4.*of.*4/);
   await expect(dialog.getByRole('listitem')).toHaveText(['Microphone calibration · Verified', 'Speaker test · Run']);
   await expect(dialog.getByRole('button', { name: /test|verify|check/i })).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Save port', exact: true }).click();
@@ -544,7 +588,7 @@ test('commissioning separates pending carrier polarity from the applied live qua
   const { dialog } = await installCommissioning(page, { noiseState: () => 'running',
     settings: { cos_source: 'hardware', cos_inverted: true } });
   await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
-  const applied = dialog.getByRole('group', { name: 'Live receive qualification' });
+  const applied = dialog.getByRole('group', { name: 'Receiver status' });
   await expect(applied).toContainText('Hardware carrier detect');
   await expect(applied).toContainText('Active low (inverted)');
   await dialog.getByRole('checkbox', { name: 'Invert carrier detect', exact: true }).uncheck();
@@ -552,7 +596,7 @@ test('commissioning separates pending carrier polarity from the applied live qua
   await expect(applied).toContainText('Receive changes are pending');
   await dialog.getByRole('button', { name: 'Apply interface adjustments', exact: true }).click();
   await expect(applied).toContainText('Active high (normal)');
-  await dialog.getByRole('combobox', { name: 'Receive qualifier', exact: true }).selectOption('dsp');
+  await dialog.getByRole('combobox', { name: 'Receiver squelch source', exact: true }).selectOption('dsp');
   await dialog.getByRole('button', { name: 'Apply interface adjustments', exact: true }).click();
   await expect(applied).toContainText('DSP squelch');
   await expect(applied).not.toContainText(/Active (high|low)/);
@@ -565,7 +609,7 @@ test('commissioning updates the temporary hardware carrier reading without stopp
       ? { state: cosState, prompt: 'open_squelch' } : undefined });
   await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
   await dialog.getByRole('button', { name: 'Check carrier detect', exact: true }).click();
-  const live = dialog.getByRole('group', { name: 'Live receive qualification' });
+  const live = dialog.getByRole('group', { name: 'Receiver status' });
   await expect(live).toContainText('Carrier absent');
   await expect(live).toContainText('Active high (normal)');
   await dialog.getByRole('checkbox', { name: 'Invert carrier detect', exact: true }).check();
@@ -573,19 +617,19 @@ test('commissioning updates the temporary hardware carrier reading without stopp
   await dialog.getByRole('button', { name: 'Apply interface adjustments', exact: true }).click();
   await expect(live).toContainText('Carrier present');
   await expect(live).toContainText('Active low (inverted)');
-  await expect(live).toContainText(/Applied receive qualifier:.*DSP squelch/);
+  await expect(live).toContainText(/Active squelch source.*DSP squelch/);
   const probe = writes.findIndex(({ body }) => body?.kind === 'cos');
   expect(writes.slice(probe + 1).map(({ body }) => body?.action)).toEqual(['settings']);
   cosState = 'passed';
   await expect(dialog.getByRole('button', { name: 'Check carrier detect' })).toBeDisabled();
-  await expect(dialog.getByRole('combobox', { name: 'Receive qualifier' })).toBeEnabled();
+  await expect(dialog.getByRole('combobox', { name: 'Receiver squelch source' })).toBeEnabled();
 });
 
 test('commissioning locks the standing hardware qualifier after a successful carrier check', async ({ page }) => {
   const { dialog } = await installCommissioning(page, { noiseState: () => 'running',
     settings: { cos_source: 'hardware', cos_inverted: false } });
   await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
-  const qualifier = dialog.getByRole('combobox', { name: 'Receive qualifier' });
+  const qualifier = dialog.getByRole('combobox', { name: 'Receiver squelch source' });
   const carrier = dialog.getByRole('button', { name: 'Check carrier detect' });
   await expect(qualifier).toBeEnabled();
   await carrier.click();
@@ -600,14 +644,14 @@ test('commissioning selects factory SHARI carrier polarity and uses the interfac
   await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
   await expect(dialog.getByText(/Push-to-talk uses the interface default output/)).toBeVisible();
   await expect(dialog.getByRole('combobox', { name: 'Push-to-talk output', exact: true })).toHaveCount(0);
-  await dialog.getByRole('combobox', { name: 'Receive qualifier', exact: true })
+  await dialog.getByRole('combobox', { name: 'Receiver squelch source', exact: true })
     .selectOption({ label: 'SHARI / SA818 carrier detect' });
   await expect(dialog.getByRole('combobox', { name: 'Carrier detect input', exact: true })).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Apply interface adjustments', exact: true }).click();
   await expect.poll(() => writes.findLast(({ body }) => body?.settings)?.body.settings).toEqual({
     cos_source: 'hardware', cos_pin: null, cos_inverted: true,
   });
-  await expect(dialog.getByRole('group', { name: 'Live receive qualification' })).toContainText('Active low (inverted)');
+  await expect(dialog.getByRole('group', { name: 'Receiver status' })).toContainText('Active low (inverted)');
 });
 
 test('commissioning explains a refused PTT test and does not claim physical feedback', async ({ page }) => {
@@ -628,7 +672,7 @@ test('commissioning locks verified DSP and noise controls across Back', async ({
   const { dialog, writes } = await installCommissioning(page, {
     settings: { squelch_level: 430, cos_source: 'dsp' }, clearMeasurementOnStop: true,
   });
-  const receiver = dialog.getByRole('combobox', { name: 'Receive qualifier', exact: true });
+  const receiver = dialog.getByRole('combobox', { name: 'Receiver squelch source', exact: true });
   const carrier = dialog.getByRole('button', { name: 'Check carrier detect', exact: true });
   const noise = dialog.getByRole('button', { name: 'Check receive noise again', exact: true });
   const dsp = dialog.getByRole('button', { name: 'Check DSP squelch', exact: true });
@@ -750,7 +794,7 @@ test('commissioning toggles the reference, updates gain while keyed, and gives s
   });
   await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
   const transmit = dialog.getByRole('button', { name: 'Test transmit', exact: true });
-  const gain = dialog.getByRole('slider', { name: /^Interface output gain \(A\)/ });
+  const gain = dialog.getByRole('slider', { name: 'Interface output gain (A)', exact: true });
   await expect(transmit).toHaveAttribute('aria-pressed', 'false');
   await expect(dialog.getByRole('button', { name: 'Test push-to-talk', exact: true })).toHaveCount(0);
   await expect(dialog.getByRole('button', { name: 'Stop test', exact: true })).toHaveCount(0);
@@ -823,7 +867,7 @@ test('commissioning does not replace a manually selected carrier source after au
   const { dialog, writes } = await installCommissioning(page, { noiseState: () => noise });
   await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
   await expect(dialog.getByText('Measurement in progress.', { exact: true })).toBeVisible();
-  const source = dialog.getByRole('combobox', { name: 'Receive qualifier', exact: true });
+  const source = dialog.getByRole('combobox', { name: 'Receiver squelch source', exact: true });
   await source.selectOption('hardware');
   await dialog.getByRole('button', { name: 'Apply interface adjustments', exact: true }).click();
   noise = 'passed';
@@ -962,6 +1006,14 @@ test('commissioning calibrates independent CTCSS and recovers the exact saved po
   await expect(signaling).toHaveAttribute('aria-pressed', 'true');
   await next.click();
   await expect(dialog.getByRole('heading', { name: 'Review and save the port' })).toBeFocused();
+  await expect(dialog.getByRole('heading', { name: 'Review and save the port' })).toHaveAccessibleDescription(/Step.*8.*of.*8/);
+  const summary = dialog.getByRole('region', { name: 'Port settings to save' });
+  await expect(summary).toContainText('N0CALL/R');
+  await expect(summary).toContainText('North repeater');
+  await expect(summary).toContainText('USB radio interface');
+  await expect(summary).toContainText('Simplex');
+  await expect(summary).toContainText(/100.*Hz/);
+  await expect(summary).toContainText(/123.*Hz/);
   await expect(dialog.getByRole('listitem').filter({ hasText: /Receiver noise.*Verified/ })).toBeVisible();
   await expect(dialog.getByRole('listitem').filter({ hasText: /DSP squelch.*Verified/ })).toBeVisible();
   await expect(dialog.getByRole('listitem').filter({ hasText: 'Hardware carrier detect' })).toHaveCount(0);

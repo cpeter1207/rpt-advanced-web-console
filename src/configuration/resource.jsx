@@ -327,6 +327,18 @@ export async function editorData(api, entry, resource, signal, create, context) 
     rigControlOptions: rigOptions };
 }
 
+const interfaceGainKeys = ['input_gain_db', 'output_a_gain_db', 'output_b_gain_db'];
+
+function interfaceLevelPreview(saved, draft) {
+  if (interfaceGainKeys.every(key => saved.audio?.[key] === draft.audio?.[key])) return saved;
+  const audio = { ...saved.audio };
+  for (const key of interfaceGainKeys) {
+    if (draft.audio?.[key] === undefined) delete audio[key];
+    else audio[key] = draft.audio[key];
+  }
+  return setField(saved, ['audio'], Object.keys(audio).length ? audio : undefined);
+}
+
 function useSettingsPreview({ api, entry, collection, form, payload, edit }) {
   const current = useRef(null);
   const previousEdit = useRef(edit);
@@ -478,11 +490,14 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
   const collection = previewActive && writable && direct && !create && !secretFields.length && !writeBlocked
     ? previewCollection(api, resource) : undefined;
   const previewingRxSignaling = collection && profile === 'rx-signaling';
-  const previewConfiguration = previewingRxSignaling
-    ? setField(localDraft.configuration ?? {}, ['dtmf'], baseline.configuration?.dtmf)
-    : localDraft.configuration ?? {};
-  const previewHasChanges = previewingRxSignaling
-    ? draftPatch(baseline.configuration ?? {}, previewConfiguration).length > 0 : hasChanges;
+  const previewingInterface = collection && profile === 'interface';
+  const savedConfiguration = baseline.configuration ?? {};
+  const draftConfiguration = localDraft.configuration ?? {};
+  let previewConfiguration = draftConfiguration;
+  if (previewingRxSignaling) previewConfiguration = setField(draftConfiguration, ['dtmf'], savedConfiguration.dtmf);
+  if (previewingInterface) previewConfiguration = interfaceLevelPreview(savedConfiguration, draftConfiguration);
+  const previewHasChanges = previewingRxSignaling || previewingInterface
+    ? draftPatch(savedConfiguration, previewConfiguration).length > 0 : hasChanges;
   const preview = useSettingsPreview({ api, entry, collection, form: editorForm, edit: previewEdit,
     payload: previewHasChanges && { base_etag: resource.etag, configuration: previewConfiguration } });
   const previewChanged = () => { if (collection) setPreviewEdit(edit => edit + 1); };
@@ -869,6 +884,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
         aria-label={profile === 'telemetry-settings' ? t('config-general-telemetry') : undefined}
         disabled={busy || readbackRequired || general?.saving}>
         {!flatList && profile !== 'telemetry-settings' && <legend>{t(portSetup ? 'config-port-settings' : genericCreate ? 'config-create-fields' : 'config-settings')}</legend>}
+        {previewingInterface && <p>{t('config-interface-level-preview')}</p>}
         {inherited && <p>{t(messageProfile ? 'config-message-inherited-edit' : 'config-inherited-resource')}</p>}
         {namedMember?.name && <div>
           <label>{t(mailbox ? 'config-mailbox-number' : 'config-collection-column-name')}

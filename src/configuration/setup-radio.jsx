@@ -56,6 +56,8 @@ const setupErrors = {
 
 export function PortSetupWizard({ api, entry, collection, existingPorts, t, closeRequest, onClose, onSaved }) {
   const form = useId();
+  const stepHeading = useId();
+  const stepProgress = useId();
   const spokenHelp = useId();
   const heading = useRef(null);
   const initialDevices = availableInterfaces(collection);
@@ -109,6 +111,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   const frequencyReady = !sa818Active || Boolean(view?.sa818_channel) && !view?.sa818_program_uncertain &&
     (!simplex || view.sa818_channel.offset_hz === 0);
   const capabilities = view?.interface?.capabilities ?? activeInterface?.capabilities ?? {};
+  const interfaceName = activeInterface?.label ?? view?.interface?.label;
   const dspVerified = checks.squelch === 'passed';
   const radioOwnsTone = !dspVerified && (sa818Active || sa818Cos || externalChannelProgramming);
   const pins = view?.interface?.control_pins ?? activeInterface?.control_pins ?? [];
@@ -130,6 +133,8 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   const stages = ['identity', 'interface', ...(!radioless ? ['port'] : []), 'voice', ...(!radioless ? ['dtmf',
     ...(draft.tone_family === 'ctcss' && draft.rx_tone_enabled && draft.rx_ctcss_source === 'dsp' ? ['ctcss'] : []),
     ...(draft.tone_family !== 'none' && draft.tx_tone_enabled ? ['signaling'] : [])] : []), 'verify'];
+  const step = stages.indexOf(stage) + 1;
+  const pathKnown = !['identity', 'interface', 'port'].includes(stage);
 
   useLayoutEffect(() => { heading.current?.focus(); }, [stage]);
   useEffect(() => {
@@ -400,8 +405,13 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
     readback={view.sa818_readback} readbackStatus={view.sa818_read_status}
     uncertain={view.sa818_program_uncertain} busy={controlsBusy || transmitting}
     select={setUseSa818} program={programSa818} read={readSa818} useExisting={confirmSa818} />;
-  return <section className="radio-setup" aria-busy={controlsBusy}>
-    <h3 ref={heading} tabIndex={-1}>{t('config-radio-setup-step-' + (stage === 'voice' && radioless ? 'microphone' : stage))}</h3>
+  return <section className="radio-setup" aria-labelledby={stepHeading} aria-busy={controlsBusy}>
+    {step > 0 && <p id={stepProgress} className="setup-progress">
+      {t(pathKnown ? 'config-radio-setup-progress-total' : 'config-radio-setup-progress', { step, total: stages.length })}
+    </p>}
+    <h3 id={stepHeading} ref={heading} tabIndex={-1} aria-describedby={step > 0 ? stepProgress : undefined}>
+      {t('config-radio-setup-step-' + (stage === 'voice' && radioless ? 'microphone' : stage))}
+    </h3>
     {setupError ? <p role="alert">{t(setupError)}</p> : <Feedback error={error} t={t} />}
     {stage !== 'identity' && showSpokenToggle && <p>
       <label><input type="checkbox" checked={spokenCues} aria-describedby={spokenHelp}
@@ -412,14 +422,13 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
       update={updateIdentity} busy={controlsBusy} advance={() => navigate(1)} />}
     {stage === 'interface' && <InterfaceStep {...{ ...common, devices, selected, setSelected, manual, setManual, manualOpen,
       rescan, acquire, changeInterface, pins, sa818Cos, selectReceiveQualifier, confirmedPreset, checks, adjustTransmitGain,
-      transmitRequested, radioFrequencyPanel, frequencyReady, checkingReceiver: Boolean(automaticCheck), radioOwnsTone }}
-      toggleManual={() => setManualOpen(value => !value)} session={view}
-      interfaceName={activeInterface?.label ?? view?.interface?.label} />}
+      transmitRequested, radioFrequencyPanel, frequencyReady, checkingReceiver: Boolean(automaticCheck), radioOwnsTone, interfaceName }}
+      toggleManual={() => setManualOpen(value => !value)} session={view} />}
     {stage === 'port' && <PortSettingsStep {...{ ...common, form }}
       advance={() => navigate(1)} />}
     {['voice', 'dtmf', 'ctcss'].includes(stage) && <CalibrationStep {...common} step={stage} result={result} checks={checks} radioOwnsTone={radioOwnsTone} />}
     {stage === 'signaling' && <TransmitToneStep {...common} adjustTransmitGain={adjustTransmitGain} />}
-    {stage === 'verify' && <VerifyPortStep {...{ checks, draft, capabilities, radioless, t }} />}
+    {stage === 'verify' && <VerifyPortStep {...{ identity, operation, interfaceName, checks, draft, capabilities, radioless, t }} />}
     {receipt ? <Activation {...{ api, receipt, t }} onActive={() => {
       if (delivered.current) return;
       delivered.current = true;
@@ -428,10 +437,13 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
       <p role="status">{t('config-radio-setup-save-check')}</p>
       <button type="button" disabled={busy} onClick={() => void run(reconcile)}>{t('config-readback-refresh')}</button>
     </> : <div className="config-account-actions">
-      {stages.indexOf(stage) > 0 && <button type="button" disabled={controlsBusy} onClick={() => navigate(-1)}>{t('config-setup-service-back')}</button>}
-      {stage === 'verify' ? <button type="button" disabled={controlsBusy || !session} onClick={save}>{t('config-radio-setup-save')}</button>
-        : stage === 'identity' || stage === 'port' ? <button type="submit" form={form} disabled={controlsBusy || !mode}>{t('config-setup-service-next')}</button>
-          : <button type="button" disabled={controlsBusy || !session || stage === 'interface' && (!frequencyReady || Boolean(automaticCheck))}
+      {step > 1 && <button type="button" disabled={controlsBusy} onClick={() => navigate(-1)}>{t('config-setup-service-back')}</button>}
+      {stage === 'verify' ? <button className="setup-primary-action" type="button" disabled={controlsBusy || !session}
+        onClick={save}>{t('config-radio-setup-save')}</button>
+        : stage === 'identity' || stage === 'port' ? <button className="setup-primary-action" type="submit" form={form}
+          disabled={controlsBusy || !mode}>{t('config-setup-service-next')}</button>
+          : <button className="setup-primary-action" type="button"
+            disabled={controlsBusy || !session || stage === 'interface' && (!frequencyReady || Boolean(automaticCheck))}
             onClick={() => navigate(1)}>{t('config-setup-service-next')}</button>}
     </div>}
   </section>;

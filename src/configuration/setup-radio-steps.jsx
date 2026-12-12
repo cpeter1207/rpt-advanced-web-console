@@ -47,11 +47,14 @@ function PortCount({ mode, setMode, t }) {
 }
 
 export function PortIdentityStep({ identity, update, radioless, chooseMode, mode, setMode, busy, form, advance, t }) {
+  const callsignHelp = useId();
   return <form id={form} onSubmit={event => { event.preventDefault(); advance(); }}>
     <fieldset disabled={busy}>
       <legend>{t('config-port-settings')}</legend>
       <label>{t('config-collection-column-callsign')}{' '}<input required maxLength={16} pattern={String.raw`[A-Za-z0-9\/\-]+`}
+        aria-describedby={callsignHelp} autoCapitalize="characters" autoCorrect="off" spellCheck={false}
         value={identity.callsign} onChange={event => update('callsign', event.target.value.toUpperCase())} /></label>
+      <p id={callsignHelp} className="setup-field-hint">{t('config-radio-setup-callsign-hint')}</p>
       <label>{t('config-radio-setup-port-name')}{' '}<input required maxLength={63} value={identity.name}
         onChange={event => update('name', event.target.value)} /></label>
       {!radioless && <Choice name={t('config-radio-setup-port-mode')} value={identity.mode} change={value => update('mode', value)}
@@ -161,7 +164,7 @@ export function GainInputs({ keys, draft, update, limits, disabled, label, t }) 
       {label ?? t('config-radio-setup-setting-' + key.replaceAll('_', '-'))}{' '}
       <input type="range" min={min} max={max} step={step} value={value} disabled={disabled}
         onChange={event => update(key, event.target.valueAsNumber)} />{' '}
-      <output>{number.format(value)}</output>
+      <span aria-hidden="true">{number.format(value)}</span>
     </label>;
   });
 }
@@ -519,7 +522,29 @@ function summaryStatus(key, state) {
   return state ? 'needs_verification' : 'not-run';
 }
 
-export function VerifyPortStep({ draft, checks, capabilities, radioless, t }) {
+function reviewTone(draft, direction, t) {
+  if (!draft[direction + '_tone_enabled']) return t('config-rig-none');
+  if (draft.tone_family === 'ctcss' && Number.isFinite(draft[direction + '_ctcss_hz'])) {
+    return t('config-radio-setup-review-ctcss', { tone: draft[direction + '_ctcss_hz'] });
+  }
+  if (draft.tone_family === 'dcs' && draft[direction + '_dcs_code']) {
+    return t('config-radio-setup-review-dcs', { code: draft[direction + '_dcs_code'] });
+  }
+  return t('config-not-set');
+}
+
+export function VerifyPortStep({ identity, operation, interfaceName, draft, checks, capabilities, radioless, t }) {
+  const settingsHeading = useId();
+  const settings = [
+    ['config-collection-column-callsign', identity.callsign],
+    ['config-radio-setup-port-name', identity.name],
+    ...(interfaceName ? [['config-radio-setup-interface', interfaceName]] : []),
+    ...(!radioless ? [
+      ['config-radio-setup-port-mode', t(operation === 'repeater' ? 'config-radio-setup-full-duplex' : 'config-port-factory-simplex')],
+      ['config-radio-setup-receive-tone', reviewTone(draft, 'rx', t)],
+      ['config-radio-setup-transmit-tone', reviewTone(draft, 'tx', t)],
+    ] : []),
+  ];
   const stages = radioless ? ['voice', 'reference'] : [
     'noise',
     ...(capabilities.dsp_squelch ? ['squelch'] : []),
@@ -531,6 +556,13 @@ export function VerifyPortStep({ draft, checks, capabilities, radioless, t }) {
   ];
   return <>
     <p>{t('config-radio-setup-instructions-verify')}</p>
+    <section aria-labelledby={settingsHeading}>
+      <h4 id={settingsHeading}>{t('config-radio-setup-review-settings')}</h4>
+      <dl className="setup-observations">
+        {settings.map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd><bdi>{value}</bdi></dd></div>)}
+      </dl>
+    </section>
+    <h4>{t('config-radio-setup-review-checks')}</h4>
     <ul>
       {stages.map(key => <li key={key}>{t('config-radio-setup-check-' + (radioless ? 'local-' : '') + key)}{' · '}
         {t('config-radio-setup-result-' + summaryStatus(key, checks[key]))}</li>)}

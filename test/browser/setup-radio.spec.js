@@ -1849,6 +1849,8 @@ test('closing a wizard with a delayed save receipt leaves the saved port intact'
       savedReads++;
     }
   } });
+  // Pause before acquisition so the close read, rather than the meter poll, sees the saved receipt.
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
   await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
   const next = dialog.getByRole('button', { name: 'Next', exact: true });
   for (const heading of ['Configure the port', 'Receive voice calibration', 'DTMF calibration', 'Review and save the port']) {
@@ -1857,7 +1859,6 @@ test('closing a wizard with a delayed save receipt leaves the saved port intact'
   }
   await dialog.getByRole('button', { name: 'Save port', exact: true }).click();
   await expect(dialog.getByRole('button', { name: 'Read saved settings', exact: true })).toBeEnabled();
-  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 5_000);
   published = true;
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(dialog).toHaveCount(0);

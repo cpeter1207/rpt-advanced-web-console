@@ -265,7 +265,7 @@ export function InterfaceStep({ devices, selected, setSelected, manual, setManua
       </> : <p>{t('config-radio-setup-wiring-unavailable')}</p>)}
     </>}
     {!existingPort && <div className="config-account-actions">
-      {session ? <button type="button" disabled={busy} onClick={changeInterface}>{t('config-radio-setup-change-interface')}</button> : <>
+      {session ? <button type="button" onClick={changeInterface}>{t('config-radio-setup-change-interface')}</button> : <>
         <button type="button" disabled={busy} onClick={rescan}>{t('config-setup-service-retry')}</button>
         <button type="button" disabled={busy} aria-expanded={manualOpen} onClick={toggleManual}>{t('config-radio-setup-manual')}</button>
         {selected && !manualOpen && <button type="button" disabled={busy || !testAvailable}

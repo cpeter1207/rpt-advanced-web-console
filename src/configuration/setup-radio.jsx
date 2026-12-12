@@ -57,7 +57,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, existin
   const [activeInterface, setActiveInterface] = useState();
   const [edits, setEdits] = useState({});
   const [liveGains, setLiveGains] = useState({});
-  const [stopRequested, setStopRequested] = useState(false);
+  const [interfaceAction, setInterfaceAction] = useState();
   const [checks, setChecks] = useState({});
   const [transmitStarted, setTransmitStarted] = useState(false);
   const [sa818Cos, setSa818Cos] = useState(false);
@@ -69,10 +69,9 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, existin
   const delivered = useRef(false);
   const radio = useCommissioningSession(api, entry, inventory);
   const { session, busy, error, run, command } = radio;
-  const controlsBusy = radio.foregroundBusy || checkSave || Boolean(receipt);
+  const controlsBusy = radio.foregroundBusy || interfaceAction === 'change' || checkSave || Boolean(receipt);
   const transmitTestStep = stage === 'interface' || stage === 'signaling';
   const stopTest = useCallback(async signal => {
-    setStopRequested(false);
     setLiveGains({});
     const stopped = await command({ action: 'stop' }, signal);
     const reading = stopped.body.observations;
@@ -134,17 +133,13 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, existin
     }));
   }, [checkKind, checkState, dtmfDeemphasisChanged]);
   useEffect(() => {
-    if (busy || closing || !transmitTestStep || !stopRequested) return;
-    void run(stopTest);
-  }, [busy, closing, run, stopRequested, stopTest, transmitTestStep]);
-  useEffect(() => {
-    if (busy || closing || stopRequested || !transmitTestStep || !transmitRequested || document.hidden || !Object.keys(liveGains).length) return;
+    if (busy || closing || interfaceAction || !transmitTestStep || !transmitRequested || document.hidden || !Object.keys(liveGains).length) return;
     void run(async signal => {
       setLiveGains({});
       await command({ action: 'settings', settings: liveGains }, signal);
       setEdits(current => pendingSettings(current, liveGains));
     });
-  }, [busy, closing, stopRequested, transmitTestStep, transmitRequested, liveGains, run, command]);
+  }, [busy, closing, interfaceAction, transmitTestStep, transmitRequested, liveGains, run, command]);
   const measureAutomatically = useCallback(async (kind, signal) => {
     setAutomaticCheck(kind);
     try {
@@ -155,7 +150,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, existin
     }
   }, [command]);
   useEffect(() => {
-    if (!automaticCheck || !frequencyReady || stage !== 'interface' || closing || busy || transmitting ||
+    if (!automaticCheck || !frequencyReady || stage !== 'interface' || closing || busy || interfaceAction || transmitting ||
       checkKind !== automaticCheck || !['passed', 'needs_verification', 'not_applicable'].includes(checkState)) return;
     const tryDsp = automaticCheck === 'noise' && checkState === 'passed' && !observations?.adc_clipped && capabilities.dsp_squelch;
     const dspPassed = automaticCheck === 'squelch' && checkState === 'passed';
@@ -167,7 +162,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, existin
       setAutomaticCheck(undefined);
     }
   }, [automaticCheck, busy, capabilities.cos, capabilities.dsp_squelch, checkKind, checkState, closing,
-    frequencyReady, independentlyChecked, measureAutomatically, observations?.adc_clipped, observations?.hardware_cos_verified,
+    frequencyReady, independentlyChecked, interfaceAction, measureAutomatically, observations?.adc_clipped, observations?.hardware_cos_verified,
     run, stage, transmitting]);
 
   useLayoutEffect(() => {
@@ -246,7 +241,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, existin
     setUseSa818(false);
     setEdits({});
     setLiveGains({});
-    setStopRequested(false);
+    setInterfaceAction(undefined);
     const selectedInterface = devices.find(item => item.id === selection.interface_id);
     const selectedPreset = (opened.body.interface?.presets ?? selectedInterface?.presets)?.find(item =>
       item.id === (opened.body.interface?.selected_preset ?? selection.preset));
@@ -262,12 +257,12 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, existin
     }
   });
 
-  async function readInventory(signal) {
+  const readInventory = useCallback(async signal => {
     const incoming = await api.get(collection.url, { signal });
     const compatible = availableInterfaces(incoming);
     setInventory(incoming);
     setSelected(current => compatible.some(item => item.id === current) ? current : compatible.length === 1 ? compatible[0].id : '');
-  }
+  }, [api, collection.url]);
   const rescan = () => void run(readInventory);
 
   const runManual = operation => {
@@ -295,7 +290,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, existin
     else await command({ action: 'measure', kind }, signal);
     setTransmitStarted(false);
   });
-  const stop = () => setStopRequested(true);
+  const stop = () => setInterfaceAction(current => current ?? 'stop');
 
   const programSa818 = channel => runManual(async signal => {
     try {
@@ -320,13 +315,26 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, existin
     await measureAutomatically('noise', signal);
   });
 
-  const changeInterface = () => runManual(async signal => {
-    await stopTest(signal);
-    await radio.release(signal);
-    setActiveInterface(undefined);
-    setUseSa818(false);
-    await readInventory(signal);
-  });
+  const changeInterface = () => {
+    setAutomaticCheck(undefined);
+    setInterfaceAction('change');
+  };
+  useEffect(() => {
+    if (busy || closing || !transmitTestStep || !interfaceAction) return;
+    setInterfaceAction(undefined);
+    if (interfaceAction === 'stop') {
+      void run(stopTest);
+      return;
+    }
+    void run(async signal => {
+      setAutomaticCheck(undefined);
+      await stopTest(signal);
+      await radio.release(signal);
+      setActiveInterface(undefined);
+      setUseSa818(false);
+      await readInventory(signal);
+    });
+  }, [busy, closing, interfaceAction, radio.release, readInventory, run, stopTest, transmitTestStep]);
 
   const navigate = direction => {
     setAutomaticCheck(undefined);

@@ -31,9 +31,9 @@ const shariPreset = { id: 'shari', name: 'SHARI / SA818', description: 'Factory 
 async function installCommissioning(page, { interfaces = () => [radio], multiport = true, siteModeWritable = true, malformedSave = false, phonePatch = false,
   isActive = () => true, refuseStop = () => false, noiseState = () => 'passed', conflict, progress = () => undefined,
   transmitFailure = () => false, feedback = () => true, settings = {}, clearMeasurementOnStop = false,
-  sa818Devices, sa818Readback, beforeSa818Program, beforeTransmitGain, beforeReference, beforeSignaling, beforeKeepalive,
+  sa818Devices, sa818Readback, beforeSa818Program, beforeTransmitGain, beforeReference, beforeSignaling, beforeKeepalive, beforeMeasure,
   leaseSeconds = 60, onSessionRead, talkButton, dtmfDeemphasis, ctcssPeak = () => 2400, portIdentity = {}, portModes,
-  independentReceiverChecks = false, existing } = {}) {
+  independentReceiverChecks = false, existing, commissioningResponse } = {}) {
   const writes = [];
   let state = { save_state: 'idle', settings: { multiport, tone_output: 'shared', capture_gain: 500, tx_a_gain: 500, tx_b_gain: 500, ...settings },
     interface: radio, observations: independentReceiverChecks ? { dsp_squelch_verified: false, hardware_cos_verified: false } : {},
@@ -105,6 +105,10 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
     const request = route.request();
     const url = new URL(request.url());
     const method = request.method();
+    const body = method === 'GET' ? undefined : request.postDataJSON();
+    if (method !== 'GET') writes.push({ method, body });
+    const override = await commissioningResponse?.({ method, path: url.pathname, body, state });
+    if (override) return route.fulfill(override);
     if (method === 'GET') {
       if (url.pathname === session) onSessionRead?.();
       if (state.result?.kind === 'noise') state.result = { ...state.result, state: noiseState() };
@@ -129,8 +133,6 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
           ...(portModes && { port_modes: portModes }),
           _links: { self: link(commissioning) } } : state });
     }
-    const body = request.postDataJSON();
-    writes.push({ method, body });
     const expected = url.pathname === commissioning ? undefined : etag();
     if (request.headers()['if-match'] !== expected) return route.fulfill({ status: 412, json: { error: 'precondition_failed' } });
     const action = url.pathname === commissioning ? 'acquire' : body?.action;
@@ -139,6 +141,7 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
     if (body?.action === 'test' && body.signal === 'reference') await beforeReference?.();
     if (body?.action === 'test' && body.signal === 'signaling') await beforeSignaling?.();
     if (body?.action === 'keepalive') await beforeKeepalive?.();
+    if (body?.action === 'measure') await beforeMeasure?.(body.kind);
     if (body?.action !== 'keepalive') revision++;
     if (method === 'DELETE') return route.fulfill({ status: 204 });
     if (url.pathname === commissioning) {
@@ -394,6 +397,49 @@ test('commissioning confirms shared USB wiring and programs SHARI frequency befo
   await expect(source.getByRole('option', { name: /External/ })).toHaveCount(0);
   await next.click();
   await expect(dialog.getByText(/If the receiver requires a CTCSS or DCS tone, use that tone on the test radio/)).toBeVisible();
+});
+
+test('commissioning manually selects an SA818 serial port and gates testing after uncertain programming', async ({ page }) => {
+  const devices = ['/dev/serial/by-path/left', '/dev/serial/by-path/right'];
+  const preset = { device: devices[1], rx_hz: 146_520_000, offset_hz: 0,
+    bandwidth: 'wide', squelch: 4, rx_tone: '0000', tx_tone: '0000' };
+  let refuseProgram = true;
+  const { dialog, writes } = await installCommissioning(page, { sa818Devices: devices,
+    sa818Readback: device => device === preset.device ? preset : undefined,
+    commissioningResponse: ({ body, state }) => {
+      if (body?.action !== 'program_sa818') return;
+      state.sa818_program_uncertain = refuseProgram;
+      if (refuseProgram) return { status: 503, json: {} };
+    } });
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  const next = dialog.getByRole('button', { name: 'Next', exact: true });
+  await expect(next).toBeEnabled();
+  await dialog.getByRole('checkbox', { name: 'This interface uses an SA818 radio' }).check();
+  const read = dialog.getByRole('button', { name: 'Read programmed frequencies' });
+  const program = dialog.getByRole('button', { name: 'Program radio', exact: true });
+  await expect(read).toBeDisabled();
+  await dialog.getByRole('combobox', { name: 'Radio programming port' }).selectOption(devices[1]);
+  await read.click();
+  await expect(dialog.getByText(/The radio reports.*146\.5200/)).toBeVisible();
+  await dialog.getByText('Bandwidth, squelch, and radio tones', { exact: true }).click();
+  await dialog.getByRole('combobox', { name: 'Bandwidth', exact: true }).selectOption('narrow');
+  await dialog.getByRole('combobox', { name: 'Radio squelch', exact: true }).selectOption('3');
+  await dialog.getByRole('combobox', { name: 'Receive signaling', exact: true }).selectOption('0001');
+  await dialog.getByRole('combobox', { name: 'Transmit signaling', exact: true }).selectOption('dcs');
+  const code = dialog.getByRole('textbox', { name: /DCS code with polarity/ });
+  await code.fill('25n');
+  await expect(program).toBeDisabled();
+  await code.fill('025i');
+  await program.click();
+  await expect(dialog.getByText(/could not confirm programming/).first()).toBeVisible();
+  await expect(next).toBeDisabled();
+  await expect(dialog.getByRole('button', { name: 'Use programmed frequencies', exact: true })).toBeDisabled();
+  const programs = () => writes.filter(({ body }) => body?.action === 'program_sa818');
+  expect(programs()[0].body.channel).toEqual({ ...preset, rx_tone: '0001', tx_tone: '025I', bandwidth: 'narrow', squelch: 3 });
+  refuseProgram = false;
+  await program.click();
+  await expect(next).toBeEnabled();
+  expect(programs()).toHaveLength(2);
 });
 
 test('commissioning uses only verified SA818 readback to accept the existing frequencies', async ({ page }) => {
@@ -1229,16 +1275,115 @@ test('commissioning stays on the current screen until physical PTT is released',
 });
 
 test('commissioning distinguishes a manual device selection from the discovered interface', async ({ page }) => {
-  const { dialog, writes } = await installCommissioning(page);
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const { dialog, writes } = await installCommissioning(page, { beforeMeasure: kind => {
+    if (kind !== 'noise') return;
+    entered.resolve();
+    return release.promise;
+  } });
   await dialog.getByRole('button', { name: 'Choose a device manually' }).click();
   await dialog.getByLabel('Controller device identifier', { exact: true }).fill('hw:1,0');
   await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
   await expect(dialog.getByText(/Active interface.*hw:1,0/)).toBeVisible();
   await expect(dialog.getByRole('combobox', { name: 'Radio interface', exact: true })).toHaveValue('');
-  await dialog.getByRole('button', { name: 'Change interface', exact: true }).click();
+  await entered.promise;
+  try {
+    const change = dialog.getByRole('button', { name: 'Change interface', exact: true });
+    await expect(change).toBeEnabled();
+    await change.click();
+    expect(writes.some(({ method }) => method === 'DELETE')).toBe(false);
+  } finally {
+    release.resolve();
+  }
   await expect(dialog.getByRole('group', { name: 'Manual device selection' })).toBeVisible();
   expect(writes[0]).toEqual({ method: 'POST', body: { manual: { backend: 'alsa', device_identifier: 'hw:1,0' } } });
+  expect(writes.filter(({ body }) => body?.action === 'measure').map(({ body }) => body.kind)).toEqual(['noise']);
   expect(writes.some(({ method }) => method === 'DELETE')).toBe(true);
+});
+
+test('commissioning releases using one renewed validator and treats an already retired lease as closed', async ({ page }) => {
+  let deleted = 0;
+  const { dialog, writes } = await installCommissioning(page, { commissioningResponse: ({ method }) => {
+    if (method === 'DELETE') return { status: ++deleted === 1 ? 412 : 410, json: {} };
+  } });
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'Next', exact: true })).toBeEnabled();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(writes.filter(({ method }) => method === 'DELETE')).toHaveLength(2);
+  expect(writes.some(({ body }) => body?.action === 'save')).toBe(false);
+});
+
+test('commissioning returns to interface selection when the controller retires its lease', async ({ page }) => {
+  let expired = false;
+  const { dialog, writes } = await installCommissioning(page, { commissioningResponse: ({ method, path }) => {
+    if (expired && method === 'GET' && path === session) return { status: 410, json: {} };
+  } });
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  const next = dialog.getByRole('button', { name: 'Next', exact: true });
+  await next.click();
+  await expect(dialog.getByRole('heading', { name: 'Configure the port' })).toBeFocused();
+  expired = true;
+  await expect(dialog.getByRole('heading', { name: 'Choose and test a radio interface' })).toBeFocused();
+  await expect(dialog.getByRole('button', { name: 'Test interface', exact: true })).toBeEnabled();
+  await expect(next).toBeDisabled();
+  expect(writes.some(({ body }) => body?.action === 'save')).toBe(false);
+});
+
+test('commissioning stops an active or a newly acknowledged transmit test when its tab is hidden', async ({ page }) => {
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let tests = 0;
+  const { dialog, writes } = await installCommissioning(page, { beforeReference: () => {
+    if (++tests < 2) return;
+    entered.resolve();
+    return release.promise;
+  } });
+  const visibility = hidden => page.evaluate(value => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  const transmit = dialog.getByRole('button', { name: 'Test transmit', exact: true });
+  await transmit.click();
+  await expect(transmit).toHaveAttribute('aria-pressed', 'true');
+  await visibility(true);
+  await expect(transmit).toHaveAttribute('aria-pressed', 'false');
+  await visibility(false);
+  await transmit.click();
+  try {
+    await entered.promise;
+    await visibility(true);
+  } finally {
+    release.resolve();
+  }
+  await expect(transmit).toBeEnabled();
+  await expect.poll(() => writes.filter(({ body }) => ['test', 'stop'].includes(body?.action)).map(({ body }) => body.action))
+    .toEqual(['test', 'stop', 'test', 'stop']);
+  await expect(transmit).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('commissioning refreshes a stale session validator without replaying the rejected adjustment', async ({ page }) => {
+  let reject = true;
+  const { dialog, writes } = await installCommissioning(page, { settings: { tx_preemphasis: false },
+    commissioningResponse: ({ body }) => {
+      if (reject && body?.settings?.tx_preemphasis === true) return { status: 412, json: {} };
+    } });
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'Next', exact: true })).toBeEnabled();
+  const preemphasis = dialog.getByRole('checkbox', { name: 'Apply transmit pre-emphasis' });
+  await preemphasis.check();
+  const apply = dialog.getByRole('button', { name: 'Apply interface adjustments' });
+  await apply.click();
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await expect(preemphasis).toBeChecked();
+  const edits = () => writes.filter(({ body }) => body?.settings?.tx_preemphasis === true);
+  expect(edits()).toHaveLength(1);
+  reject = false;
+  await apply.click();
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await expect.poll(() => edits().length).toBe(2);
 });
 
 test('commissioning tests transmit-only DCS from the keyboard with live signaling gains and priority stop', async ({ page }) => {

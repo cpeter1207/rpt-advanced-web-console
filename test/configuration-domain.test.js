@@ -36,6 +36,10 @@ const { Meters } = await app.ssrLoadModule('/src/status/meters.jsx');
 const { SiteResources } = await app.ssrLoadModule('/src/status/site-overview.jsx');
 const { MessageLocale, MessageTemplateInput } = await app.ssrLoadModule('/src/configuration/message-parts.jsx');
 const { readScheduleTime, writeScheduleTime } = await app.ssrLoadModule('/src/configuration/schedule-builder.jsx');
+const { CalibrationStep, InterfaceStep, measurementPrompt, PortSettingsStep, transmitProgress, TransmitToneStep, VerifyPortStep } =
+  await app.ssrLoadModule('/src/configuration/setup-radio-steps.jsx');
+const { savedPortReceipt } = await app.ssrLoadModule('/src/configuration/setup-radio-session.js');
+const { isSa818 } = await app.ssrLoadModule('/src/configuration/setup-sa818.jsx');
 const localized = key => key;
 const render = (Component, props) => renderToStaticMarkup(createElement(Component, { ...props, t: localized }));
 const profileFields = (properties, configuration, options = {}) => render(ProfileFields, {
@@ -57,6 +61,76 @@ test('advertised Port Setup Wizard is first in single-port and multiport setting
   assert.equal(configurationMenu(api, {}, site, 'site', localized, label, site)[0].choices[0].key, 'metadata');
   port.links = {};
   assert.equal(configurationMenu(api, {}, port, 'port', localized, label, site)[0].choices[0].key, 'metadata');
+});
+
+test('setup action prompts distinguish a full keypad check, a pending transmitter, and a local microphone', () => {
+  const prompt = (kind, prompt, radioless) => measurementPrompt({ kind, state: 'running', prompt }, localized, radioless);
+  assert.equal(prompt('dtmf_full', 'send_digits'), 'config-radio-setup-prompt-send-full-keypad');
+  assert.equal(prompt('dtmf', 'send_digits'), 'config-radio-setup-prompt-send-digits');
+  assert.equal(prompt('voice', 'record_voice', true), 'config-radio-setup-local-prompt-speak');
+  assert.equal(prompt('noise', 'measure_noise', true), undefined);
+  assert.equal(transmitProgress({ ptt_requested: true, physical_ptt: false }, false, localized),
+    'config-radio-setup-ptt-awaiting-key');
+});
+
+test('commissioning recovery accepts the saved resource link and identifies SA818 only from supported profiles or product names', () => {
+  const session = { url: '/commissioning/saved/', body: { saved: { created: 'port1' } } };
+  const api = { links: () => ['/configuration/ports/port1/'] };
+  assert.equal(savedPortReceipt(api, session).location, '/configuration/ports/port1/');
+  assert.equal(savedPortReceipt(api, { ...session, body: {} }), undefined);
+  assert.equal(isSa818({ usb_identity: { product: ' SHARI PiXX ' } }), true);
+  assert.equal(isSa818({ usb_identity: { product: 'General USB Audio' } }), false);
+  assert.equal(isSa818({ selected_preset: 'shari' }), true);
+});
+
+test('setup settings preserve historical CTCSS and withhold signaling choices a receiver cannot use', () => {
+  const legacy = render(PortSettingsStep, { draft: { tone_family: 'ctcss', rx_tone_enabled: true,
+    rx_ctcss_hz: 99.9, rx_ctcss_source: 'external' }, capabilities: { external_ctcss: true } });
+  assert.match(legacy, /<option value="99\.9" selected="">99\.9<\/option>/);
+  assert.match(legacy, /<option value="external" selected="">config-radio-setup-source-external<\/option>/);
+  assert.doesNotMatch(legacy, /<option value="dsp"/);
+  const independent = render(PortSettingsStep, { draft: { rx_tone_family: 'none', tx_tone_family: 'ctcss' },
+    capabilities: { external_ctcss: false } });
+  assert.equal((independent.match(/<option value="ctcss"/g) ?? []).length, 1);
+  assert.doesNotMatch(independent, /<option value="dcs"/);
+  assert.match(independent, /config-radio-setup-ctcss-tone/);
+
+  const report = render(VerifyPortStep, { operation: 'simplex', identity: { callsign: 'N0TEST', name: 'Demo' },
+    draft: { rx_tone_family: 'dcs', rx_dcs_code: '023N', tx_tone_family: 'ctcss' },
+    capabilities: { dsp_squelch: true }, checks: { squelch: 'not_applicable' } });
+  assert.match(report, /config-radio-setup-review-dcs/);
+  assert.match(report, /config-not-set/);
+  assert.match(report, /config-radio-setup-result-not_applicable/);
+  assert.doesNotMatch(report, /config-radio-setup-check-cos|config-radio-setup-check-reference/);
+  const external = render(TransmitToneStep, { draft: { tx_tone_family: 'dcs' }, capabilities: { ptt: false } });
+  assert.match(external, /config-radio-setup-external-signaling/);
+  assert.doesNotMatch(external, /config-radio-setup-test-signaling/);
+});
+
+test('interface and voice calibration distinguish missing hardware, clipping, and an out-of-target sample', () => {
+  const devices = [{ id: '1', label: 'Radio', presets: [] }, { id: '2', label: 'Radio', location: 'rack' }];
+  const controls = { devices, selected: '1', capabilities: {}, pins: [], draft: {} };
+  const inventory = render(InterfaceStep, controls);
+  assert.match(inventory, /Radio · 1/);
+  assert.match(inventory, /Radio · rack/);
+  assert.match(inventory, /config-radio-setup-wiring-unavailable/);
+  const receiver = render(InterfaceStep, { ...controls, session: { settings: { cos_source: 'hardware' },
+    result: { kind: 'squelch', state: 'running' }, observations: { adc_clipped: true } } });
+  assert.match(receiver, /config-radio-setup-temp-dsp/);
+  assert.match(receiver, /config-radio-setup-clipping/);
+  assert.doesNotMatch(receiver, /config-radio-setup-cos-source/);
+
+  const voice = (observations, radioless) => render(CalibrationStep, {
+    step: 'voice', result: { kind: 'voice', state: 'needs_verification' }, capabilities: {}, observations, radioless,
+    draft: {}, limits: { rx_gain_db: [-30, 30, 0.1, 0] },
+  });
+  assert.match(voice({ adc_clipped: true }), /config-radio-setup-clipping/);
+  assert.match(voice({ adc_clipped: true }, true), /config-radio-setup-local-clipping/);
+  assert.match(voice({}), /config-radio-setup-voice-not-measured/);
+  assert.match(voice({}, true), /config-radio-setup-local-voice-not-measured/);
+  assert.match(voice({ voice_lufs: -39 }), /config-radio-setup-voice-outside-targets/);
+  const keypad = render(CalibrationStep, { step: 'dtmf', result: { kind: 'dtmf_full', state: 'passed' } });
+  assert.match(keypad, /<button type="button" disabled="">config-radio-setup-dtmf-full<\/button>/);
 });
 
 test('the Settings workspace leaves categories without a visible editor out of navigation', () => {

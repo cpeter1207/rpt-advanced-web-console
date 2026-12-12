@@ -115,10 +115,14 @@ test('interface and voice calibration distinguish missing hardware, clipping, an
   assert.match(inventory, /Radio · rack/);
   assert.match(inventory, /config-radio-setup-wiring-unavailable/);
   const receiver = render(InterfaceStep, { ...controls, session: { settings: { cos_source: 'hardware' },
-    result: { kind: 'squelch', state: 'running' }, observations: { adc_clipped: true } } });
+    interface: { audio: { playback_channels: 2 } }, result: { kind: 'squelch', state: 'running' }, observations: { adc_clipped: true } } });
   assert.match(receiver, /config-radio-setup-temp-dsp/);
   assert.match(receiver, /config-radio-setup-clipping/);
   assert.doesNotMatch(receiver, /config-radio-setup-cos-source/);
+  assert.match(receiver, /<option value="shared" selected="">config-radio-setup-wiring-shared<\/option>/);
+  const localControls = render(InterfaceStep, { ...controls, radioless: true, capabilities: { cos: true },
+    session: { settings: {}, observations: {} } });
+  assert.match(localControls, /config-radio-setup-local-talk-state[\s\S]+config-radio-setup-read-unavailable/);
 
   const voice = (observations, radioless) => render(CalibrationStep, {
     step: 'voice', result: { kind: 'voice', state: 'needs_verification' }, capabilities: {}, observations, radioless,
@@ -131,6 +135,14 @@ test('interface and voice calibration distinguish missing hardware, clipping, an
   assert.match(voice({ voice_lufs: -39 }), /config-radio-setup-voice-outside-targets/);
   const keypad = render(CalibrationStep, { step: 'dtmf', result: { kind: 'dtmf_full', state: 'passed' } });
   assert.match(keypad, /<button type="button" disabled="">config-radio-setup-dtmf-full<\/button>/);
+  const returned = render(CalibrationStep, { step: 'voice', checks: { voice: 'passed' } });
+  assert.match(returned, /config-radio-setup-result-passed/);
+});
+
+test('first port settings retain a controller-advertised language tag without a browser display name', () => {
+  const html = profileFields({ language: { type: 'string', enum: ['en-US', 'legacy_locale'] } },
+    { language: 'legacy_locale' }, { portSetup: true });
+  assert.match(html, /<option value="1" selected="">legacy_locale<\/option>/);
 });
 
 test('the Settings workspace leaves categories without a visible editor out of navigation', () => {

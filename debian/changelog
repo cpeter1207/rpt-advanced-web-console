@@ -1,3 +1,10 @@
+rpt-advanced-console (0.1.0~alpha5) unstable; urgency=medium
+
+  * Label the USB simplex and repeater setup profiles for RIM, URI, and
+    UCI120 interfaces when advertised by the controller.
+
+ -- Codex <codex@users.noreply.github.com>  Fri, 11 Dec 2026 17:03:09 +0000
+
 rpt-advanced-console (0.1.0~alpha4) unstable; urgency=medium
 
   * Clarify the first-port flow and focus the callsign field when ready.

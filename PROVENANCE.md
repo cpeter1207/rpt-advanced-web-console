@@ -10,14 +10,15 @@ acceptance. [Approved design](https://github.com/cpeter1207/rpt_advanced/blob/66
 
 The build compiles and checks the reviewed Fluent mapping against the bundled
 controller schema. The schema includes the AllStarLink codec contract from
-controller revision `50b748357542a3710be7700eff3840c70a890769`. The mapping
-extends the original controller catalog with the console's codec labels.
+controller revision `50b748357542a3710be7700eff3840c70a890769` and the TX settle
+grace period. The mapping extends the original controller catalog with labels
+for these settings.
 When either input changes, rerun `npm run check` and `npm test`.
 
 | Local input | Controller path | SHA-256 |
 | --- | --- | --- |
-| `contracts/repeater-management.schema.json` | `repeater-management.schema.json` | `43e801a34a03be1b4a1082e74d90f768333f66a8d90cce9358352d3eaed98707` |
-| `contracts/controller-react-fluent-mapping.tsv` | Based on `docs/superpowers/specs/controller-react-fluent-mapping.tsv` | `8cb669f55abd9dc542f1ff013a25954ff994656aaf9307df8447b71bde8b300c` |
+| `contracts/repeater-management.schema.json` | `repeater-management.schema.json` | `f366353c97f7d1ed343cdcad0ef6f237fa9ba3d3c31d57d76670ae4c4e723538` |
+| `contracts/controller-react-fluent-mapping.tsv` | Based on `docs/superpowers/specs/controller-react-fluent-mapping.tsv` | `0719be1522d2ac5868e826a726ef98b37ab69a3f0f178144da342dec5e0931ae` |
 
 ## Console license and browser dependencies
 

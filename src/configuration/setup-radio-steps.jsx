@@ -26,8 +26,9 @@ export function SetupObservations({ fields, observations, t }) {
       const value = observations?.[key];
       const label = t('config-radio-setup-observation-' + key.replaceAll('_', '-'));
       const state = stateLabels[key]?.[Number(value)];
+      const numeric = Number.isFinite(value) || unit === 'dbfs' && value === Number.NEGATIVE_INFINITY;
       const displayed = typeof value === 'boolean' ? t(state ? 'config-radio-setup-read-' + state : value ? 'config-on' : 'config-off')
-        : Number.isFinite(value) ? t('config-radio-setup-reading-' + unit, { value: number.format(value) })
+        : numeric ? t('config-radio-setup-reading-' + unit, { value: number.format(value) })
           : t('config-radio-setup-read-unavailable');
       return <div key={key}><dt>{label}</dt><dd>{displayed}</dd></div>;
     })}
@@ -439,7 +440,7 @@ export function PortSettingsStep({ draft, update, capabilities, busy, form, adva
 const calibrationObservations = {
   voice: [['voice_lufs', 'lufs'], ['voice_rms_dbfs', 'dbfs'], ['voice_peak_dbfs', 'dbfs']],
   dtmf: [],
-  ctcss: [['ctcss_detected'], ['ctcss_decoder_peak_codes', 'codes']],
+  ctcss: [['ctcss_detected'], ['ctcss_decoder_peak_dbfs', 'dbfs']],
 };
 
 export function CalibrationStep({ step, result, observations, draft, update, limits, busy, measure, prompt, capabilities,
@@ -449,6 +450,9 @@ export function CalibrationStep({ step, result, observations, draft, update, lim
   const verified = matching?.state === 'passed' || checks[step] === 'passed';
   const fullKeypadVerified = checks.dtmf_full === 'passed' || (kind === 'dtmf_full' && matching?.state === 'passed');
   const localVoice = radioless && step === 'voice';
+  const decoderPeak = observations?.ctcss_decoder_peak_codes;
+  const readings = step === 'ctcss' && Number.isFinite(decoderPeak) && decoderPeak >= 0
+    ? { ...observations, ctcss_decoder_peak_dbfs: 20 * Math.log10(decoderPeak / 32768) } : observations;
   const deemphasis = observations?.dtmf_deemphasis;
   const showDeemphasis = step === 'dtmf' && ['enabled', 'already_deemphasized', 'inconclusive'].includes(deemphasis);
   let voiceFeedback;
@@ -462,7 +466,7 @@ export function CalibrationStep({ step, result, observations, draft, update, lim
     <p>{t(localVoice ? 'config-radio-setup-local-voice-help' : step === 'voice' && radioOwnsTone
       ? 'config-radio-setup-instructions-voice-radio-tone' : 'config-radio-setup-instructions-' + step)}</p>
     {step === 'ctcss' && <p>{t('config-radio-setup-configured-ctcss', { tone: draft.rx_ctcss_hz })}</p>}
-    {calibrationObservations[step].length > 0 && <SetupObservations {...{ observations, t }} fields={calibrationObservations[step]} />}
+    {calibrationObservations[step].length > 0 && <SetupObservations observations={readings} t={t} fields={calibrationObservations[step]} />}
     {voiceFeedback && <p>{t(voiceFeedback)}</p>}
     {localVoice && capabilities.capture_gain && <GainInputs {...{ draft, update, limits, t }} keys={['capture_gain']}
       label={t('config-radio-setup-local-microphone-input')} disabled={busy || verified} />}
@@ -488,13 +492,17 @@ export function TransmitToneStep({ draft, capabilities, busy, observations, test
   const split = draft.tone_output === 'a' && capabilities.tx_a_gain ? 'tx_a_gain'
     : draft.tone_output === 'b' && capabilities.tx_b_gain ? 'tx_b_gain' : undefined;
   const requested = observations?.ptt_requested === true;
+  const ctcss = draft.tone_family === 'ctcss';
+  const levelDraft = ctcss && draft.tx_signaling_level_dbfs == null ? { ...draft, tx_signaling_level_dbfs: -24.5 } : draft;
+  const sharedPreviewCapped = ctcss && requested && draft.tone_output === 'shared' && levelDraft.tx_signaling_level_dbfs > -3.1;
   return <>
-    <p>{t('config-radio-setup-instructions-signaling')}</p>
+    <p>{t(ctcss ? 'config-radio-setup-instructions-ctcss-transmit' : 'config-radio-setup-instructions-signaling')}</p>
     <TransmitReadback {...{ observations, txProgress, t }} />
     {capabilities.ptt ? <fieldset>
       <legend>{t('config-radio-setup-signaling-level')}</legend>
-      <GainInputs {...{ draft, limits, t }} keys={[...(split ? [split] : []), 'tx_signaling_level_dbfs']}
+      <GainInputs draft={levelDraft} {...{ limits, t }} keys={[...(split ? [split] : []), 'tx_signaling_level_dbfs']}
         update={adjustTransmitGain} />
+      {sharedPreviewCapped && <p role="status">{t('config-radio-setup-ctcss-shared-preview-cap')}</p>}
       <div className="config-account-actions">
         <ReferenceToggle {...{ busy, requested, transmitting, stop }} label={t('config-radio-setup-test-signaling')}
           start={() => test('signaling')} />

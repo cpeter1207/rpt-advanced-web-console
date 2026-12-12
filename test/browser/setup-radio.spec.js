@@ -30,7 +30,7 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
   isActive = () => true, refuseStop = () => false, noiseState = () => 'passed', conflict, progress = () => undefined,
   transmitFailure = () => false, feedback = () => true, settings = {}, clearMeasurementOnStop = false,
   sa818Devices, sa818Readback, beforeSa818Program, beforeTransmitGain, beforeReference, beforeSignaling, beforeKeepalive,
-  leaseSeconds = 60, onSessionRead, talkButton, dtmfDeemphasis, portIdentity = {} } = {}) {
+  leaseSeconds = 60, onSessionRead, talkButton, dtmfDeemphasis, ctcssPeak = () => 2400, portIdentity = {} } = {}) {
   const writes = [];
   let state = { save_state: 'idle', settings: { multiport, tone_output: 'shared', capture_gain: 500, tx_a_gain: 500, tx_b_gain: 500, ...settings },
     interface: radio, observations: {}, lease_seconds: leaseSeconds, reference_heartbeat_seconds: 6,
@@ -99,6 +99,10 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
       if (dtmfDeemphasis && ['dtmf', 'dtmf_full'].includes(state.result?.kind)) {
         state.observations = { ...state.observations, ...dtmfDeemphasis() };
       }
+      if (state.result?.kind === 'ctcss') {
+        const peak = ctcssPeak();
+        state.observations = { ...state.observations, ctcss_detected: peak > 0, ctcss_decoder_peak_codes: peak };
+      }
       return route.fulfill({ headers: { ETag: etag() },
         json: url.pathname === commissioning ? { interfaces: interfaces(), multiport, site_mode_writable: siteModeWritable,
           _links: { self: link(commissioning) } } : state });
@@ -155,7 +159,6 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
       if (body.kind === 'cos') state.observations = { ...state.observations, cos: state.settings.cos_inverted };
       if (body.kind === 'voice') state.observations = { ...state.observations,
         voice_lufs: -23, voice_rms_dbfs: -24, voice_peak_dbfs: -10.5 };
-      if (body.kind === 'ctcss') state.observations = { ...state.observations, ctcss_detected: true, ctcss_decoder_peak_codes: 2400 };
     }
     if (body.action === 'test') state = { ...state, observations: { ...state.observations, ptt_requested: true, physical_ptt: feedback() } };
     if (body.action === 'stop') state = { ...state, ...(clearMeasurementOnStop && { result: undefined }),
@@ -895,8 +898,9 @@ test('commissioning reports the controller’s de-emphasis decision only during 
 test('commissioning calibrates independent CTCSS and recovers the exact saved port before activation', async ({ page }) => {
   let active = false;
   let ctcss = { state: 'needs_verification', prompt: 'unkey_radio' };
+  let decoderPeak = 0;
   const { dialog, writes } = await installCommissioning(page, { malformedSave: true, isActive: () => active,
-    portIdentity: null, progress: kind => kind === 'ctcss' ? ctcss : undefined });
+    ctcssPeak: () => decoderPeak, portIdentity: null, progress: kind => kind === 'ctcss' ? ctcss : undefined });
   const next = dialog.getByRole('button', { name: 'Next', exact: true });
   await dialog.getByLabel('Callsign', { exact: true }).fill('N0CALL/R');
   await expect(dialog.getByLabel('Port display name', { exact: true })).toHaveValue('N0CALL/R');
@@ -930,12 +934,24 @@ test('commissioning calibrates independent CTCSS and recovers the exact saved po
   await expect(dialog.getByText(/Decoded keys.*1 A D \*/)).toBeVisible();
   await next.click();
   await expect(dialog.getByRole('heading', { name: 'Receive CTCSS calibration' })).toBeFocused();
+  const meter = dialog.locator('.setup-observations > div').filter({ hasText: 'CTCSS decoder peak' }).locator('dd');
+  await expect(meter).toHaveText('Unavailable');
+  await expect(dialog.getByText(/Aim for a decoder peak of −22\.7 dBFS/)).toBeVisible();
   await check.click();
   await expect(dialog.getByText('Release the test radio’s push-to-talk now.', { exact: true })).toBeVisible();
+  await expect(meter).toContainText(/[-−]∞\u2069? dBFS/);
+  decoderPeak = 2400;
+  await expect(meter).toContainText(/[-−]22\.7\u2069? dBFS/);
+  await expect(dialog.getByText(/PCM codes/)).toHaveCount(0);
   ctcss = { state: 'passed', prompt: null };
   await expect(dialog.getByText('Verified', { exact: true })).toBeVisible();
   await next.click();
   await expect(dialog.getByRole('heading', { name: 'Set transmit signaling level' })).toBeFocused();
+  const ctcssGuidance = dialog.getByText(/3\.6 kHz combined peak deviation/);
+  await expect(ctcssGuidance).toContainText('1 kHz reference at −10.5 dBFS peak');
+  await expect(ctcssGuidance).toContainText('3.0 kHz reference plus 0.6 kHz CTCSS');
+  await expect(ctcssGuidance).toContainText('reliably decodes CTCSS over several key-ups');
+  await expect(dialog.getByRole('slider', { name: /^Encoder output level/ })).toHaveValue('-24.5');
   await expect(dialog.getByRole('slider', { name: /^Interface output gain \(B\)/ })).toBeVisible();
   await expect(dialog.getByRole('slider', { name: /^Interface output gain \(A\)/ })).toHaveCount(0);
   await expect(dialog.getByRole('spinbutton')).toHaveCount(0);
@@ -964,6 +980,33 @@ test('commissioning calibrates independent CTCSS and recovers the exact saved po
   expect(writes.find(({ body }) => body?.settings?.rx_ctcss_hz)?.body.settings).toMatchObject({
     rx_ctcss_hz: 100, tx_ctcss_hz: 123, rx_ctcss_source: 'dsp',
   });
+  expect(writes.some(({ body }) => body?.settings?.tx_signaling_level_dbfs != null)).toBe(false);
+});
+
+test('commissioning preserves the controller-provided CTCSS level while explaining the shared preview limit', async ({ page }) => {
+  const { dialog, writes } = await installCommissioning(page, { settings: { tx_signaling_level_dbfs: -2 } });
+  const next = dialog.getByRole('button', { name: 'Next', exact: true });
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  await next.click();
+  await dialog.getByRole('combobox', { name: 'Squelch type', exact: true }).selectOption('ctcss');
+  const transmit = dialog.getByRole('group', { name: 'Transmit signaling', exact: true });
+  await transmit.getByRole('checkbox', { name: 'Send signaling on transmit' }).check();
+  await transmit.getByRole('combobox', { name: 'CTCSS frequency (Hz)', exact: true }).selectOption('100');
+  await next.click();
+  await next.click();
+  await next.click();
+  await expect(dialog.getByRole('heading', { name: 'Set transmit signaling level' })).toBeFocused();
+  const encoder = dialog.getByRole('slider', { name: /^Encoder output level/ });
+  const limit = dialog.getByRole('status').filter({ hasText: 'limits the CTCSS tone to −3.1 dBFS' });
+  const signaling = dialog.getByRole('button', { name: 'Test transmit signaling', exact: true });
+  await expect(encoder).toHaveValue('-2');
+  await expect(limit).toHaveCount(0);
+  await signaling.click();
+  await expect(limit).toBeVisible();
+  await expect(encoder).toHaveValue('-2');
+  await signaling.click();
+  await expect(limit).toHaveCount(0);
+  expect(writes.some(({ body }) => body?.settings?.tx_signaling_level_dbfs != null)).toBe(false);
 });
 
 test('commissioning stays on the current screen until physical PTT is released', async ({ page }) => {
@@ -1038,6 +1081,9 @@ test('commissioning tests transmit-only DCS from the keyboard with live signalin
   });
   const toggle = dialog.getByRole('button', { name: 'Test transmit signaling', exact: true });
   const encoder = dialog.getByRole('slider', { name: /^Encoder output level/ });
+  await expect(dialog.getByText(/configured tone or code with program audio muted/)).toBeVisible();
+  await expect(dialog.getByText(/combined peak deviation/)).toHaveCount(0);
+  await expect(encoder).toHaveValue('-20');
   const splitGain = dialog.getByRole('slider', { name: /^Interface output gain \(B\)/ });
   const firstTestWrite = writes.length;
   const relevantWrites = () => writes.slice(firstTestWrite);

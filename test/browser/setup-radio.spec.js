@@ -29,11 +29,13 @@ const shariPreset = { id: 'shari', name: 'SHARI / SA818', description: 'Factory 
 async function installCommissioning(page, { interfaces = () => [radio], multiport = true, siteModeWritable = true, malformedSave = false, phonePatch = false,
   isActive = () => true, refuseStop = () => false, noiseState = () => 'passed', conflict, progress = () => undefined,
   transmitFailure = () => false, feedback = () => true, settings = {}, clearMeasurementOnStop = false,
-  sa818Devices, beforeSa818Program, beforeTransmitGain } = {}) {
+  sa818Devices, sa818Readback, beforeSa818Program, beforeTransmitGain, beforeReference, beforeKeepalive, leaseSeconds = 60,
+  talkButton, dtmfDeemphasis } = {}) {
   const writes = [];
   let state = { save_state: 'idle', settings: { multiport, tone_output: 'shared', capture_gain: 500, tx_a_gain: 500, tx_b_gain: 500, ...settings },
-    interface: radio, observations: {}, lease_seconds: 60, reference_heartbeat_seconds: 6,
+    interface: radio, observations: {}, lease_seconds: leaseSeconds, reference_heartbeat_seconds: 6,
     ...(sa818Devices && { sa818_devices: sa818Devices, sa818_channel: null }),
+    ...(sa818Readback && { sa818_readback: null, sa818_read_status: 'idle' }),
     _links: { self: link(session) } };
   let revision = 1;
   const etag = () => '"session-' + revision + '"';
@@ -92,6 +94,10 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
     if (method === 'GET') {
       if (state.result?.kind === 'noise') state.result = { ...state.result, state: noiseState() };
       if (state.result) state.result = { ...state.result, ...progress(state.result.kind) };
+      if (talkButton) state.observations = { ...state.observations, cos: talkButton() !== Boolean(state.settings.cos_inverted) };
+      if (dtmfDeemphasis && ['dtmf', 'dtmf_full'].includes(state.result?.kind)) {
+        state.observations = { ...state.observations, ...dtmfDeemphasis() };
+      }
       return route.fulfill({ headers: { ETag: etag() },
         json: url.pathname === commissioning ? { interfaces: interfaces(), multiport, site_mode_writable: siteModeWritable,
           _links: { self: link(commissioning) } } : state });
@@ -103,6 +109,8 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
     const action = url.pathname === commissioning ? 'acquire' : body?.action;
     if (conflict && conflict.action === action) return route.fulfill({ status: 409, json: { error: 'conflict' } });
     if (action === 'test' && transmitFailure()) return route.fulfill({ status: 503, json: { error: 'unavailable' } });
+    if (body?.action === 'test' && body.signal === 'reference') await beforeReference?.();
+    if (body?.action === 'keepalive') await beforeKeepalive?.();
     if (body?.action !== 'keepalive') revision++;
     if (method === 'DELETE') return route.fulfill({ status: 204 });
     if (url.pathname === commissioning) {
@@ -111,12 +119,21 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
         const preset = state.interface.presets.find(item => item.id === body.preset);
         state.interface = { ...state.interface, selected_preset: preset.id };
         if (preset.prefer_hardware_cos) state.settings = { ...state.settings, cos_source: 'hardware', cos_inverted: true };
+        if (preset.radioless) state.settings = { ...state.settings, mode: 'simplex', tone_family: 'none', cos_source: 'hardware' };
       }
       return route.fulfill({ status: 201, headers: { Location: session, ETag: etag() }, json: state });
     }
     if (body.action === 'program_sa818') {
       await beforeSa818Program?.();
-      state = { ...state, sa818_channel: body.channel };
+      state = { ...state, sa818_channel: body.channel, sa818_readback: null, sa818_read_status: 'idle' };
+    }
+    if (body.action === 'read_sa818') {
+      const channel = sa818Readback?.(body.device);
+      state = { ...state, sa818_readback: channel ?? null, sa818_read_status: channel ? 'verified' : 'unavailable' };
+    }
+    if (body.action === 'use_sa818') {
+      expect(state.sa818_readback?.device).toBe(body.device);
+      state = { ...state, sa818_channel: state.sa818_readback };
     }
     if (body.action === 'settings') {
       if (body.settings.tx_a_gain != null || body.settings.tx_b_gain != null) await beforeTransmitGain?.(body.settings);
@@ -157,12 +174,12 @@ test('commissioning confirms shared USB wiring and programs SHARI frequency befo
   const acknowledge = Promise.withResolvers();
   const device = '/dev/serial/by-path/fixture-sa818';
   const { dialog, writes } = await installCommissioning(page, {
-    sa818Devices: [device], beforeSa818Program: () => acknowledge.promise,
+    sa818Devices: [device], sa818Readback: () => undefined, beforeSa818Program: () => acknowledge.promise,
     progress: kind => kind === 'squelch' ? { state: 'needs_verification' } : undefined,
     interfaces: () => [{ ...radio, presets: [standardPreset, shariPreset],
       usb_identity: { vendor_id: '0d8c', product_id: '0013', manufacturer: 'C-Media', product: 'USB Audio Device' },
       capabilities: { ...radio.capabilities, external_ctcss: false } }],
-    settings: { rx_ctcss_inverted: false, rx_ctcss_source: 'dsp', rx_ctcss_hz: 100 },
+    settings: { rx_ctcss_inverted: false, rx_ctcss_source: 'dsp', rx_ctcss_hz: 100, tx_preemphasis: false },
   });
   await expect(dialog.getByText(/0d8c:0013/)).toBeVisible();
   const setup = dialog.getByRole('button', { name: 'Test interface', exact: true });
@@ -179,17 +196,21 @@ test('commissioning confirms shared USB wiring and programs SHARI frequency befo
   const frequency = dialog.getByLabel('Node receive frequency (MHz)', { exact: true });
   const offset = dialog.getByLabel('Transmit offset (MHz)', { exact: true });
   const program = dialog.getByRole('button', { name: 'Program radio', exact: true });
+  const useExisting = dialog.getByRole('button', { name: 'Use programmed frequencies', exact: true });
   const tests = () => writes.filter(({ body }) => ['measure', 'test'].includes(body?.action));
   await expect(live).toHaveCount(0);
   await expect(next).toBeDisabled();
   await expect(program).toBeDisabled();
+  await expect(dialog.getByText(/read did not return the programmed frequencies/)).toBeVisible();
+  await expect(useExisting).toBeDisabled();
+  expect(writes.find(({ body }) => body?.action === 'read_sa818')?.body).toEqual({ action: 'read_sa818', device });
   expect(tests()).toEqual([]);
   await frequency.fill('446.0000');
   await offset.fill('-5.0000');
   await expect(dialog.getByText(/Node transmit frequency.*441\.0000.*MHz/)).toBeVisible();
   const programmingPort = dialog.getByRole('combobox', { name: /Radio programming port/ });
-  await expect(programmingPort).toBeEnabled();
-  await programmingPort.selectOption(device);
+  await expect(programmingPort).toHaveValue(device);
+  await expect(useExisting).toBeDisabled();
   try {
     await program.click();
     await expect.poll(() => writes.find(({ body }) => body?.action === 'program_sa818')?.body.channel).toEqual({
@@ -206,6 +227,8 @@ test('commissioning confirms shared USB wiring and programs SHARI frequency befo
   await expect(frequency).toBeDisabled();
   await expect(offset).toBeDisabled();
   await expect(live).toContainText('Active low (inverted)');
+  await expect(dialog.getByLabel('Apply transmit pre-emphasis')).toBeChecked();
+  await expect(dialog.getByLabel('Apply receive de-emphasis')).toBeChecked();
   await next.click();
   expect(writes.filter(({ body }) => body?.action === 'measure').map(({ body }) => body.kind)).toEqual(['noise', 'squelch', 'cos']);
   await dialog.getByLabel('Squelch type').selectOption('ctcss');
@@ -216,6 +239,32 @@ test('commissioning confirms shared USB wiring and programs SHARI frequency befo
   await dialog.getByLabel('Callsign', { exact: true }).fill('N0TEST');
   await next.click();
   await expect(dialog.getByText(/If the receiver requires a CTCSS or DCS tone, use that tone on the test radio/)).toBeVisible();
+});
+
+test('commissioning uses only verified SA818 readback to accept the existing frequencies', async ({ page }) => {
+  const device = '/dev/serial/by-path/fixture-sa818';
+  const channel = { device, rx_hz: 446_000_000, offset_hz: -5_000_000,
+    bandwidth: 'narrow', squelch: 2, rx_tone: '0012', tx_tone: '0000' };
+  const { dialog, writes } = await installCommissioning(page, {
+    sa818Devices: [device], sa818Readback: selected => selected === device ? channel : undefined,
+    interfaces: () => [{ ...radio, presets: [shariPreset], recommended_preset: shariPreset.id }],
+  });
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  const useExisting = dialog.getByRole('button', { name: 'Use programmed frequencies', exact: true });
+  const frequency = dialog.getByRole('textbox', { name: 'Node receive frequency (MHz)', exact: true });
+  const next = dialog.getByRole('button', { name: 'Next', exact: true });
+  await expect(useExisting).toBeEnabled();
+  await expect(next).toBeDisabled();
+  await expect(frequency).toHaveValue('446.0000');
+  expect(writes.filter(({ body }) => ['read_sa818', 'measure', 'test'].includes(body?.action)).map(({ body }) => body))
+    .toEqual([{ action: 'read_sa818', device }]);
+  await frequency.fill('442.0000');
+  await useExisting.click();
+  await expect(dialog.getByText('Existing frequencies confirmed for testing.')).toBeVisible();
+  await expect(frequency).toHaveValue('446.0000');
+  await expect.poll(() => writes.find(({ body }) => body?.action === 'measure')?.body.kind).toBe('noise');
+  expect(writes.filter(({ body }) => ['use_sa818', 'program_sa818'].includes(body?.action)).map(({ body }) => body))
+    .toEqual([{ action: 'use_sa818', device }]);
 });
 
 test('commissioning labels a recommended wiring profile without acquiring it until Test interface', async ({ page }) => {
@@ -232,6 +281,84 @@ test('commissioning labels a recommended wiring profile without acquiring it unt
   await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
   await expect(dialog.getByText(/Confirmed wiring profile.*Standard USB interface/)).toBeVisible();
   expect(writes[0].body).toEqual({ interface_id: 'usb1', preset: 'standard_usb' });
+});
+
+test('commissioning tests a radio-less talk button, speaker, and microphone without radio controls', async ({ page }) => {
+  const allScan = { id: 'all_scan_radioless', name: 'AllScan UCI120 / ANR100 (radio-less)', radioless: true };
+  let talkInputHigh = false;
+  let voice = { state: 'waiting', prompt: 'key_radio' };
+  const { dialog, writes } = await installCommissioning(page, {
+    interfaces: () => [{ ...radio, presets: [allScan, standardPreset], capabilities: { ...radio.capabilities,
+      ptt: false, dsp_squelch: false, dsp_ctcss: false, dcs: false } }],
+    feedback: () => null,
+    talkButton: () => talkInputHigh,
+    progress: kind => kind === 'voice' ? voice : undefined,
+    settings: { cos_inverted: false, tx_preemphasis: false, rx_gain_db: 0 },
+  });
+  await dialog.getByRole('combobox', { name: 'Interface wiring profile' }).selectOption(allScan.id);
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  expect(writes[0].body).toEqual({ interface_id: 'usb1', preset: allScan.id });
+  const talk = dialog.getByRole('group', { name: 'Talk button', exact: true });
+  await expect(talk.getByText('Released', { exact: true })).toBeVisible();
+  talkInputHigh = true;
+  await expect(talk.getByText('Pressed', { exact: true })).toBeVisible();
+  await talk.getByRole('checkbox', { name: 'Invert talk button polarity' }).check();
+  await talk.getByRole('button', { name: 'Apply interface adjustments', exact: true }).click();
+  await expect(talk.getByText('Released', { exact: true })).toBeVisible();
+  expect(writes.find(({ body }) => body?.settings?.cos_inverted)?.body.settings).toEqual({ cos_inverted: true });
+  await expect(dialog.getByLabel('Apply transmit pre-emphasis')).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: 'Test transmit', exact: true })).toHaveCount(0);
+  await expect(dialog.getByText(/service monitor|Live receive qualification/i)).toHaveCount(0);
+  expect(writes.some(({ body }) => body?.action === 'measure')).toBe(false);
+
+  const speaker = dialog.getByRole('button', { name: 'Test speaker', exact: true });
+  await speaker.focus();
+  await page.keyboard.press('Space');
+  await expect(speaker).toHaveAttribute('aria-pressed', 'true');
+  await expect(dialog.getByRole('status').filter({ hasText: 'Speaker test playing.' })).toBeVisible();
+  const speakerGain = dialog.getByRole('slider', { name: /^Speaker gain/ });
+  await speakerGain.press('ArrowRight');
+  await expect.poll(() => writes.find(({ body }) => body?.settings?.tx_a_gain === 501)?.body.settings)
+    .toEqual({ tx_a_gain: 501 });
+  await speaker.focus();
+  await page.keyboard.press('Space');
+  await expect(speaker).toHaveAttribute('aria-pressed', 'false');
+  await expect(speaker).toBeFocused();
+  await expect(dialog.getByRole('status').filter({ hasText: 'Speaker test stopped.' })).toBeVisible();
+
+  const next = dialog.getByRole('button', { name: 'Next', exact: true });
+  await next.click();
+  await expect(dialog.getByRole('heading', { name: 'Configure the port' })).toBeFocused();
+  await expect(dialog.getByRole('combobox', { name: 'Radio operation' })).toHaveCount(0);
+  await expect(dialog.getByRole('combobox', { name: 'Squelch type' })).toHaveCount(0);
+  await expect(dialog.getByText(/check the receive and transmit frequencies/i)).toHaveCount(0);
+  await dialog.getByRole('textbox', { name: 'Callsign', exact: true }).fill('N0CALL');
+  await dialog.getByRole('textbox', { name: 'Port display name', exact: true }).fill('Club desk');
+  await next.click();
+  await expect(dialog.getByRole('heading', { name: 'Microphone calibration' })).toBeFocused();
+  const microphoneInput = dialog.getByRole('slider', { name: /^Microphone input level/ });
+  await microphoneInput.press('ArrowLeft');
+  await expect(microphoneInput).toHaveValue('499');
+  await expect(dialog.getByRole('slider', { name: /^Microphone gain/ })).toBeEnabled();
+  await dialog.getByRole('button', { name: 'Start check', exact: true }).click();
+  await expect(dialog.getByText('Press and hold the talk button.', { exact: true })).toBeVisible();
+  const inputWrite = writes.findIndex(({ body }) => body?.settings?.capture_gain === 499);
+  expect(inputWrite).toBeGreaterThan(-1);
+  expect(writes.findIndex(({ body }) => body?.kind === 'voice')).toBeGreaterThan(inputWrite);
+  voice = { state: 'running', prompt: 'record_voice' };
+  await expect(dialog.getByText('Speak normally while holding the talk button.', { exact: true })).toBeVisible();
+  voice = { state: 'passed' };
+  await expect(dialog.getByText('Verified', { exact: true })).toBeVisible();
+  await next.click();
+  await expect(dialog.getByRole('heading', { name: 'Review and save the port' })).toBeFocused();
+  await expect(dialog.getByRole('listitem')).toHaveText(['Microphone calibration · Verified', 'Speaker test · Run']);
+  await expect(dialog.getByRole('button', { name: /test|verify|check/i })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Save port', exact: true }).click();
+  await expect(dialog.getByText('Port settings are active.', { exact: true })).toBeVisible();
+  expect(writes.filter(({ body }) => body?.action === 'measure').map(({ body }) => body.kind)).toEqual(['voice']);
+  expect(writes.filter(({ body }) => body?.action === 'test').map(({ body }) => body.signal)).toEqual(['reference']);
+  expect(writes.find(({ body }) => body?.settings?.name === 'Club desk')?.body.settings).toMatchObject({ callsign: 'N0CALL' });
+  expect(writes.filter(({ body }) => body?.action === 'save')).toHaveLength(1);
 });
 
 test('commissioning explains a separate control path without acquiring or showing a claimed interface', async ({ page }) => {
@@ -301,6 +428,29 @@ test('commissioning rescans a new site with no discovered radio and shows separa
   await expect(dialog.getByRole('option', { name: /USB radio interface.*5678/i })).toBeAttached();
   await dialog.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(dialog.getByRole('radio', { name: 'Multiple ports', exact: true })).toBeChecked();
+});
+
+test('commissioning guides a network M1KE without claiming a USB interface', async ({ page }) => {
+  const { dialog, writes } = await installCommissioning(page, { interfaces: () => [] });
+  await dialog.getByRole('radio', { name: 'Single port', exact: true }).check();
+  await dialog.getByRole('button', { name: 'Next', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Set up a SharkRF M1KE' }).click();
+  await expect(dialog.getByRole('heading', { name: 'Connect your M1KE' })).toBeFocused();
+  await expect(dialog.getByText(/enable Register as a node/)).toBeVisible();
+  await dialog.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'Set M1KE microphone and speaker levels' })).toBeFocused();
+  await expect(dialog.getByRole('link', { name: 'M1KE microphone settings' })).toBeVisible();
+  await expect(dialog.getByRole('link', { name: 'M1KE speaker volume' })).toBeVisible();
+  await expect(dialog.getByText(/squelch|CTCSS|DCS|service monitor/i)).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'Connect your M1KE' })).toBeFocused();
+  await dialog.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'Choose and test a radio interface' })).toBeFocused();
+  await dialog.getByRole('button', { name: 'Set up a SharkRF M1KE' }).click();
+  await dialog.getByRole('button', { name: 'Next', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  expect(writes).toEqual([]);
 });
 
 test('commissioning preserves the site mode when the operator cannot change it', async ({ page }) => {
@@ -428,7 +578,7 @@ test('commissioning explains a refused PTT test and does not claim physical feed
 });
 
 test('commissioning locks verified DSP and noise controls across Back', async ({ page }) => {
-  const { dialog } = await installCommissioning(page, {
+  const { dialog, writes } = await installCommissioning(page, {
     settings: { squelch_level: 430, cos_source: 'dsp' }, clearMeasurementOnStop: true,
   });
   const receiver = dialog.getByRole('combobox', { name: 'Receive qualifier', exact: true });
@@ -437,6 +587,8 @@ test('commissioning locks verified DSP and noise controls across Back', async ({
   const dsp = dialog.getByRole('button', { name: 'Check DSP squelch', exact: true });
   await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
   await expect(dialog.getByText('DSP squelch set and verified.')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Test transmit', exact: true })).toBeEnabled();
+  expect(writes.filter(({ body }) => body?.action === 'measure').map(({ body }) => body.kind)).toEqual(['noise', 'squelch']);
   for (const field of [carrier, noise, dsp, receiver, dialog.getByLabel('Apply receive de-emphasis'),
     dialog.getByRole('slider', { name: /^Hardware capture gain/ })]) await expect(field).toBeDisabled();
   await expect(dialog.getByText('DSP squelch does not use hardware COS polarity.')).toHaveCount(0);
@@ -446,6 +598,63 @@ test('commissioning locks verified DSP and noise controls across Back', async ({
   await expect(carrier).toBeDisabled();
   await expect(noise).toBeDisabled();
   await expect(dialog.getByText('DSP squelch set and verified.')).toBeVisible();
+});
+
+test('commissioning retains port name focus while a lease keepalive is pending', async ({ page }) => {
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let hold = false;
+  const { dialog } = await installCommissioning(page, {
+    leaseSeconds: 3,
+    beforeKeepalive: () => {
+      if (!hold) return;
+      entered.resolve();
+      return release.promise;
+    },
+  });
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Next', exact: true }).click();
+  const name = dialog.getByRole('textbox', { name: 'Port display name', exact: true });
+  await name.fill('North');
+  hold = true;
+  try {
+    await entered.promise;
+    await expect(dialog.locator('.radio-setup')).toHaveAttribute('aria-busy', 'true');
+    await page.keyboard.type(' repeater');
+    await expect(name).toBeFocused();
+    await expect(name).toHaveValue('North repeater');
+  } finally {
+    hold = false;
+    release.resolve();
+  }
+});
+
+test('commissioning keeps the transmit toggle focused until the test starts and after it stops', async ({ page }) => {
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const { dialog, writes } = await installCommissioning(page, {
+    beforeReference: () => {
+      entered.resolve();
+      return release.promise;
+    },
+  });
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  const transmit = dialog.getByRole('button', { name: 'Test transmit', exact: true });
+  await expect(transmit).toBeEnabled();
+  await transmit.focus();
+  try {
+    await page.keyboard.press('Space');
+    await entered.promise;
+    await expect(dialog.locator('.radio-setup')).toHaveAttribute('aria-busy', 'true');
+    await expect(transmit).toBeFocused();
+  } finally {
+    release.resolve();
+  }
+  await expect(transmit).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Space');
+  await expect(transmit).toHaveAttribute('aria-pressed', 'false');
+  await expect(transmit).toBeFocused();
+  expect(writes.filter(({ body }) => body?.action === 'test').map(({ body }) => body.signal)).toEqual(['reference']);
 });
 
 test('commissioning toggles the reference, updates gain while keyed, and gives stopping priority', async ({ page }) => {
@@ -491,7 +700,7 @@ test('commissioning toggles the reference, updates gain while keyed, and gives s
     .map(({ body }) => body.settings.tx_a_gain)).toEqual([501, 502, 503]);
 });
 
-test('commissioning runs noise, DSP squelch, and carrier detect before offering the transmit reference', async ({ page }) => {
+test('commissioning runs carrier detect after filtered noise makes DSP squelch unsuitable', async ({ page }) => {
   let squelch = 'running';
   let cos = 'running';
   const { dialog, writes } = await installCommissioning(page, { settings: { squelch_level: 430 }, progress: kind => {
@@ -503,14 +712,11 @@ test('commissioning runs noise, DSP squelch, and carrier detect before offering 
   await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
   await expect.poll(probes).toEqual(['noise', 'squelch']);
   await expect(transmit).toHaveCount(0);
-  squelch = 'passed';
+  squelch = 'not_applicable';
   await expect.poll(probes).toEqual(['noise', 'squelch', 'cos']);
-  await expect(dialog.getByLabel('Apply receive de-emphasis')).toBeChecked();
-  await expect(dialog.getByRole('status').getByText('DSP squelch set and verified.')).toBeVisible();
   await expect(transmit).toHaveCount(0);
   cos = 'passed';
   await expect(transmit).toBeEnabled();
-  await expect(dialog.getByRole('combobox', { name: 'Receive qualifier' })).toHaveValue('dsp');
   expect(writes.some(({ body }) => body?.action === 'test')).toBe(false);
 });
 
@@ -566,6 +772,44 @@ test('commissioning stages separate tone wiring and tests the other voice DAC', 
     .toBeGreaterThan(writes.findIndex(({ body }) => body?.settings?.tone_output === 'a'));
 });
 
+test('commissioning reports the controller’s de-emphasis decision only during DTMF calibration', async ({ page }) => {
+  let decision;
+  let changed = false;
+  const { dialog, writes } = await installCommissioning(page, {
+    dtmfDeemphasis: () => ({ dtmf_deemphasis: decision, dtmf_deemphasis_changed: changed }),
+  });
+  const next = dialog.getByRole('button', { name: 'Next', exact: true });
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  await next.click();
+  await dialog.getByRole('textbox', { name: 'Callsign', exact: true }).fill('N0CALL');
+  await next.click();
+  await expect(dialog.getByRole('heading', { name: 'Receive voice calibration' })).toBeFocused();
+  await dialog.getByRole('button', { name: 'Start check', exact: true }).click();
+  await expect(dialog.getByText('Verified', { exact: true })).toBeVisible();
+  await next.click();
+  await expect(dialog.getByRole('heading', { name: 'DTMF calibration', exact: true })).toBeFocused();
+  await dialog.getByRole('button', { name: 'Start check', exact: true }).click();
+  await expect(dialog.getByText(/Decoded keys.*1 A D \*/)).toBeVisible();
+  const receipt = dialog.getByRole('status').filter({ hasText: /de-emphasis|de-emphasized/ });
+  await expect(receipt).toHaveCount(0);
+  for (const [reported, displayed] of [
+    ['enabled', 'Receive de-emphasis enabled.'],
+    ['already_deemphasized', 'Receiver audio is already de-emphasized.'],
+    ['inconclusive', 'Receive de-emphasis needs verification.'],
+  ]) {
+    decision = reported;
+    await expect(receipt).toHaveText(displayed);
+  }
+  decision = 'enabled';
+  changed = true;
+  await expect(dialog.getByText(/Go back to repeat the voice check/)).toBeVisible();
+  await next.click();
+  await expect(dialog.getByRole('heading', { name: 'Review and save the port' })).toBeFocused();
+  await expect(receipt).toHaveCount(0);
+  await expect(dialog.getByRole('listitem').filter({ hasText: 'Voice calibration' })).toContainText('Needs verification');
+  expect(writes.filter(({ body }) => body?.action === 'measure' && body?.kind === 'dtmf')).toHaveLength(1);
+});
+
 test('commissioning calibrates independent CTCSS and recovers the exact saved port before activation', async ({ page }) => {
   let active = false;
   const { dialog, writes } = await installCommissioning(page, { malformedSave: true, isActive: () => active });
@@ -611,19 +855,12 @@ test('commissioning calibrates independent CTCSS and recovers the exact saved po
   await expect(dialog.getByRole('button', { name: 'Apply levels', exact: true })).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Test transmit signaling' }).click();
   await next.click();
-  const verifyTx = dialog.getByRole('button', { name: 'Verify transmit', exact: true });
-  const verifyRx = dialog.getByRole('button', { name: 'Verify receive', exact: true });
-  const confirmedTx = dialog.getByRole('checkbox', { name: 'I heard the transmission on the monitoring radio', exact: true });
-  await verifyTx.click();
-  await confirmedTx.check();
-  await expect(dialog.getByRole('listitem').filter({ hasText: /Controlled transmit.*Verified/ })).toBeVisible();
-  await expect(confirmedTx).toBeDisabled();
-  const stop = dialog.getByRole('button', { name: 'Stop test', exact: true });
-  await expect(stop).toBeEnabled();
-  await stop.click();
-  await expect(verifyTx).toBeDisabled();
-  await verifyRx.click();
-  await expect(verifyRx).toBeDisabled();
+  await expect(dialog.getByRole('heading', { name: 'Review and save the port' })).toBeFocused();
+  await expect(dialog.getByRole('listitem').filter({ hasText: /Receiver noise.*Verified/ })).toBeVisible();
+  await expect(dialog.getByRole('listitem').filter({ hasText: /Receive CTCSS calibration.*Verified/ })).toBeVisible();
+  await expect(dialog.getByRole('listitem').filter({ hasText: /Transmit signaling test.*Run/ })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: /verify|start check|stop test/i })).toHaveCount(0);
+  await expect(dialog.getByRole('slider')).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Save port', exact: true }).click();
   await expect(dialog.getByText('Activation pending.', { exact: true })).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Save port', exact: true })).toHaveCount(0);

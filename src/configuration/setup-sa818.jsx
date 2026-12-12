@@ -27,16 +27,23 @@ function Tone({ label, value, change, t }) {
   </div>;
 }
 
-export function Sa818Setup({ active, detected, devices, reading, manualChannel, uncertain, busy, select, program, useExisting, t }) {
-  const initial = reading ?? manualChannel;
-  const [frequency, setFrequency] = useState(initial ? mhz(initial.rx_hz) : '');
-  const [offset, setOffset] = useState(initial ? mhz(initial.offset_hz) : '0');
-  const [device, setDevice] = useState(initial?.device ?? '');
-  const [bandwidth, setBandwidth] = useState(initial?.bandwidth ?? 'wide');
-  const [squelch, setSquelch] = useState(initial?.squelch ?? 4);
-  const [rxTone, setRxTone] = useState(initial?.rx_tone ?? '0000');
-  const [txTone, setTxTone] = useState(initial?.tx_tone ?? '0000');
-  const confirmed = reading ?? manualChannel;
+export function Sa818Setup({ active, detected, devices, reading, readback, readbackStatus, uncertain, busy,
+  select, read, program, useExisting, t }) {
+  const [selected, setSelected] = useState('');
+  const [edits, setEdits] = useState({});
+  const device = reading?.device ?? (devices.length === 1 ? devices[0] : selected);
+  const verified = Boolean(device && readbackStatus === 'verified' && readback?.device === device);
+  const defaults = reading ?? (verified ? readback : undefined);
+  const { frequency, offset, bandwidth, squelch, rxTone, txTone } = {
+    frequency: defaults ? mhz(defaults.rx_hz) : '',
+    offset: defaults ? mhz(defaults.offset_hz) : '0',
+    bandwidth: defaults?.bandwidth ?? 'wide',
+    squelch: defaults?.squelch ?? 4,
+    rxTone: defaults?.rx_tone ?? '0000',
+    txTone: defaults?.tx_tone ?? '0000',
+    ...(!reading && edits),
+  };
+  const edit = (key, value) => setEdits(current => ({ ...current, [key]: value }));
   const rx = Math.round(Number(frequency) * 1_000_000);
   const delta = Math.round(Number(offset) * 1_000_000);
   const tx = rx + delta;
@@ -46,43 +53,50 @@ export function Sa818Setup({ active, detected, devices, reading, manualChannel, 
 
   return <fieldset>
     <legend>{t('config-radio-setup-sa818-frequencies')}</legend>
-    {!detected && <label><input type="checkbox" checked={active} disabled={busy || Boolean(confirmed) || uncertain}
+    {!detected && <label><input type="checkbox" checked={active} disabled={busy || Boolean(reading) || uncertain}
       onChange={event => select(event.target.checked)} />{t('config-radio-setup-sa818-use-radio')}</label>}
     {active && <>
-      <fieldset disabled={busy || Boolean(confirmed)}>
+      <fieldset disabled={busy || Boolean(reading)}>
         <legend>{t('config-radio-setup-sa818-channel')}</legend>
+        {devices.length > 0 && <label>{t('config-radio-setup-sa818-serial')}{' '}<select value={device}
+          onChange={event => setSelected(event.target.value)}>
+          <option value="">{t('config-choose')}</option>
+          {devices.map(path => <option key={path} value={path}>{path}</option>)}
+        </select></label>}
+        {devices.length > 0 && readbackStatus != null && <button type="button" disabled={!devices.includes(device)}
+          onClick={() => read(device)}>{t('config-radio-setup-sa818-read')}</button>}{' '}
+        <button type="button" disabled={!verified || !devices.includes(device) || uncertain}
+          onClick={() => useExisting(device)}>{t('config-radio-setup-sa818-existing')}</button>
+        {verified && !reading && <p role="status">{t('config-radio-setup-sa818-read-verified', {
+          receive: mhz(readback.rx_hz), transmit: mhz(readback.rx_hz + readback.offset_hz),
+        })}</p>}
+        {readbackStatus === 'unavailable' && !reading && <p role="status">{t('config-radio-setup-sa818-read-unavailable')}</p>}
         <label>{t('config-radio-setup-sa818-rx')}{' '}<input type="text" inputMode="decimal" value={frequency}
-          onChange={event => setFrequency(event.target.value)} /></label>
+          onChange={event => edit('frequency', event.target.value)} /></label>
         <label>{t('config-radio-setup-sa818-offset')}{' '}<input type="text" inputMode="decimal" value={offset}
-          onChange={event => setOffset(event.target.value)} /></label>
+          onChange={event => edit('offset', event.target.value)} /></label>
         <p>{valid ? t('config-radio-setup-sa818-tx', { frequency: mhz(tx) }) : t('config-radio-setup-sa818-band-help')}</p>
         {devices.length > 0 && <>
-          <label>{t('config-radio-setup-sa818-serial')}{' '}<select value={device}
-            onChange={event => setDevice(event.target.value)}>
-            <option value="">{t('config-choose')}</option>
-            {devices.map(path => <option key={path} value={path}>{path}</option>)}
-          </select></label>
           <p>{t('config-radio-setup-sa818-group-help')}</p>
           <details>
             <summary>{t('config-radio-setup-sa818-group-settings')}</summary>
-            <label>{t('config-radio-setup-sa818-bandwidth')}{' '}<select value={bandwidth} onChange={event => setBandwidth(event.target.value)}>
+            <p>{t('config-radio-setup-sa818-software-tone')}</p>
+            <label>{t('config-radio-setup-sa818-bandwidth')}{' '}<select value={bandwidth} onChange={event => edit('bandwidth', event.target.value)}>
               <option value="wide">{t('config-radio-setup-sa818-wide')}</option>
               <option value="narrow">{t('config-radio-setup-sa818-narrow')}</option>
             </select></label>
-            <label>{t('config-radio-setup-sa818-squelch')}{' '}<select value={squelch} onChange={event => setSquelch(Number(event.target.value))}>
+            <label>{t('config-radio-setup-sa818-squelch')}{' '}<select value={squelch} onChange={event => edit('squelch', Number(event.target.value))}>
               {Array.from({ length: 9 }, (_, level) => <option key={level} value={level}>{level}</option>)}
             </select></label>
-            <Tone label={t('config-radio-setup-receive-tone')} value={rxTone} change={setRxTone} t={t} />
-            <Tone label={t('config-radio-setup-transmit-tone')} value={txTone} change={setTxTone} t={t} />
+            <Tone label={t('config-radio-setup-receive-tone')} value={rxTone} change={value => edit('rxTone', value)} t={t} />
+            <Tone label={t('config-radio-setup-transmit-tone')} value={txTone} change={value => edit('txTone', value)} t={t} />
           </details>
           <button type="button" disabled={!valid || !devices.includes(device) || !validTone(rxTone) || !validTone(txTone)}
             onClick={() => program(fullGroup)}>{t('config-radio-setup-sa818-program')}</button>{' '}
         </>}
-        <button type="button" disabled={!valid || uncertain}
-          onClick={() => useExisting({ rx_hz: rx, offset_hz: delta })}>{t('config-radio-setup-sa818-existing')}</button>
       </fieldset>
       {uncertain && <p role="alert">{t('config-radio-setup-sa818-uncertain')}</p>}
-      {confirmed && <p role="status">{t(reading ? 'config-radio-setup-sa818-applied' : 'config-radio-setup-sa818-confirmed')}</p>}
+      {reading && <p role="status">{t(verified ? 'config-radio-setup-sa818-confirmed' : 'config-radio-setup-sa818-applied')}</p>}
     </>}
   </fieldset>;
 }

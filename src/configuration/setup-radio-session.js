@@ -30,7 +30,7 @@ async function releaseSession(api, entry, url, signal) {
 /** Serialize commands. The controller owns the lease, even when browser cleanup fails. */
 export function useCommissioningSession(api, entry, collection) {
   const [session, setSession] = useState();
-  const [busy, setBusy] = useState(false);
+  const [activity, setActivity] = useState();
   const [error, setError] = useState();
   const current = useRef();
   const pending = useRef();
@@ -57,12 +57,12 @@ export function useCommissioningSession(api, entry, collection) {
     };
   }, [api, entry]);
 
-  const run = useCallback(async operation => {
+  const run = useCallback(async (operation, background = false) => {
     if (pending.current) return undefined;
     const signal = requestTimeout();
     pending.current = signal;
     revision.current++;
-    setBusy(true);
+    setActivity(background ? 'background' : 'foreground');
     setError(undefined);
     try {
       return await operation(signal);
@@ -71,7 +71,7 @@ export function useCommissioningSession(api, entry, collection) {
       return undefined;
     } finally {
       pending.current = undefined;
-      if (mounted.current) setBusy(false);
+      if (mounted.current) setActivity(undefined);
     }
   }, []);
 
@@ -118,7 +118,7 @@ export function useCommissioningSession(api, entry, collection) {
           const keepalive = duration * 1000 / 3;
           if (!document.hidden && Number.isFinite(keepalive) && keepalive > 0 && now - renewed.current >= keepalive) {
             renewed.current = now;
-            await run(signal => command({ action: 'keepalive' }, signal));
+            await run(signal => command({ action: 'keepalive' }, signal), true);
           } else {
             const fresh = await api.get(url, { signal: controller.signal });
             if (before === revision.current && !controller.signal.aborted) publish(fresh);
@@ -146,7 +146,7 @@ export function useCommissioningSession(api, entry, collection) {
     };
   }, [url, api, command, publish, run]);
 
-  return { session, busy, error, run, command,
+  return { session, busy: Boolean(activity), foregroundBusy: activity === 'foreground', error, run, command,
     noteSaved(receipt) {
       if (current.current) publish({ ...current.current, body: { ...current.current.body, saved: receipt.body } });
     },

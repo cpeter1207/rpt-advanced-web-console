@@ -886,6 +886,40 @@ function ProtocolAccounts({ api, entry, owner, scope, t, label, active, onSaved,
     label={label} active={active} tasks={tasks} onSaved={onSaved} activity={activity} statusLocale={statusLocale} /> : <Progress result={pending} t={t} />;
 }
 
+function ExistingPortSetup({ api, entry, owner, href, t, onSaved, onReadback }) {
+  const closeRequest = useRef(null);
+  const rerun = useRef(null);
+  const completion = useId();
+  const [round, setRound] = useState(0);
+  const [complete, setComplete] = useState(false);
+  useEffect(() => { if (complete) rerun.current?.focus(); }, [complete]);
+  const result = useRead(async signal => {
+    const [collection, metadata, radio] = await Promise.all([
+      api.get(href, { signal }), api.follow(owner, 'rpt:effective', { signal }),
+      api.follow(owner, 'rpt:radio', { signal }),
+    ]);
+    const effective = radio && (await api.follow(radio, 'rpt:effective', { signal }))?.body.effective;
+    const fields = metadata?.body.effective ?? owner.body.configuration;
+    const mode = effective?.duplex_mode === 'full' ? 'repeater'
+      : effective?.parrot?.enabled && effective.parrot.unlinked_only ? 'simplex_repeater' : 'simplex';
+    return { collection, identity: { callsign: fields?.callsign ?? '', name: fields?.name ?? '', mode } };
+  }, [api, owner, href, round]);
+  if (complete) return <>
+    <p id={completion} role="status">{t('config-radio-setup-saved-active')}</p>
+    <button type="button" ref={rerun} aria-describedby={completion} onClick={() => { setRound(value => value + 1); setComplete(false); }}>
+      {t('config-radio-setup-rerun')}
+    </button>
+  </>;
+  if (!result.data) return <Progress {...{ result, t }} />;
+  return <PortSetupWizard {...{ api, entry, t, closeRequest }} collection={result.data.collection}
+    existingPort={{ id: owner.body.id, identity: result.data.identity }} existingPorts={1}
+    onClose={() => setRound(value => value + 1)} onSaved={async receipt => {
+      setComplete(true);
+      onSaved(receipt, 'POST');
+      try { onReadback(await api.get(owner.url)); } catch { /* The activation receipt already confirmed the port. */ }
+    }} />;
+}
+
 export function ConfigurationTasks({ api, entry, owner, scope, site, portResources, t, label, activity, statusLocale,
   task, part, visible, onParts, onSaved, onMetadataReadback, onPortsReadback, singlePort }) {
   const menu = configurationMenu(api, entry, owner, scope, t, label, site);
@@ -920,6 +954,8 @@ export function ConfigurationTasks({ api, entry, owner, scope, site, portResourc
     <p>{t('config-task-scope', { name: scopeTitle })}</p>
     {menu.flatMap(({ family, choices }) => choices.filter(choice => visited(choice.key)).map(choice => {
       const active = visible && choice.key === selected;
+      if (choice.key === 'setup-wizard') return active && <ExistingPortSetup key={choice.key}
+        {...{ api, entry, owner, t, onSaved }} href={choice.href} onReadback={updateOwner} />;
       const definitions = choice.editors ?? [choice];
       const rigTask = rigCapabilitiesTasks.has(choice.key);
       const unavailable = choice.key === 'scanning' && rigModel?.scan === false ? 'config-rig-no-scanning'

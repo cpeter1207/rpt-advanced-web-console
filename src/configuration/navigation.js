@@ -21,7 +21,7 @@ export const collections = {
 const sharedEquipment = new Set(['devices', 'inputs', 'sensors', 'outputs', 'fans']);
 export const protocols = new Set(['allstarlink', 'echolink', 'phone-patch']);
 export const portOnlyTasks = new Set([...protocols, 'echolink-proxy', 'control', 'interface']);
-export const configurationTaskKeys = new Set(['metadata', 'ports', 'accounts', ...groups.flatMap(([, names]) => names)]);
+export const configurationTaskKeys = new Set(['setup-wizard', 'metadata', 'ports', 'accounts', ...groups.flatMap(([, names]) => names)]);
 const taskNames = {
   devices: 'config-equipment-devices', 'tx-hangtimes': 'config-tx-hangtimes',
   'allstarlink-codecs': 'config-asl-codec-settings',
@@ -80,7 +80,9 @@ export function taskOptions(api, entry, owner, scope, family, names, t, label, p
   });
   if (family !== 'general') return choices;
   const [ports] = scope === 'site' ? relations(api, entry, 'ports') : [];
+  const [commissioning] = scope === 'site' ? [] : relations(api, owner, 'commissioning');
   return [
+    ...(commissioning ? [{ key: 'setup-wizard', title: t('config-task-setup-wizard'), href: commissioning }] : []),
     { key: 'metadata', title: t('config-task-tab-general'), editors: [
       { key: 'metadata', title: t(scope === 'site' ? 'config-task-site-settings' : 'config-task-port-settings'),
         resource: owner, radioMetadata: singlePortScope(scope, site) },
@@ -109,7 +111,7 @@ export function configurationMenu(api, entry, owner, scope, t, label, site) {
 export function singlePortSettings(api, entry, port, site, parts, t, label) {
   const scope = port.body.id;
   const sections = configurationMenu(api, entry, port, scope, t, label, site);
-  const general = sections.find(section => section.family === 'general').choices[0];
+  const general = sections.find(section => section.family === 'general').choices;
   const radio = sections.find(section => section.family === 'radio');
   const links = sections.find(section => section.family === 'accounts');
   const scoped = choice => ({
@@ -117,7 +119,7 @@ export function singlePortSettings(api, entry, port, site, parts, t, label) {
   });
   return [
     { family: 'radio', title: t('config-task-tab-radio'), choices: [
-      { ...general, title: t('config-task-port-settings') },
+      ...general.map(choice => choice.key === 'metadata' ? { ...choice, title: t('config-task-port-settings') } : choice),
       ...(radio?.choices ?? []),
     ].map(scoped) },
     ...(links ? [{ ...links, choices: links.choices.map(scoped) }] : []),

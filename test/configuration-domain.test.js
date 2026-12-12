@@ -6,6 +6,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 import { hasPortStationSettings } from '../src/configuration/port-station.js';
+import { configurationMenu, singlePortSettings } from '../src/configuration/navigation.js';
 
 await import('../scripts/build-catalog.js');
 const app = await createServer({
@@ -42,6 +43,20 @@ const profileFields = (properties, configuration, options = {}) => render(Profil
     properties: { configuration: { type: 'object', properties } } },
   draft: { configuration }, label: ({ key, value }) => value === undefined ? key : undefined,
   editableAll: true, ...options,
+});
+
+test('advertised Port Setup Wizard is first in single-port and multiport settings', () => {
+  const api = { links: (owner, relation) => owner?.links?.[relation] ?? [] };
+  const site = { body: { configuration: { multiport: false } } };
+  const port = { body: { id: 'port' }, links: { 'rpt:commissioning': ['/commissioning/'] } };
+  const label = ({ key }) => key;
+  const first = singlePortSettings(api, {}, port, site, {}, localized, label)[0].choices;
+  assert.deepEqual(first.slice(0, 2).map(choice => choice.key), ['setup-wizard', 'metadata']);
+  site.body.configuration.multiport = true;
+  assert.equal(configurationMenu(api, {}, port, 'port', localized, label, site)[0].choices[0].key, 'setup-wizard');
+  assert.equal(configurationMenu(api, {}, site, 'site', localized, label, site)[0].choices[0].key, 'metadata');
+  port.links = {};
+  assert.equal(configurationMenu(api, {}, port, 'port', localized, label, site)[0].choices[0].key, 'metadata');
 });
 
 test('the Settings workspace leaves categories without a visible editor out of navigation', () => {

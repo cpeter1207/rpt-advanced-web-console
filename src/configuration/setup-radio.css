@@ -30,6 +30,10 @@
   color: var(--muted);
 }
 
+.setup-action-prompt:empty {
+  margin: 0;
+}
+
 .setup-primary-action:not(:disabled) {
   color: var(--on-primary);
   background: var(--primary);

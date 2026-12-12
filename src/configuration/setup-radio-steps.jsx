@@ -46,7 +46,12 @@ function PortCount({ mode, setMode, t }) {
   </fieldset>;
 }
 
-export function PortIdentityStep({ identity, update, radioless, chooseMode, mode, setMode, busy, form, advance, t }) {
+const operationLabels = {
+  simplex: 'config-port-factory-simplex', simplex_repeater: 'config-radio-setup-simplex-repeater',
+  repeater: 'config-radio-setup-duplex',
+};
+
+export function PortIdentityStep({ identity, update, radioless, chooseMode, mode, setMode, portModes, busy, form, advance, t }) {
   const callsignHelp = useId();
   return <form id={form} onSubmit={event => { event.preventDefault(); advance(); }}>
     <fieldset disabled={busy}>
@@ -58,9 +63,8 @@ export function PortIdentityStep({ identity, update, radioless, chooseMode, mode
       <label>{t('config-radio-setup-port-name')}{' '}<input required maxLength={63} value={identity.name}
         onChange={event => update('name', event.target.value)} /></label>
       {!radioless && <Choice name={t('config-radio-setup-port-mode')} value={identity.mode} change={value => update('mode', value)}
-        options={[
-          ['simplex', t('config-port-factory-simplex')], ['repeater', t('config-radio-setup-full-duplex')],
-        ]} />}
+        options={Object.entries(operationLabels).filter(([key]) => key !== 'simplex_repeater' || portModes?.includes(key))
+          .map(([key, label]) => [key, t(label)])} />}
       {chooseMode && <PortCount {...{ mode, setMode, t }} />}
     </fieldset>
   </form>;
@@ -76,7 +80,7 @@ const localPrompts = {
   hold_carrier: 'hold',
 };
 
-export function measurementPrompt(result, t, spoken = false, radioless = false) {
+export function measurementPrompt(result, t, radioless) {
   const releaseAfterCtcss = result?.kind === 'ctcss' && result.state === 'needs_verification' && result.prompt === 'unkey_radio';
   if (!result || !(['waiting', 'running'].includes(result.state) || releaseAfterCtcss) || !operatorPrompts.has(result.prompt)) return undefined;
   if (radioless) {
@@ -86,10 +90,10 @@ export function measurementPrompt(result, t, spoken = false, radioless = false) 
   let prompt = result.prompt;
   if (prompt === 'key_radio' && result.kind === 'squelch') prompt = 'key_carrier';
   if (prompt === 'send_digits' && result.kind === 'dtmf_full') prompt = 'send_full_keypad';
-  return t('config-radio-setup-' + (spoken ? 'spoken-' : '') + 'prompt-' + prompt.replaceAll('_', '-'));
+  return t('config-radio-setup-prompt-' + prompt.replaceAll('_', '-'));
 }
 
-export function transmitProgress(observations, testStarted, t, spoken = false, radioless = false) {
+export function transmitProgress(observations, testStarted, t, radioless) {
   const requested = observations?.ptt_requested;
   if (radioless) {
     if (requested === true) return t('config-radio-setup-local-speaker-playing');
@@ -101,7 +105,7 @@ export function transmitProgress(observations, testStarted, t, spoken = false, r
   if (requested === true) state = physical === true ? 'keyed' : physical === false ? 'awaiting-key' : 'no-feedback';
   else if (requested === false && physical === true) state = 'still-keyed';
   else if (testStarted && requested === false) state = physical === false ? 'released' : 'release-unconfirmed';
-  return state ? t('config-radio-setup-' + (spoken ? 'spoken-' : '') + 'ptt-' + state) : undefined;
+  return state ? t('config-radio-setup-ptt-' + state) : undefined;
 }
 
 function deviceNames(devices) {
@@ -149,13 +153,6 @@ function ReceiveQualification({ session, draft, sa818Cos, hardwareCheck, t }) {
   </fieldset>;
 }
 
-function TransmitReadback({ observations, txProgress, t }) {
-  return <>
-    <SetupObservations fields={transmitReadings} {...{ observations, t }} />
-    {txProgress && <p role="status">{txProgress}</p>}
-  </>;
-}
-
 export function GainInputs({ keys, draft, update, limits, disabled, label, t }) {
   return keys.map(key => {
     const [min, max, step, initial] = limits[key];
@@ -178,7 +175,7 @@ function ReferenceToggle({ label, requested, transmitting, busy, start, stop }) 
 }
 
 function LocalAudioSetup({ session, capabilities, draft, update, busy, transmitting, requested, stop, test,
-  applyLevels, voiceOutput, liveGain, limits, txProgress, t }) {
+  applyLevels, voiceOutput, liveGain, limits, t }) {
   const talkButton = session.observations?.cos;
   return <>
     {capabilities.cos && <fieldset disabled={busy || transmitting}>
@@ -200,7 +197,6 @@ function LocalAudioSetup({ session, capabilities, draft, update, busy, transmitt
       {capabilities[voiceOutput] && <GainInputs {...{ draft, limits, t }} keys={[voiceOutput]}
         label={t('config-radio-setup-local-speaker-gain')} update={liveGain ?? update}
         disabled={!liveGain && (busy || transmitting)} />}
-      {txProgress && <p role="status">{txProgress}</p>}
       <ReferenceToggle {...{ busy, requested, transmitting, stop }} label={t('config-radio-setup-local-test-speaker')}
         start={() => test('reference')} />
     </fieldset>
@@ -209,8 +205,9 @@ function LocalAudioSetup({ session, capabilities, draft, update, busy, transmitt
 
 export function InterfaceStep({ devices, selected, setSelected, manual, setManual, manualOpen, toggleManual, rescan,
   acquire, changeInterface, session, interfaceName, capabilities, pins, draft, update, busy, measure, test, stop, applyLevels,
-  limits, prompt, txProgress, transmitting, transmitRequested, sa818Cos, selectReceiveQualifier, confirmedPreset,
-  checks = {}, adjustTransmitGain, radioFrequencyPanel, frequencyReady = true, checkingReceiver, radioOwnsTone, radioless, t }) {
+  limits, transmitting, transmitRequested, sa818Cos, selectReceiveQualifier, confirmedPreset,
+  checks = {}, adjustTransmitGain, radioFrequencyPanel, frequencyReady = true, checkingReceiver, radioOwnsTone, radioless,
+  existingPort, t }) {
   const [wiringChoice, setWiringChoice] = useState();
   const device = devices.find(item => item.id === selected);
   const presets = device?.presets;
@@ -233,19 +230,28 @@ export function InterfaceStep({ devices, selected, setSelected, manual, setManua
   const passed = kind => checks[kind] === 'passed' || (result?.kind === kind && result.state === 'passed');
   const check = result?.kind;
   const hardwareCheck = check === 'cos' && ['waiting', 'running'].includes(result.state);
+  const independent = typeof checked?.hardware_cos_verified === 'boolean';
+  const dspPassed = checked?.dsp_squelch_verified ?? passed('squelch');
+  const carrierPassed = checked?.hardware_cos_verified ?? passed('cos');
   const noiseLocked = passed('noise');
-  const dspLocked = passed('squelch') && session?.settings?.cos_source === 'dsp';
+  const dspLocked = dspPassed && (independent || session?.settings?.cos_source === 'dsp');
   const dspFiltered = checks.squelch === 'not_applicable' || check === 'squelch' && result.state === 'not_applicable';
-  const carrierLocked = passed('cos') || dspLocked;
-  const qualifierLocked = dspLocked || (carrierLocked && session?.settings?.cos_source === 'hardware');
+  const carrierLocked = carrierPassed || !independent && dspLocked;
+  const qualifierLocked = !independent && (dspLocked || carrierLocked && session?.settings?.cos_source === 'hardware');
   const shownResult = result ?? (dspLocked ? { kind: 'squelch', state: 'passed' } : undefined);
   const dspVerified = dspLocked && Number.isFinite(session.settings?.squelch_level);
   return <>
-    {!session && <p>{t('config-radio-setup-interface-start')}</p>}
-    {!devices.length && <p>{t('config-radio-setup-no-interfaces')}</p>}
-    {devices.length > 0 && <Choice name={t('config-radio-setup-interface')} value={selected} change={setSelected}
+    {existingPort && !session && <>
+      <p>{t('config-radio-setup-retest-off-air')}</p>
+      <button type="button" disabled={busy} onClick={() => acquire({ existing_port: existingPort.id })}>
+        {t('config-radio-setup-retest-interface')}
+      </button>
+    </>}
+    {!existingPort && !session && <p>{t('config-radio-setup-interface-start')}</p>}
+    {!existingPort && !devices.length && <p>{t('config-radio-setup-no-interfaces')}</p>}
+    {!existingPort && devices.length > 0 && <Choice name={t('config-radio-setup-interface')} value={selected} change={setSelected}
       options={deviceNames(devices)} empty={t('config-choose')} disabled={busy || Boolean(session)} />}
-    {!session && !manualOpen && <>
+    {!existingPort && !session && !manualOpen && <>
       {usb && <p>{t('config-radio-setup-usb-identity', { identity: usb })}</p>}
       {controlNote && <p>{controlNote}</p>}
       {typedWiring && (presets.length ? <>
@@ -258,7 +264,7 @@ export function InterfaceStep({ devices, selected, setSelected, manual, setManua
         {preset?.description && <p>{preset.description}</p>}
       </> : <p>{t('config-radio-setup-wiring-unavailable')}</p>)}
     </>}
-    <div className="config-account-actions">
+    {!existingPort && <div className="config-account-actions">
       {session ? <button type="button" disabled={busy} onClick={changeInterface}>{t('config-radio-setup-change-interface')}</button> : <>
         <button type="button" disabled={busy} onClick={rescan}>{t('config-setup-service-retry')}</button>
         <button type="button" disabled={busy} aria-expanded={manualOpen} onClick={toggleManual}>{t('config-radio-setup-manual')}</button>
@@ -267,8 +273,8 @@ export function InterfaceStep({ devices, selected, setSelected, manual, setManua
           {t('config-radio-setup-open-interface')}
         </button>}
       </>}
-    </div>
-    {manualOpen && !session && <fieldset disabled={busy}>
+    </div>}
+    {!existingPort && manualOpen && !session && <fieldset disabled={busy}>
       <legend>{t('config-radio-setup-manual-device')}</legend>
       <Choice name={t('config-radio-setup-device-backend')} value={manual.backend}
         change={backend => setManual({ ...manual, backend })} options={[
@@ -286,7 +292,7 @@ export function InterfaceStep({ devices, selected, setSelected, manual, setManua
       {radioFrequencyPanel}
     </>}
     {session && frequencyReady && (radioless ? <LocalAudioSetup {...{ session, capabilities, draft, update, busy, transmitting,
-      requested, stop, test, applyLevels, voiceOutput, liveGain, limits, txProgress, t }} /> : <>
+      requested, stop, test, applyLevels, voiceOutput, liveGain, limits, t }} /> : <>
       {confirmedPreset?.prefer_hardware_cos && <p>{t('config-radio-setup-wiring-check-carrier')}</p>}
       <ReceiveQualification {...{ session, draft, sa818Cos, hardwareCheck, t }} />
       {checked?.adc_clipped && <p role="status">{t('config-radio-setup-clipping')}</p>}
@@ -295,7 +301,7 @@ export function InterfaceStep({ devices, selected, setSelected, manual, setManua
       })}</p>}
       {dspVerified && shownResult?.kind !== 'squelch' && <p role="status">{t('config-radio-setup-squelch-verified')}</p>}
       {dspFiltered && shownResult?.kind !== 'squelch' && <p role="status">{t('config-radio-setup-result-not_applicable')}</p>}
-      <Result result={shownResult} {...{ prompt, t }}
+      <Result result={shownResult} t={t}
         status={dspVerified && shownResult?.kind === 'squelch' ? 'config-radio-setup-squelch-verified' : undefined} />
       <fieldset disabled={busy || transmitting}>
         <legend>{t('config-radio-setup-interface-checks')}</legend>
@@ -314,11 +320,15 @@ export function InterfaceStep({ devices, selected, setSelected, manual, setManua
           <Choice name={t('config-radio-setup-cos-source')} value={sa818Selected ? 'sa818_audio_on' : draft.cos_source}
             change={selectReceiveQualifier} disabled={qualifierLocked}
             options={[
-              ...(capabilities.dsp_squelch ? [['dsp', t(receiveQualifiers.dsp)]] : []),
-              ...(capabilities.cos ? [['hardware', t(receiveQualifiers.hardware), dspLocked],
-                ...(!session.interface?.selected_preset ? [['sa818_audio_on', t('config-radio-setup-source-sa818'), dspLocked]] : []),
-                ['external_ctcss', t(receiveQualifiers.external_ctcss), dspLocked]] : []),
+              ...(capabilities.dsp_squelch ? [['dsp', t(receiveQualifiers.dsp), independent && carrierPassed && !dspPassed]] : []),
+              ...(capabilities.cos ? [['hardware', t(receiveQualifiers.hardware),
+                independent ? dspPassed && !carrierPassed : dspLocked],
+              ...(!session.interface?.selected_preset ? [['sa818_audio_on', t('config-radio-setup-source-sa818'),
+                independent ? dspPassed && !carrierPassed : dspLocked]] : []),
+              ...(!independent || capabilities.external_ctcss !== false
+                ? [['external_ctcss', t(receiveQualifiers.external_ctcss), !independent && dspLocked]] : [])] : []),
             ]} empty={t('config-choose')} />
+          {independent && capabilities.dsp_squelch && capabilities.cos && <p>{t('config-radio-setup-receive-source-help')}</p>}
           {sa818Selected && <p>{t('config-radio-setup-sa818-cos-help')}</p>}
           {hardwareControls && !sa818Selected && pinChoices.length > 0 && <Choice name={t('config-radio-setup-cos-pin')} value={draft.cos_pin}
             change={value => update('cos_pin', value || null)} options={pinChoices} empty={t('config-radio-setup-default-cos')}
@@ -344,7 +354,7 @@ export function InterfaceStep({ devices, selected, setSelected, manual, setManua
         {capabilities[voiceOutput] && <GainInputs {...{ draft, limits, t }} keys={[voiceOutput]}
           update={liveGain ?? update} disabled={!liveGain && (busy || transmitting)} />}
         {capabilities.ptt && <>
-          <TransmitReadback observations={checked} {...{ txProgress, t }} />
+          <SetupObservations fields={transmitReadings} observations={checked} t={t} />
           <ReferenceToggle {...{ busy, requested, transmitting, stop }} label={t('config-radio-setup-test-reference')}
             start={() => test('reference')} />
         </>}
@@ -353,11 +363,10 @@ export function InterfaceStep({ devices, selected, setSelected, manual, setManua
   </>;
 }
 
-function Result({ result, prompt, status, t }) {
+function Result({ result, status, t }) {
   if (!result) return <p>{t('config-radio-setup-result-needs_verification')}</p>;
   return <div role="status">
     <p>{t(status ?? 'config-radio-setup-result-' + result.state)}</p>
-    {prompt && <p>{prompt}</p>}
     {Array.isArray(result.received) && result.received.length > 0 && <p>
       {t('config-radio-setup-dtmf-observed', { keys: result.received.join(' ') })}
     </p>}
@@ -369,9 +378,31 @@ function presetOptions(presets, current) {
   return choices.map(value => [value, String(value)]);
 }
 
-function ToneSettings({ direction, draft, update, capabilities, t }) {
+export function setupToneFamily(draft, direction) {
+  return draft[direction + '_tone_family'] ?? (draft[direction + '_tone_enabled'] ? draft.tone_family : undefined) ?? 'none';
+}
+
+function preferredCtcssSource(draft, capabilities) {
+  const dedicated = capabilities.external_ctcss;
+  const preferDsp = dedicated === undefined ? draft.cos_source === 'dsp' : draft.rx_ctcss_source !== 'external' || !dedicated;
+  return capabilities.dsp_ctcss && (preferDsp || dedicated === false) ? 'dsp' : 'external';
+}
+
+function toneFamilies(none, dcs, t, ctcss = true) {
+  return [['none', t(none)], ...(ctcss ? [['ctcss', t('config-radio-setup-ctcss')]] : []),
+    ...(dcs ? [['dcs', t('config-radio-setup-dcs')]] : [])];
+}
+
+function ToneSettings({ direction, draft, update, capabilities, independent, t }) {
   const rx = direction === 'rx';
   const enabled = direction + '_tone_enabled';
+  const family = setupToneFamily(draft, direction);
+  const chooseFamily = value => {
+    update(direction + '_tone_family', value);
+    if (rx && value === 'ctcss' && !draft.rx_ctcss_source) {
+      update('rx_ctcss_source', preferredCtcssSource(draft, capabilities));
+    }
+  };
   const codeKey = direction + '_dcs_code';
   const dcs = draft[codeKey] ?? '';
   const code = dcs.replace(/[NI]$/, '');
@@ -381,9 +412,12 @@ function ToneSettings({ direction, draft, update, capabilities, t }) {
   const empty = t('config-choose');
   return <fieldset>
     <legend>{t(rx ? 'config-radio-setup-receive-tone' : 'config-radio-setup-transmit-tone')}</legend>
-    <Toggle label={t(rx ? 'config-radio-setup-enable-receive-tone' : 'config-radio-setup-enable-transmit-tone')}
-      value={draft[enabled]} change={value => update(enabled, value)} />
-    {draft[enabled] && (draft.tone_family === 'ctcss' ? <>
+    {independent ? <Choice name={t('config-radio-setup-signaling-type')} value={family} change={chooseFamily}
+      options={toneFamilies(rx ? 'config-radio-setup-squelch-carrier' : 'config-rig-none', capabilities.dcs, t,
+        !rx || capabilities.dsp_ctcss || capabilities.external_ctcss !== false)} />
+      : <Toggle label={t(rx ? 'config-radio-setup-enable-receive-tone' : 'config-radio-setup-enable-transmit-tone')}
+        value={draft[enabled]} change={value => update(enabled, value)} />}
+    {family !== 'none' && (family === 'ctcss' ? <>
       <Choice name={t('config-radio-setup-ctcss-tone')} value={tone} required empty={empty}
         change={value => update(toneKey, value === '' ? undefined : Number(value))} options={presetOptions(ctcssTonePresets, tone)} />
       {rx && <>
@@ -411,6 +445,7 @@ function ToneSettings({ direction, draft, update, capabilities, t }) {
 }
 
 export function PortSettingsStep({ draft, update, capabilities, busy, form, advance, t }) {
+  const independent = Object.hasOwn(draft, 'rx_tone_family') && Object.hasOwn(draft, 'tx_tone_family');
   const chooseFamily = family => {
     update('tone_family', family);
     if (family === 'none') {
@@ -418,23 +453,18 @@ export function PortSettingsStep({ draft, update, capabilities, busy, form, adva
       update('tx_tone_enabled', false);
     }
     if (family === 'ctcss' && draft.tone_family !== 'ctcss') {
-      const dedicated = capabilities.external_ctcss;
-      const preferDsp = dedicated === undefined ? draft.cos_source === 'dsp' : draft.rx_ctcss_source !== 'external' || !dedicated;
-      update('rx_ctcss_source', capabilities.dsp_ctcss && preferDsp ? 'dsp' : 'external');
+      update('rx_ctcss_source', preferredCtcssSource(draft, capabilities));
     }
   };
   return <form id={form} onSubmit={event => { event.preventDefault(); advance(); }}>
     <fieldset disabled={busy}>
       <legend>{t('config-port-settings')}</legend>
       <p>{t('config-radio-setup-manual-frequency')}</p>
-      <Choice name={t('config-radio-setup-tone-family')} value={draft.tone_family} change={chooseFamily}
-        options={[
-          ['none', t('config-radio-setup-squelch-carrier')], ['ctcss', t('config-radio-setup-ctcss')],
-          ...(capabilities.dcs ? [['dcs', t('config-radio-setup-dcs')]] : []),
-        ]} />
-      {draft.tone_family !== 'none' && <>
-        <ToneSettings direction="rx" {...{ draft, update, capabilities, t }} />
-        <ToneSettings direction="tx" {...{ draft, update, capabilities, t }} />
+      {!independent && <Choice name={t('config-radio-setup-tone-family')} value={draft.tone_family} change={chooseFamily}
+        options={toneFamilies('config-radio-setup-squelch-carrier', capabilities.dcs, t)} />}
+      {(independent || draft.tone_family !== 'none') && <>
+        <ToneSettings direction="rx" {...{ draft, update, capabilities, independent, t }} />
+        <ToneSettings direction="tx" {...{ draft, update, capabilities, independent, t }} />
       </>}
     </fieldset>
   </form>;
@@ -446,7 +476,7 @@ const calibrationObservations = {
   ctcss: [['ctcss_detected'], ['ctcss_decoder_peak_dbfs', 'dbfs']],
 };
 
-export function CalibrationStep({ step, result, observations, draft, update, limits, busy, measure, prompt, capabilities,
+export function CalibrationStep({ step, result, observations, draft, update, limits, busy, measure, capabilities,
   checks = {}, radioOwnsTone, radioless, t }) {
   const kind = step === 'dtmf' && result?.kind === 'dtmf_full' ? 'dtmf_full' : step;
   const matching = result?.kind === kind ? result : undefined;
@@ -475,7 +505,7 @@ export function CalibrationStep({ step, result, observations, draft, update, lim
       label={t('config-radio-setup-local-microphone-input')} disabled={busy || verified} />}
     {localVoice && <GainInputs {...{ draft, update, limits, t }} keys={['rx_gain_db']}
       label={t('config-radio-setup-local-microphone-gain')} disabled={busy || verified} />}
-    <Result result={matching ?? (verified ? { state: 'passed' } : undefined)} {...{ prompt, t }} />
+    <Result result={matching ?? (verified ? { state: 'passed' } : undefined)} t={t} />
     {showDeemphasis && <p role="status">{t('config-radio-setup-dtmf-deemphasis-' + deemphasis.replaceAll('_', '-'))}</p>}
     {showDeemphasis && observations.dtmf_deemphasis_changed && checks.voice === 'needs_verification' &&
       <p>{t('config-radio-setup-dtmf-deemphasis-recheck-voice')}</p>}
@@ -490,17 +520,17 @@ export function CalibrationStep({ step, result, observations, draft, update, lim
   </>;
 }
 
-export function TransmitToneStep({ draft, capabilities, busy, observations, test, stop, limits, txProgress, transmitting,
+export function TransmitToneStep({ draft, capabilities, busy, observations, test, stop, limits, transmitting,
   adjustTransmitGain, t }) {
   const split = draft.tone_output === 'a' && capabilities.tx_a_gain ? 'tx_a_gain'
     : draft.tone_output === 'b' && capabilities.tx_b_gain ? 'tx_b_gain' : undefined;
   const requested = observations?.ptt_requested === true;
-  const ctcss = draft.tone_family === 'ctcss';
+  const ctcss = setupToneFamily(draft, 'tx') === 'ctcss';
   const levelDraft = ctcss && draft.tx_signaling_level_dbfs == null ? { ...draft, tx_signaling_level_dbfs: -24.5 } : draft;
   const sharedPreviewCapped = ctcss && requested && draft.tone_output === 'shared' && levelDraft.tx_signaling_level_dbfs > -3.1;
   return <>
     <p>{t(ctcss ? 'config-radio-setup-instructions-ctcss-transmit' : 'config-radio-setup-instructions-signaling')}</p>
-    <TransmitReadback {...{ observations, txProgress, t }} />
+    <SetupObservations fields={transmitReadings} {...{ observations, t }} />
     {capabilities.ptt ? <fieldset>
       <legend>{t('config-radio-setup-signaling-level')}</legend>
       <GainInputs draft={levelDraft} {...{ limits, t }} keys={[...(split ? [split] : []), 'tx_signaling_level_dbfs']}
@@ -523,11 +553,12 @@ function summaryStatus(key, state) {
 }
 
 function reviewTone(draft, direction, t) {
-  if (!draft[direction + '_tone_enabled']) return t('config-rig-none');
-  if (draft.tone_family === 'ctcss' && Number.isFinite(draft[direction + '_ctcss_hz'])) {
+  const family = setupToneFamily(draft, direction);
+  if (family === 'none') return t('config-rig-none');
+  if (family === 'ctcss' && Number.isFinite(draft[direction + '_ctcss_hz'])) {
     return t('config-radio-setup-review-ctcss', { tone: draft[direction + '_ctcss_hz'] });
   }
-  if (draft.tone_family === 'dcs' && draft[direction + '_dcs_code']) {
+  if (family === 'dcs' && draft[direction + '_dcs_code']) {
     return t('config-radio-setup-review-dcs', { code: draft[direction + '_dcs_code'] });
   }
   return t('config-not-set');
@@ -540,7 +571,9 @@ export function VerifyPortStep({ identity, operation, interfaceName, draft, chec
     ['config-radio-setup-port-name', identity.name],
     ...(interfaceName ? [['config-radio-setup-interface', interfaceName]] : []),
     ...(!radioless ? [
-      ['config-radio-setup-port-mode', t(operation === 'repeater' ? 'config-radio-setup-full-duplex' : 'config-port-factory-simplex')],
+      ['config-radio-setup-port-mode', t(operationLabels[operation])],
+      ...(Object.hasOwn(receiveQualifiers, draft.cos_source)
+        ? [['config-radio-setup-cos-source', t(receiveQualifiers[draft.cos_source])]] : []),
       ['config-radio-setup-receive-tone', reviewTone(draft, 'rx', t)],
       ['config-radio-setup-transmit-tone', reviewTone(draft, 'tx', t)],
     ] : []),
@@ -548,11 +581,11 @@ export function VerifyPortStep({ identity, operation, interfaceName, draft, chec
   const stages = radioless ? ['voice', 'reference'] : [
     'noise',
     ...(capabilities.dsp_squelch ? ['squelch'] : []),
-    ...(capabilities.cos && checks.squelch !== 'passed' ? ['cos'] : []),
+    ...(capabilities.cos && (checks.squelch !== 'passed' || draft.cos_source === 'hardware') ? ['cos'] : []),
     ...(capabilities.ptt ? ['reference'] : []),
     'voice', 'dtmf',
-    ...(draft.rx_tone_enabled && draft.tone_family === 'ctcss' && draft.rx_ctcss_source === 'dsp' ? ['ctcss'] : []),
-    ...(capabilities.ptt && draft.tone_family !== 'none' && draft.tx_tone_enabled ? ['signaling'] : []),
+    ...(setupToneFamily(draft, 'rx') === 'ctcss' && draft.rx_ctcss_source === 'dsp' ? ['ctcss'] : []),
+    ...(capabilities.ptt && setupToneFamily(draft, 'tx') !== 'none' ? ['signaling'] : []),
   ];
   return <>
     <p>{t('config-radio-setup-instructions-verify')}</p>

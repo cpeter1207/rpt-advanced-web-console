@@ -2,7 +2,6 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { HalError } from '../hal/client.js';
 import { Activation, configurationConflict, Feedback } from './resource.jsx';
 import { savedPortReceipt, useCommissioningSession } from './setup-radio-session.js';
-import { M1keSetup } from './setup-m1ke.jsx';
 import { isSa818, Sa818Setup } from './setup-sa818.jsx';
 import { CalibrationStep, InterfaceStep, measurementPrompt, PortCountStep, PortSettingsStep, transmitProgress,
   TransmitToneStep, VerifyPortStep } from './setup-radio-steps.jsx';
@@ -78,7 +77,6 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   const [checkSave, setCheckSave] = useState(false);
   const [closing, setClosing] = useState(false);
   const [automaticCheck, setAutomaticCheck] = useState();
-  const [showM1ke, setShowM1ke] = useState(false);
   const delivered = useRef(false);
   const radio = useCommissioningSession(api, entry, inventory);
   const { session, busy, error, run, command } = radio;
@@ -93,13 +91,14 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   const confirmedPreset = confirmedId && (view.interface.presets?.find(item => item.id === confirmedId) ??
     activeInterface?.presets?.find(item => item.id === confirmedId));
   const radioless = confirmedPreset?.radioless === true;
-  const sa818Supported = Array.isArray(view?.sa818_devices);
-  const sa818Detected = !radioless && sa818Supported && (confirmedPreset?.sa818 || isSa818(view.interface) || isSa818(activeInterface));
+  const externalChannelProgramming = confirmedPreset?.external_channel_programming === true;
+  const sa818Supported = !radioless && !externalChannelProgramming && Array.isArray(view?.sa818_devices);
+  const sa818Detected = sa818Supported && (confirmedPreset?.sa818 || isSa818(view.interface) || isSa818(activeInterface));
   const sa818Active = sa818Detected || useSa818 || Boolean(view?.sa818_channel || view?.sa818_program_uncertain);
   const frequencyReady = !sa818Active || Boolean(view?.sa818_channel) && !view?.sa818_program_uncertain;
   const capabilities = view?.interface?.capabilities ?? activeInterface?.capabilities ?? {};
   const dspVerified = checks.squelch === 'passed';
-  const radioOwnsTone = !dspVerified && (sa818Active || sa818Cos || confirmedId === 'hot_spot_radio');
+  const radioOwnsTone = !dspVerified && (sa818Active || sa818Cos || externalChannelProgramming);
   const pins = view?.interface?.control_pins ?? activeInterface?.control_pins ?? [];
   const draft = { mode: 'simplex', tone_family: 'none', ...view?.settings, ...edits };
   const result = view?.result;
@@ -120,7 +119,7 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
     ...(draft.tone_family === 'ctcss' && draft.rx_tone_enabled && draft.rx_ctcss_source === 'dsp' ? ['ctcss'] : []),
     ...(draft.tone_family !== 'none' && draft.tx_tone_enabled ? ['signaling'] : [])] : []), 'verify'];
 
-  useLayoutEffect(() => { heading.current?.focus(); }, [stage, showM1ke]);
+  useLayoutEffect(() => { heading.current?.focus(); }, [stage]);
   useEffect(() => {
     if (!session && stage !== 'count' && stage !== 'interface' && !receipt && !checkSave) setStage('interface');
   }, [session, stage, receipt, checkSave]);
@@ -248,7 +247,8 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
       item.id === (opened.body.interface?.selected_preset ?? selection.preset));
     if (selectedPreset?.radioless) return;
     const sa818Devices = opened.body.sa818_devices;
-    if (!Array.isArray(sa818Devices) || !(selectedPreset?.sa818 || isSa818(opened.body.interface) || isSa818(selectedInterface))) {
+    if (selectedPreset?.external_channel_programming || !Array.isArray(sa818Devices) ||
+      !(selectedPreset?.sa818 || isSa818(opened.body.interface) || isSa818(selectedInterface))) {
       await measureAutomatically('noise', signal);
     } else if (sa818Devices.length === 1 && Object.hasOwn(opened.body, 'sa818_readback')) {
       await command({ action: 'read_sa818', device: sa818Devices[0] }, signal);
@@ -381,12 +381,11 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   });
   const common = { t, draft, update, busy: busy || checkSave || Boolean(receipt), capabilities, observations, radioless,
     test, measure, stop, applyLevels, limits, prompt, txProgress, transmitting };
-  const radioFrequencyPanel = !radioless && sa818Supported && <Sa818Setup key={session.url} t={t}
+  const radioFrequencyPanel = sa818Supported && <Sa818Setup key={session.url} t={t}
     active={sa818Active} detected={sa818Detected} devices={view.sa818_devices} reading={view.sa818_channel}
     readback={view.sa818_readback} readbackStatus={view.sa818_read_status}
     uncertain={view.sa818_program_uncertain} busy={busy || transmitting}
     select={setUseSa818} program={programSa818} read={readSa818} useExisting={confirmSa818} />;
-  if (showM1ke) return <M1keSetup t={t} onBack={() => setShowM1ke(false)} onDone={onClose} />;
   return <section className="radio-setup" aria-busy={busy}>
     <h3 ref={heading} tabIndex={-1}>{t('config-radio-setup-step-' + (stage === 'voice' && radioless ? 'microphone' : stage))}</h3>
     {setupError ? <p role="alert">{t(setupError)}</p> : <Feedback error={error} t={t} />}
@@ -402,9 +401,6 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
       stop={() => setReferenceStop(true)}
       toggleManual={() => setManualOpen(value => !value)} session={view}
       interfaceName={activeInterface?.label ?? view?.interface?.label} />}
-    {stage === 'interface' && !session && <p>
-      <button type="button" disabled={busy} onClick={() => setShowM1ke(true)}>{t('config-radio-setup-m1ke-open')}</button>
-    </p>}
     {stage === 'port' && <PortSettingsStep {...{ ...common, form }} busy={radio.foregroundBusy || checkSave || Boolean(receipt)}
       advance={() => navigate(1)} />}
     {['voice', 'dtmf', 'ctcss'].includes(stage) && <CalibrationStep {...common} step={stage} result={result} checks={checks} radioOwnsTone={radioOwnsTone} />}

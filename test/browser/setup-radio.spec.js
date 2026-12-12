@@ -267,6 +267,24 @@ test('commissioning uses only verified SA818 readback to accept the existing fre
     .toEqual([{ action: 'use_sa818', device }]);
 });
 
+test('commissioning verifies a HotSpotRadio USB after its separate channel programming', async ({ page }) => {
+  const hotSpotUsb = { id: 'hot_spot_radio_usb', name: 'HotSpotRadio USB',
+    external_channel_programming: true, prefer_hardware_cos: true,
+    description: 'Program the radio separately, then reconnect in audio mode.' };
+  const { dialog, writes } = await installCommissioning(page, {
+    sa818Devices: ['/dev/serial/by-path/unrelated-device'], sa818Readback: () => undefined,
+    interfaces: () => [{ ...radio, presets: [hotSpotUsb], recommended_preset: hotSpotUsb.id,
+      usb_identity: { vendor_id: 3468, product_id: 18, product: 'SA818' } }],
+  });
+  await expect(dialog.getByText(hotSpotUsb.description, { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  await expect.poll(() => writes.filter(({ body }) => body?.action === 'measure').map(({ body }) => body.kind))
+    .toEqual(['noise', 'squelch']);
+  await expect(dialog.getByRole('button', { name: 'Use programmed frequencies', exact: true })).toHaveCount(0);
+  expect(writes.some(({ body }) => body?.action === 'read_sa818')).toBe(false);
+  await expect(dialog.getByRole('button', { name: 'Next', exact: true })).toBeEnabled();
+});
+
 test('commissioning labels a recommended wiring profile without acquiring it until Test interface', async ({ page }) => {
   const aioc = { id: 'aioc', name: 'AIOC' };
   const { dialog, writes } = await installCommissioning(page, {
@@ -416,11 +434,13 @@ test('commissioning chooses single port for one available interface and stops th
 
 test('commissioning rescans a new site with no discovered radio and shows separate port count choices', async ({ page }) => {
   let discovered = [];
-  const { dialog } = await installCommissioning(page, { interfaces: () => discovered });
+  const { dialog, writes } = await installCommissioning(page, { interfaces: () => discovered });
   await expect(dialog.getByRole('heading', { name: 'Port setup', exact: true })).toBeFocused();
   await dialog.getByRole('radio', { name: 'Multiple ports', exact: true }).check();
   await dialog.getByRole('button', { name: 'Next', exact: true }).click();
   await expect(dialog.getByRole('heading', { name: 'Choose and test a radio interface' })).toBeFocused();
+  await expect(dialog.getByRole('button', { name: 'Set up a SharkRF M1KE', exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: 'Next', exact: true })).toBeDisabled();
   await expect(dialog.getByRole('button', { name: 'Choose a device manually' })).toBeVisible();
   discovered = [radio, { ...radio, id: 'usb2', serial: '5678' }];
   await dialog.getByRole('button', { name: 'Check again', exact: true }).click();
@@ -428,28 +448,6 @@ test('commissioning rescans a new site with no discovered radio and shows separa
   await expect(dialog.getByRole('option', { name: /USB radio interface.*5678/i })).toBeAttached();
   await dialog.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(dialog.getByRole('radio', { name: 'Multiple ports', exact: true })).toBeChecked();
-});
-
-test('commissioning guides a network M1KE without claiming a USB interface', async ({ page }) => {
-  const { dialog, writes } = await installCommissioning(page, { interfaces: () => [] });
-  await dialog.getByRole('radio', { name: 'Single port', exact: true }).check();
-  await dialog.getByRole('button', { name: 'Next', exact: true }).click();
-  await dialog.getByRole('button', { name: 'Set up a SharkRF M1KE' }).click();
-  await expect(dialog.getByRole('heading', { name: 'Connect your M1KE' })).toBeFocused();
-  await expect(dialog.getByText(/enable Register as a node/)).toBeVisible();
-  await dialog.getByRole('button', { name: 'Next', exact: true }).click();
-  await expect(dialog.getByRole('heading', { name: 'Set M1KE microphone and speaker levels' })).toBeFocused();
-  await expect(dialog.getByRole('link', { name: 'M1KE microphone settings' })).toBeVisible();
-  await expect(dialog.getByRole('link', { name: 'M1KE speaker volume' })).toBeVisible();
-  await expect(dialog.getByText(/squelch|CTCSS|DCS|service monitor/i)).toHaveCount(0);
-  await dialog.getByRole('button', { name: 'Back', exact: true }).click();
-  await expect(dialog.getByRole('heading', { name: 'Connect your M1KE' })).toBeFocused();
-  await dialog.getByRole('button', { name: 'Back', exact: true }).click();
-  await expect(dialog.getByRole('heading', { name: 'Choose and test a radio interface' })).toBeFocused();
-  await dialog.getByRole('button', { name: 'Set up a SharkRF M1KE' }).click();
-  await dialog.getByRole('button', { name: 'Next', exact: true }).click();
-  await dialog.getByRole('button', { name: 'Done', exact: true }).click();
-  await expect(dialog).not.toBeVisible();
   expect(writes).toEqual([]);
 });
 

@@ -2018,6 +2018,19 @@ test('an advertised commissioning collection without POST leaves manual port cre
   expect(calls).toEqual([]);
 });
 
+test('Add Port reports a roster read failure before showing any writable fields', async ({ page }) => {
+  const calls = await installAuthoring(page);
+  await page.goto('/');
+  const add = page.getByRole('button', { name: 'Add Port', exact: true });
+  await expect(add).toBeEnabled();
+  await page.route('**' + portsPath, route => route.fulfill({ status: 500, json: {} }));
+  await add.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('alert')).toContainText('The controller request failed.');
+  await expect(dialog.getByRole('button', { name: 'Create member', exact: true })).toHaveCount(0);
+  expect(calls).toEqual([]);
+});
+
 test('refreshing the roster after port creation never replays the accepted write', async ({ page }) => {
   const calls = await installAuthoring(page);
   let rosterAvailable = false;
@@ -2347,6 +2360,8 @@ test('optional account recovery dismisses the setup when the operator session ex
   try {
     await dialog.getByRole('button', { name: 'Next', exact: true }).click();
     await reading;
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(dialog).toBeVisible();
     await page.route('**' + portStatusPath, route => route.fulfill({ status: 401, json: { error: 'unauthorized' } }));
     await page.evaluate(id => {
       history.pushState(null, '', '?view=configuration&port=' + id);

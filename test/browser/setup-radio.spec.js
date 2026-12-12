@@ -34,7 +34,8 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
   sa818Devices, sa818Readback, beforeSa818Program, beforeTransmitGain, beforeReference, beforeSignaling, beforeKeepalive, beforeMeasure,
   leaseSeconds = 60, onSessionRead, talkButton, dtmfDeemphasis, ctcssPeak = () => 2400, portIdentity = {}, portModes,
   independentReceiverChecks = false, existing, commissioningResponse, omitPresetCatalog = false,
-  publishPort = () => true, phoneWritable = true, linksOnlyRoster = false, advertiseSite = true } = {}) {
+  publishPort = () => true, phoneWritable = true, linksOnlyRoster = false, advertiseSite = true,
+  omitSelectedPreset = false } = {}) {
   const writes = [];
   let state = { save_state: 'idle', settings: { multiport, tone_output: 'shared', capture_gain: 500, tx_a_gain: 500, tx_b_gain: 500, ...settings },
     interface: radio, observations: independentReceiverChecks ? { dsp_squelch_verified: false, hardware_cos_verified: false } : {},
@@ -66,7 +67,7 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
     ...(phonePatch && { [protocols]: { _links: { 'rpt:phone-patch': link(phone) } } }),
     ...(conflict && { [health]: { status: { historical_activation: conflict.activation } } }),
     ...(existing && {
-      [effectivePort]: { effective: { name: existing.name, callsign: existing.callsign } },
+      [effectivePort]: { effective: existing.effective ?? { name: existing.name, callsign: existing.callsign } },
       [port + 'radio/']: { _links: { 'rpt:effective': link(effectivePort + 'radio/') } },
       [effectivePort + 'radio/']: { effective: existing.radio },
     }),
@@ -155,6 +156,7 @@ async function installCommissioning(page, { interfaces = () => [radio], multipor
         if (preset.prefer_hardware_cos) state.settings = { ...state.settings, cos_source: 'hardware', cos_inverted: true };
         if (preset.radioless) state.settings = { ...state.settings, mode: 'simplex', tone_family: 'none', cos_source: 'hardware' };
         if (omitPresetCatalog) delete state.interface.presets;
+        if (omitSelectedPreset) delete state.interface.selected_preset;
       }
       return route.fulfill({ status: 201, headers: { Location: session, ETag: etag() }, json: state });
     }
@@ -408,6 +410,7 @@ test('commissioning manually selects an SA818 serial port and gates testing afte
   const preset = { device: devices[1], rx_hz: 146_520_000, offset_hz: 0,
     bandwidth: 'wide', squelch: 4, rx_tone: '0000', tx_tone: '0000' };
   let refuseProgram = true;
+  let invalidProgram = true;
   let failReadback = false;
   let unavailableAfterProgram = false;
   const { dialog, writes } = await installCommissioning(page, { sa818Devices: devices,
@@ -418,6 +421,7 @@ test('commissioning manually selects an SA818 serial port and gates testing afte
         return { status: 500, json: {} };
       }
       if (body?.action !== 'program_sa818') return;
+      if (invalidProgram) return { status: 422, json: { error: 'invalid_request' } };
       state.sa818_program_uncertain = refuseProgram;
       if (refuseProgram) {
         failReadback = unavailableAfterProgram;
@@ -444,6 +448,11 @@ test('commissioning manually selects an SA818 serial port and gates testing afte
   await expect(program).toBeDisabled();
   await code.fill('025i');
   await program.click();
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await expect(dialog.getByText(/could not confirm programming/)).toHaveCount(0);
+  await expect(program).toBeEnabled();
+  invalidProgram = false;
+  await program.click();
   await expect(dialog.getByText(/could not confirm programming/).first()).toBeVisible();
   await expect(next).toBeDisabled();
   await expect(dialog.getByRole('button', { name: 'Use programmed frequencies', exact: true })).toBeDisabled();
@@ -456,7 +465,24 @@ test('commissioning manually selects an SA818 serial port and gates testing afte
   refuseProgram = false;
   await program.click();
   await expect(next).toBeEnabled();
-  expect(programs()).toHaveLength(3);
+  expect(programs()).toHaveLength(4);
+});
+
+test('commissioning waits for an explicit serial port when it identifies an SA818 with several candidates', async ({ page }) => {
+  const devices = ['/dev/serial/by-path/a', '/dev/serial/by-path/b'];
+  const { dialog, writes } = await installCommissioning(page, { sa818Devices: devices, sa818Readback: () => undefined,
+    omitSelectedPreset: true, interfaces: () => [{ ...radio, presets: [shariPreset], recommended_preset: shariPreset.id,
+      usb_identity: { product: 'SHARI' } }] });
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  const programPort = dialog.getByRole('combobox', { name: 'Radio programming port' });
+  await expect(programPort).toHaveValue('');
+  const read = dialog.getByRole('button', { name: 'Read programmed frequencies' });
+  await expect(read).toBeDisabled();
+  expect(writes.some(({ body }) => ['read_sa818', 'measure'].includes(body?.action))).toBe(false);
+  await programPort.selectOption(devices[1]);
+  await read.click();
+  await expect(dialog.getByText(/read did not return the programmed frequencies/)).toBeVisible();
+  expect(writes.find(({ body }) => body?.action === 'read_sa818')?.body.device).toBe(devices[1]);
 });
 
 test('commissioning uses only verified SA818 readback to accept the existing frequencies', async ({ page }) => {
@@ -869,13 +895,18 @@ test('commissioning selects factory SHARI carrier polarity and uses the interfac
 });
 
 test('commissioning explains a refused PTT test and does not claim physical feedback', async ({ page }) => {
-  let fail = true;
-  const { dialog } = await installCommissioning(page, { transmitFailure: () => fail, feedback: () => null });
+  let failure = 403;
+  const { dialog } = await installCommissioning(page, { feedback: () => null, commissioningResponse: ({ body }) => {
+    if (failure && body?.action === 'test') return { status: failure, json: {} };
+  } });
   await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
   const testPtt = dialog.getByRole('button', { name: 'Test transmit', exact: true });
   await testPtt.click();
+  await expect(dialog.getByRole('alert')).toContainText('The controller denied this request.');
+  failure = 503;
+  await testPtt.click();
   await expect(dialog.getByRole('alert')).toContainText('The controller could not start the transmit test.');
-  fail = false;
+  failure = undefined;
   await testPtt.click();
   await expect(dialog.getByText('PTT is requested. Check the radio’s transmit indicator for actual keying.')).toBeVisible();
   await testPtt.click();
@@ -1033,6 +1064,32 @@ test('commissioning keeps the transmit toggle focused until the test starts and 
   await expect(transmit).toHaveAttribute('aria-pressed', 'false');
   await expect(transmit).toBeFocused();
   expect(writes.filter(({ body }) => body?.action === 'test').map(({ body }) => body.signal)).toEqual(['reference']);
+});
+
+test('rapidly activating the transmit toggle does not send another request before keying is acknowledged', async ({ page }) => {
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const { dialog, writes } = await installCommissioning(page, { beforeReference: () => {
+    entered.resolve();
+    return release.promise;
+  } });
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  const transmitter = dialog.getByRole('button', { name: 'Test transmit', exact: true });
+  await expect(transmitter).toBeEnabled();
+  try {
+    await transmitter.evaluate(button => {
+      button.click();
+      button.click();
+    });
+    await entered.promise;
+    expect(writes.filter(({ body }) => body?.action === 'test')).toHaveLength(1);
+  } finally {
+    release.resolve();
+  }
+  await expect(transmitter).toHaveAttribute('aria-pressed', 'true');
+  await transmitter.click();
+  await expect(transmitter).toHaveAttribute('aria-pressed', 'false');
+  expect(writes.filter(({ body }) => body?.action === 'test')).toHaveLength(1);
 });
 
 test('commissioning toggles the reference, updates gain while keyed, and gives stopping priority', async ({ page }) => {
@@ -1430,16 +1487,21 @@ test('commissioning can still close explicitly after a tab cleanup request fails
 
 test('commissioning returns to interface selection when the controller retires its lease', async ({ page }) => {
   let readStatus;
-  const { dialog, writes } = await installCommissioning(page, { commissioningResponse: ({ method, path }) => {
-    if (readStatus && method === 'GET' && path === session) return { status: readStatus, json: {} };
-  } });
+  const { dialog, writes } = await installCommissioning(page, {
+    settings: { rx_tone_family: 'ctcss', tx_tone_family: 'none', rx_ctcss_hz: 100, rx_ctcss_source: 'dsp' },
+    commissioningResponse: ({ method, path }) => {
+      if (readStatus && method === 'GET' && path === session) return { status: readStatus, json: {} };
+    },
+  });
   await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
   const next = dialog.getByRole('button', { name: 'Next', exact: true });
-  await next.click();
-  await expect(dialog.getByRole('heading', { name: 'Configure the port' })).toBeFocused();
+  for (const heading of ['Configure the port', 'Receive voice calibration', 'DTMF calibration', 'Receive CTCSS calibration']) {
+    await next.click();
+    await expect(dialog.getByRole('heading', { name: heading, exact: true })).toBeFocused();
+  }
   readStatus = 500;
   await expect(dialog.getByRole('alert')).toBeVisible();
-  await expect(dialog.getByRole('heading', { name: 'Configure the port' })).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: 'Receive CTCSS calibration' })).toBeVisible();
   readStatus = 410;
   await expect(dialog.getByRole('heading', { name: 'Choose and test a radio interface' })).toBeFocused();
   await expect(dialog.getByRole('button', { name: 'Test interface', exact: true })).toBeEnabled();
@@ -1533,6 +1595,23 @@ test('legacy saved-port setup uses the authored name and asks for a missing call
   expect(writes).toEqual([]);
 });
 
+test('saved-port setup asks for a missing effective display name before testing', async ({ page }) => {
+  const { writes } = await installCommissioning(page, { existing: { name: 'Repeater', callsign: 'N0FIX',
+    effective: { callsign: 'N0FIX' } } });
+  await openPortConfiguration(page, 'Repeater');
+  const panel = await selectPortSetting(page, 'Port Setup Wizard');
+  await expect(panel.getByRole('textbox', { name: 'Callsign', exact: true })).toHaveValue('N0FIX');
+  const name = panel.getByRole('textbox', { name: 'Port display name', exact: true });
+  await expect(name).toHaveValue('');
+  const next = panel.getByRole('button', { name: 'Next', exact: true });
+  await next.click();
+  await expect(name).toBeFocused();
+  await name.fill('North repeater');
+  await next.click();
+  await expect(panel.getByRole('button', { name: 'Test current interface' })).toBeEnabled();
+  expect(writes).toEqual([]);
+});
+
 for (const status of [200, 500]) {
   test(`leaving saved-port setup cancels a queued adjustment after keepalive status ${status}`, async ({ page }) => {
     const entered = Promise.withResolvers();
@@ -1574,37 +1653,40 @@ for (const status of [200, 500]) {
   });
 }
 
-test('commissioning does not replace an acknowledged adjustment with an older in-flight meter read', async ({ page }) => {
-  const reading = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  let hold = false;
-  const { dialog, writes } = await installCommissioning(page, { settings: { tx_preemphasis: false },
-    commissioningResponse: async ({ method, path, state }) => {
-      if (!hold || method !== 'GET' || path !== session) return;
-      hold = false;
-      const old = structuredClone(state);
-      reading.resolve();
-      await release.promise;
-      return { headers: { ETag: '"prior-meter-revision"' }, json: old };
-    } });
-  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
-  await expect(dialog.getByRole('button', { name: 'Next', exact: true })).toBeEnabled();
-  const control = dialog.getByRole('checkbox', { name: 'Apply transmit pre-emphasis' });
-  const apply = dialog.getByRole('button', { name: 'Apply interface adjustments' });
-  hold = true;
-  const delayedResponse = page.waitForResponse(response => response.headers().etag === '"prior-meter-revision"');
-  try {
-    await reading.promise;
-    await control.check();
-    await apply.click();
-    await expect.poll(() => writes.some(({ body }) => body?.settings?.tx_preemphasis === true)).toBe(true);
-    await expect(apply).toBeEnabled();
-  } finally {
-    release.resolve();
-  }
-  await delayedResponse;
-  await expect(control).toBeChecked();
-});
+for (const status of [200, 500]) {
+  test(`commissioning ignores an older in-flight meter response with status ${status} after an adjustment`, async ({ page }) => {
+    const reading = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    let hold = false;
+    const { dialog, writes } = await installCommissioning(page, { settings: { tx_preemphasis: false },
+      commissioningResponse: async ({ method, path, state }) => {
+        if (!hold || method !== 'GET' || path !== session) return;
+        hold = false;
+        const old = structuredClone(state);
+        reading.resolve();
+        await release.promise;
+        return { status, headers: { ETag: '"prior-meter-revision"' }, json: status === 200 ? old : {} };
+      } });
+    await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+    await expect(dialog.getByRole('button', { name: 'Next', exact: true })).toBeEnabled();
+    const control = dialog.getByRole('checkbox', { name: 'Apply transmit pre-emphasis' });
+    const apply = dialog.getByRole('button', { name: 'Apply interface adjustments' });
+    hold = true;
+    const delayedResponse = page.waitForResponse(response => response.headers().etag === '"prior-meter-revision"');
+    try {
+      await reading.promise;
+      await control.check();
+      await apply.click();
+      await expect.poll(() => writes.some(({ body }) => body?.settings?.tx_preemphasis === true)).toBe(true);
+      await expect(apply).toBeEnabled();
+    } finally {
+      release.resolve();
+    }
+    await delayedResponse;
+    await expect(control).toBeChecked();
+    await expect(dialog.getByRole('alert')).toHaveCount(0);
+  });
+}
 
 test('commissioning stops an active or a newly acknowledged transmit test when its tab is hidden', async ({ page }) => {
   const entered = Promise.withResolvers();
@@ -1721,6 +1803,33 @@ test('commissioning reads an uncertain save until the exact receipt arrives with
   published = true;
   await check.click();
   await dialog.getByRole('button', { name: 'Finish', exact: true }).click();
+  expect(writes.filter(({ body }) => body?.action === 'save')).toHaveLength(1);
+});
+
+test('commissioning never resubmits an uncertain save after its session expires', async ({ page }) => {
+  let expired = false;
+  const { dialog, writes } = await installCommissioning(page, { commissioningResponse: ({ method, path, body, state }) => {
+    if (body?.action === 'save') {
+      state.save_state = 'uncertain';
+      return { status: 503, json: {} };
+    }
+    if (expired && method === 'GET' && path === session) return { status: 410, json: {} };
+  } });
+  await dialog.getByRole('button', { name: 'Test interface', exact: true }).click();
+  const next = dialog.getByRole('button', { name: 'Next', exact: true });
+  for (const heading of ['Configure the port', 'Receive voice calibration', 'DTMF calibration', 'Review and save the port']) {
+    await next.click();
+    await expect(dialog.getByRole('heading', { name: heading, exact: true })).toBeFocused();
+  }
+  const save = dialog.getByRole('button', { name: 'Save port', exact: true });
+  await save.click();
+  const check = dialog.getByRole('button', { name: 'Read saved settings', exact: true });
+  await expect(check).toBeEnabled();
+  expired = true;
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await check.click();
+  await expect(check).toBeEnabled();
+  await expect(save).toHaveCount(0);
   expect(writes.filter(({ body }) => body?.action === 'save')).toHaveLength(1);
 });
 

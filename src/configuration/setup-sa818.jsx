@@ -27,22 +27,25 @@ function Tone({ label, value, change, t }) {
   </div>;
 }
 
-export function Sa818Setup({ active, detected, devices, reading, readback, readbackStatus, uncertain, busy,
+export function Sa818Setup({ active, detected, devices, reading, readback, readbackStatus, uncertain, busy, simplex,
   select, read, program, useExisting, t }) {
   const [selected, setSelected] = useState('');
   const [edits, setEdits] = useState({});
   const device = reading?.device ?? (devices.length === 1 ? devices[0] : selected);
   const verified = Boolean(device && readbackStatus === 'verified' && readback?.device === device);
+  const incompatible = simplex && (reading ? reading.offset_hz !== 0 : verified && readback.offset_hz !== 0);
+  const accepted = Boolean(reading) && !incompatible && !uncertain;
   const defaults = reading ?? (verified ? readback : undefined);
-  const { frequency, offset, bandwidth, squelch, rxTone, txTone } = {
+  const { frequency, offset: enteredOffset, bandwidth, squelch, rxTone, txTone } = {
     frequency: defaults ? mhz(defaults.rx_hz) : '',
     offset: defaults ? mhz(defaults.offset_hz) : '0',
     bandwidth: defaults?.bandwidth ?? 'wide',
     squelch: defaults?.squelch ?? 4,
     rxTone: defaults?.rx_tone ?? '0000',
     txTone: defaults?.tx_tone ?? '0000',
-    ...(!reading && edits),
+    ...(!accepted && edits),
   };
+  const offset = simplex ? '0.0000' : enteredOffset;
   const edit = (key, value) => setEdits(current => ({ ...current, [key]: value }));
   const rx = Math.round(Number(frequency) * 1_000_000);
   const delta = Math.round(Number(offset) * 1_000_000);
@@ -56,16 +59,16 @@ export function Sa818Setup({ active, detected, devices, reading, readback, readb
     {!detected && <label><input type="checkbox" checked={active} disabled={busy || Boolean(reading) || uncertain}
       onChange={event => select(event.target.checked)} />{t('config-radio-setup-sa818-use-radio')}</label>}
     {active && <>
-      <fieldset disabled={busy || Boolean(reading)}>
+      <fieldset disabled={busy || accepted}>
         <legend>{t('config-radio-setup-sa818-channel')}</legend>
-        {devices.length > 0 && <label>{t('config-radio-setup-sa818-serial')}{' '}<select value={device}
+        {devices.length > 0 && <label>{t('config-radio-setup-sa818-serial')}{' '}<select value={device} disabled={Boolean(reading)}
           onChange={event => setSelected(event.target.value)}>
           <option value="">{t('config-choose')}</option>
           {devices.map(path => <option key={path} value={path}>{path}</option>)}
         </select></label>}
         {devices.length > 0 && readbackStatus != null && <button type="button" disabled={!devices.includes(device)}
           onClick={() => read(device)}>{t('config-radio-setup-sa818-read')}</button>}{' '}
-        <button type="button" disabled={!verified || !devices.includes(device) || uncertain}
+        <button type="button" disabled={!verified || !devices.includes(device) || uncertain || simplex && readback.offset_hz !== 0}
           onClick={() => useExisting(device)}>{t('config-radio-setup-sa818-existing')}</button>
         {verified && !reading && <p role="status">{t('config-radio-setup-sa818-read-verified', {
           receive: mhz(readback.rx_hz), transmit: mhz(readback.rx_hz + readback.offset_hz),
@@ -74,7 +77,7 @@ export function Sa818Setup({ active, detected, devices, reading, readback, readb
         <label>{t('config-radio-setup-sa818-rx')}{' '}<input type="text" inputMode="decimal" value={frequency}
           onChange={event => edit('frequency', event.target.value)} /></label>
         <label>{t('config-radio-setup-sa818-offset')}{' '}<input type="text" inputMode="decimal" value={offset}
-          onChange={event => edit('offset', event.target.value)} /></label>
+          readOnly={simplex} onChange={event => edit('offset', event.target.value)} /></label>
         <p>{valid ? t('config-radio-setup-sa818-tx', { frequency: mhz(tx) }) : t('config-radio-setup-sa818-band-help')}</p>
         {devices.length > 0 && <>
           <p>{t('config-radio-setup-sa818-group-help')}</p>
@@ -95,8 +98,9 @@ export function Sa818Setup({ active, detected, devices, reading, readback, readb
             onClick={() => program(fullGroup)}>{t('config-radio-setup-sa818-program')}</button>{' '}
         </>}
       </fieldset>
+      {incompatible && <p role="status">{t('config-radio-setup-sa818-simplex-offset')}</p>}
       {uncertain && <p role="alert">{t('config-radio-setup-sa818-uncertain')}</p>}
-      {reading && <p role="status">{t(verified ? 'config-radio-setup-sa818-confirmed' : 'config-radio-setup-sa818-applied')}</p>}
+      {accepted && <p role="status">{t(verified ? 'config-radio-setup-sa818-confirmed' : 'config-radio-setup-sa818-applied')}</p>}
     </>}
   </fieldset>;
 }

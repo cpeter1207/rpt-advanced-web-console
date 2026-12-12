@@ -3,7 +3,7 @@ import { HalError } from '../hal/client.js';
 import { Activation, configurationConflict, Feedback } from './resource.jsx';
 import { savedPortReceipt, useCommissioningSession } from './setup-radio-session.js';
 import { isSa818, Sa818Setup } from './setup-sa818.jsx';
-import { CalibrationStep, InterfaceStep, measurementPrompt, PortCountStep, PortSettingsStep, transmitProgress,
+import { CalibrationStep, InterfaceStep, measurementPrompt, PortIdentityStep, PortSettingsStep, transmitProgress,
   TransmitToneStep, VerifyPortStep } from './setup-radio-steps.jsx';
 import './setup-radio.css';
 
@@ -61,7 +61,8 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   const initialDevices = availableInterfaces(collection);
   const modeWritable = !existingPorts && collection.body.site_mode_writable !== false;
   const chooseMode = modeWritable && initialDevices.length !== 1;
-  const [stage, setStage] = useState(chooseMode ? 'count' : 'interface');
+  const [stage, setStage] = useState('identity');
+  const [identity, setIdentity] = useState({ callsign: '', name: '', mode: 'simplex' });
   const [mode, setMode] = useState(!modeWritable ? (collection.body.multiport ? 'multiple' : 'single')
     : chooseMode ? undefined : 'single');
   const [inventory, setInventory] = useState(collection);
@@ -99,16 +100,19 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   const confirmedPreset = confirmedId && (view.interface.presets?.find(item => item.id === confirmedId) ??
     activeInterface?.presets?.find(item => item.id === confirmedId));
   const radioless = confirmedPreset?.radioless === true;
+  const operation = radioless ? 'simplex' : identity.mode;
+  const simplex = operation === 'simplex';
   const externalChannelProgramming = confirmedPreset?.external_channel_programming === true;
   const sa818Supported = !radioless && !externalChannelProgramming && Array.isArray(view?.sa818_devices);
   const sa818Detected = sa818Supported && (confirmedPreset?.sa818 || isSa818(view.interface) || isSa818(activeInterface));
   const sa818Active = sa818Detected || useSa818 || Boolean(view?.sa818_channel || view?.sa818_program_uncertain);
-  const frequencyReady = !sa818Active || Boolean(view?.sa818_channel) && !view?.sa818_program_uncertain;
+  const frequencyReady = !sa818Active || Boolean(view?.sa818_channel) && !view?.sa818_program_uncertain &&
+    (!simplex || view.sa818_channel.offset_hz === 0);
   const capabilities = view?.interface?.capabilities ?? activeInterface?.capabilities ?? {};
   const dspVerified = checks.squelch === 'passed';
   const radioOwnsTone = !dspVerified && (sa818Active || sa818Cos || externalChannelProgramming);
   const pins = view?.interface?.control_pins ?? activeInterface?.control_pins ?? [];
-  const draft = { mode: 'simplex', tone_family: 'none', ...view?.settings, ...edits };
+  const draft = { tone_family: 'none', ...view?.settings, ...edits };
   const result = view?.result;
   const observations = view?.observations;
   const measurementInProgress = result?.state === 'waiting' || result?.state === 'running';
@@ -123,13 +127,13 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   const spokenMeasurement = measurementPrompt(result, t, true, radioless);
   const showSpokenToggle = useSpokenPrompt(spokenCues && !closing,
     transmitting ? spokenTransmit : spokenMeasurement ?? spokenTransmit);
-  const stages = [...(chooseMode ? ['count'] : []), 'interface', 'port', 'voice', ...(!radioless ? ['dtmf',
+  const stages = ['identity', 'interface', ...(!radioless ? ['port'] : []), 'voice', ...(!radioless ? ['dtmf',
     ...(draft.tone_family === 'ctcss' && draft.rx_tone_enabled && draft.rx_ctcss_source === 'dsp' ? ['ctcss'] : []),
     ...(draft.tone_family !== 'none' && draft.tx_tone_enabled ? ['signaling'] : [])] : []), 'verify'];
 
   useLayoutEffect(() => { heading.current?.focus(); }, [stage]);
   useEffect(() => {
-    if (!session && stage !== 'count' && stage !== 'interface' && !receipt && !checkSave) setStage('interface');
+    if (!session && stage !== 'identity' && stage !== 'interface' && !receipt && !checkSave) setStage('interface');
   }, [session, stage, receipt, checkSave]);
   const checkKind = result?.kind;
   const checkState = result?.state;
@@ -193,10 +197,14 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
     void run(radio.release).then(released => { if (released) onClose(); });
   }, [busy, closing, onClose, radio.release, run]);
 
+  function updateIdentity(key, value) {
+    setIdentity(current => ({ ...current, [key]: value,
+      ...(key === 'callsign' && (!current.name || current.name === current.callsign) && { name: value }) }));
+  }
+
   function update(key, value) {
     setAutomaticCheck(undefined);
-    setEdits(current => ({ ...current, [key]: value,
-      ...(key === 'callsign' && (!draft.name || draft.name === draft.callsign) && { name: value }) }));
+    setEdits(current => ({ ...current, [key]: value }));
     const affected = affectedChecks[key];
     if (affected) {
       setChecks(current => ({ ...current, ...Object.fromEntries(affected.map(check => [check, 'needs_verification'])) }));
@@ -219,8 +227,14 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
     }
   }
 
+  function identityChanges(body, nextOperation) {
+    const desired = { ...identity, mode: nextOperation, ...(modeWritable && { multiport: mode === 'multiple' }) };
+    return Object.fromEntries(Object.entries(desired).filter(([key, value]) => value !== body?.settings?.[key]));
+  }
+
   async function applyDraft(signal) {
-    const settings = Object.fromEntries(Object.entries(edits).filter(([, value]) => value !== undefined));
+    const settings = { ...identityChanges(view, operation),
+      ...Object.fromEntries(Object.entries(edits).filter(([, value]) => value !== undefined)) };
     if (Object.keys(settings).length) {
       await command({ action: 'settings', settings }, signal);
       setEdits(current => pendingSettings(current, settings));
@@ -243,13 +257,11 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
     setEdits({});
     setLiveGains({});
     setStopRequested(false);
-    const multiport = mode === 'multiple';
-    if (modeWritable && opened.body.settings?.multiport !== multiport) {
-      await command({ action: 'settings', settings: { multiport } }, signal);
-    }
     const selectedInterface = devices.find(item => item.id === selection.interface_id);
     const selectedPreset = (opened.body.interface?.presets ?? selectedInterface?.presets)?.find(item =>
       item.id === (opened.body.interface?.selected_preset ?? selection.preset));
+    const settings = identityChanges(opened.body, selectedPreset?.radioless ? 'simplex' : identity.mode);
+    if (Object.keys(settings).length) await command({ action: 'settings', settings }, signal);
     if (selectedPreset?.radioless) return;
     const sa818Devices = opened.body.sa818_devices;
     if (selectedPreset?.external_channel_programming || !Array.isArray(sa818Devices) ||
@@ -329,17 +341,14 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   const navigate = direction => {
     setAutomaticCheck(undefined);
     const target = stages[stages.indexOf(stage) + direction];
-    if (!target) return;
+    if (!target || stage === 'identity' && !mode) return;
     if (!session) {
       setStage(target);
       return;
     }
     void run(async signal => {
       await stopTest(signal);
-      if (target === 'count') {
-        await radio.release(signal);
-        setActiveInterface(undefined);
-      } else if (direction > 0) await applyDraft(signal);
+      if (direction > 0) await applyDraft(signal);
       setTransmitStarted(false);
       setStage(target);
     });
@@ -387,19 +396,20 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
   const common = { t, draft, update, busy: controlsBusy, capabilities, observations, radioless,
     test, measure, stop, applyLevels, limits, prompt, txProgress, transmitting };
   const radioFrequencyPanel = sa818Supported && <Sa818Setup key={session.url} t={t}
-    active={sa818Active} detected={sa818Detected} devices={view.sa818_devices} reading={view.sa818_channel}
+    active={sa818Active} detected={sa818Detected} devices={view.sa818_devices} reading={view.sa818_channel} simplex={simplex}
     readback={view.sa818_readback} readbackStatus={view.sa818_read_status}
     uncertain={view.sa818_program_uncertain} busy={controlsBusy || transmitting}
     select={setUseSa818} program={programSa818} read={readSa818} useExisting={confirmSa818} />;
   return <section className="radio-setup" aria-busy={controlsBusy}>
     <h3 ref={heading} tabIndex={-1}>{t('config-radio-setup-step-' + (stage === 'voice' && radioless ? 'microphone' : stage))}</h3>
     {setupError ? <p role="alert">{t(setupError)}</p> : <Feedback error={error} t={t} />}
-    {stage !== 'count' && showSpokenToggle && <p>
+    {stage !== 'identity' && showSpokenToggle && <p>
       <label><input type="checkbox" checked={spokenCues} aria-describedby={spokenHelp}
         onChange={event => setSpokenCues(event.target.checked)} />{t('config-radio-setup-spoken')}</label>{' '}
       <span id={spokenHelp}>{t(radioless ? 'config-radio-setup-local-spoken-help' : 'config-radio-setup-spoken-help')}</span>
     </p>}
-    {stage === 'count' && <PortCountStep {...{ mode, setMode, t }} />}
+    {stage === 'identity' && <PortIdentityStep {...{ identity, radioless, chooseMode, mode, setMode, form, t }}
+      update={updateIdentity} busy={controlsBusy} advance={() => navigate(1)} />}
     {stage === 'interface' && <InterfaceStep {...{ ...common, devices, selected, setSelected, manual, setManual, manualOpen,
       rescan, acquire, changeInterface, pins, sa818Cos, selectReceiveQualifier, confirmedPreset, checks, adjustTransmitGain,
       transmitRequested, radioFrequencyPanel, frequencyReady, checkingReceiver: Boolean(automaticCheck), radioOwnsTone }}
@@ -420,8 +430,8 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, t, clos
     </> : <div className="config-account-actions">
       {stages.indexOf(stage) > 0 && <button type="button" disabled={controlsBusy} onClick={() => navigate(-1)}>{t('config-setup-service-back')}</button>}
       {stage === 'verify' ? <button type="button" disabled={controlsBusy || !session} onClick={save}>{t('config-radio-setup-save')}</button>
-        : stage === 'port' ? <button type="submit" form={form} disabled={controlsBusy}>{t('config-setup-service-next')}</button>
-          : <button type="button" disabled={controlsBusy || (stage === 'count' ? !mode : !session) || stage === 'interface' && (!frequencyReady || Boolean(automaticCheck))}
+        : stage === 'identity' || stage === 'port' ? <button type="submit" form={form} disabled={controlsBusy || !mode}>{t('config-setup-service-next')}</button>
+          : <button type="button" disabled={controlsBusy || !session || stage === 'interface' && (!frequencyReady || Boolean(automaticCheck))}
             onClick={() => navigate(1)}>{t('config-setup-service-next')}</button>}
     </div>}
   </section>;

@@ -34,15 +34,32 @@ export function SetupObservations({ fields, observations, t }) {
   </dl>;
 }
 
-export function PortCountStep({ mode, setMode, t }) {
+function PortCount({ mode, setMode, t }) {
   const name = useId();
   return <fieldset>
     <legend>{t('config-radio-setup-port-count')}</legend>
     {['single', 'multiple'].map(value => <div key={value}>
-      <label><input type="radio" name={name} checked={mode === value} onChange={() => setMode(value)} />
+      <label><input type="radio" name={name} required checked={mode === value} onChange={() => setMode(value)} />
         {t('config-radio-setup-' + value)}</label>
     </div>)}
   </fieldset>;
+}
+
+export function PortIdentityStep({ identity, update, radioless, chooseMode, mode, setMode, busy, form, advance, t }) {
+  return <form id={form} onSubmit={event => { event.preventDefault(); advance(); }}>
+    <fieldset disabled={busy}>
+      <legend>{t('config-port-settings')}</legend>
+      <label>{t('config-collection-column-callsign')}{' '}<input required maxLength={16} pattern={String.raw`[A-Za-z0-9\/\-]+`}
+        value={identity.callsign} onChange={event => update('callsign', event.target.value.toUpperCase())} /></label>
+      <label>{t('config-radio-setup-port-name')}{' '}<input required maxLength={63} value={identity.name}
+        onChange={event => update('name', event.target.value)} /></label>
+      {!radioless && <Choice name={t('config-radio-setup-port-mode')} value={identity.mode} change={value => update('mode', value)}
+        options={[
+          ['simplex', t('config-port-factory-simplex')], ['repeater', t('config-radio-setup-full-duplex')],
+        ]} />}
+      {chooseMode && <PortCount {...{ mode, setMode, t }} />}
+    </fieldset>
+  </form>;
 }
 
 const operatorPrompts = new Set(['wait_for_idle', 'key_radio', 'unkey_radio', 'open_squelch', 'close_squelch',
@@ -56,7 +73,8 @@ const localPrompts = {
 };
 
 export function measurementPrompt(result, t, spoken = false, radioless = false) {
-  if (!result || !['waiting', 'running'].includes(result.state) || !operatorPrompts.has(result.prompt)) return undefined;
+  const releaseAfterCtcss = result?.kind === 'ctcss' && result.state === 'needs_verification' && result.prompt === 'unkey_radio';
+  if (!result || !(['waiting', 'running'].includes(result.state) || releaseAfterCtcss) || !operatorPrompts.has(result.prompt)) return undefined;
   if (radioless) {
     const local = localPrompts[result.prompt];
     return local && t('config-radio-setup-local-prompt-' + local);
@@ -388,7 +406,7 @@ function ToneSettings({ direction, draft, update, capabilities, t }) {
   </fieldset>;
 }
 
-export function PortSettingsStep({ draft, update, capabilities, busy, form, advance, radioless, t }) {
+export function PortSettingsStep({ draft, update, capabilities, busy, form, advance, t }) {
   const chooseFamily = family => {
     update('tone_family', family);
     if (family === 'none') {
@@ -404,25 +422,15 @@ export function PortSettingsStep({ draft, update, capabilities, busy, form, adva
   return <form id={form} onSubmit={event => { event.preventDefault(); advance(); }}>
     <fieldset disabled={busy}>
       <legend>{t('config-port-settings')}</legend>
-      <label>{t('config-collection-column-callsign')}{' '}<input required maxLength={16} pattern={String.raw`[A-Za-z0-9\/\-]+`}
-        value={draft.callsign ?? ''} onChange={event => update('callsign', event.target.value.toUpperCase())} /></label>
-      <label>{t('config-radio-setup-port-name')}{' '}<input required maxLength={63} value={draft.name ?? ''}
-        onChange={event => update('name', event.target.value)} /></label>
-      {!radioless && <>
-        <Choice name={t('config-radio-setup-port-mode')} value={draft.mode} change={value => update('mode', value)}
-          options={[
-            ['simplex', t('config-port-factory-simplex')], ['repeater', t('config-radio-setup-full-duplex')],
-          ]} />
-        <p>{t('config-radio-setup-manual-frequency')}</p>
-        <Choice name={t('config-radio-setup-tone-family')} value={draft.tone_family} change={chooseFamily}
-          options={[
-            ['none', t('config-radio-setup-squelch-carrier')], ['ctcss', t('config-radio-setup-ctcss')],
-            ...(capabilities.dcs ? [['dcs', t('config-radio-setup-dcs')]] : []),
-          ]} />
-        {draft.tone_family !== 'none' && <>
-          <ToneSettings direction="rx" {...{ draft, update, capabilities, t }} />
-          <ToneSettings direction="tx" {...{ draft, update, capabilities, t }} />
-        </>}
+      <p>{t('config-radio-setup-manual-frequency')}</p>
+      <Choice name={t('config-radio-setup-tone-family')} value={draft.tone_family} change={chooseFamily}
+        options={[
+          ['none', t('config-radio-setup-squelch-carrier')], ['ctcss', t('config-radio-setup-ctcss')],
+          ...(capabilities.dcs ? [['dcs', t('config-radio-setup-dcs')]] : []),
+        ]} />
+      {draft.tone_family !== 'none' && <>
+        <ToneSettings direction="rx" {...{ draft, update, capabilities, t }} />
+        <ToneSettings direction="tx" {...{ draft, update, capabilities, t }} />
       </>}
     </fieldset>
   </form>;
@@ -507,7 +515,7 @@ export function VerifyPortStep({ draft, checks, capabilities, radioless, t }) {
   const stages = radioless ? ['voice', 'reference'] : [
     'noise',
     ...(capabilities.dsp_squelch ? ['squelch'] : []),
-    ...(capabilities.cos ? ['cos'] : []),
+    ...(capabilities.cos && checks.squelch !== 'passed' ? ['cos'] : []),
     ...(capabilities.ptt ? ['reference'] : []),
     'voice', 'dtmf',
     ...(draft.rx_tone_enabled && draft.tone_family === 'ctcss' && draft.rx_ctcss_source === 'dsp' ? ['ctcss'] : []),

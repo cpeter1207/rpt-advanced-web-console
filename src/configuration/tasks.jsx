@@ -698,7 +698,7 @@ export function PortHomeAction({ action, port, api, entry, t, label, onPortsRead
       const ports = await members(api, collection, undefined, true);
       onPortsReadback?.(ports);
       const targets = [accepted?.location, ...api.links(accepted, 'self')];
-      const created = create && ports.find(resource => targets.includes(resource.url));
+      const created = create ? ports.find(resource => targets.includes(resource.url)) : undefined;
       if (multiple !== null) {
         if (!created) throw { code: 'readback_failed' };
         const site = await api.follow(entry, 'rpt:site');

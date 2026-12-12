@@ -1969,6 +1969,7 @@ test('create and remove a port through the advertised collection and member', as
     rosterRefresh.resolve();
   }
   await expect(port).toHaveCount(0);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(homeHeading(page)).toBeFocused();
   expect(calls[1]).toMatchObject({ method: 'DELETE', pathname: portPath, etag: '"fixture-2"' });
 });

@@ -1,8 +1,21 @@
 import { HalError, strongValidator } from '../hal/client.js';
+import { setField } from './authoring.js';
 
 const queues = new WeakMap();
 const debounce = 250;
 const requestDeadline = 8000;
+const interfaceGainKeys = ['input_gain_db', 'output_a_gain_db', 'output_b_gain_db'];
+
+/** Preview gain adjustments while retaining the saved audio device and routing. */
+export function interfaceLevelPreview(saved, draft) {
+  if (interfaceGainKeys.every(key => saved.audio?.[key] === draft.audio?.[key])) return saved;
+  const audio = { ...saved.audio };
+  for (const key of interfaceGainKeys) {
+    if (draft.audio?.[key] === undefined) delete audio[key];
+    else audio[key] = draft.audio[key];
+  }
+  return setField(saved, ['audio'], Object.keys(audio).length ? audio : undefined);
+}
 
 export function previewCollection(api, section) {
   const [href] = api.links(section, 'rpt:preview');

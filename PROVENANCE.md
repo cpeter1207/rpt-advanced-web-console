@@ -11,14 +11,15 @@ acceptance. [Approved design](https://github.com/cpeter1207/rpt_advanced/blob/66
 The build compiles and checks the reviewed Fluent mapping against the bundled
 controller schema. The schema includes the AllStarLink codec contract from
 controller revision `50b748357542a3710be7700eff3840c70a890769` and the TX settle
-grace period. The mapping extends the original controller catalog with labels
-for these settings.
+grace period. It also carries RF DTMF decoder gain from controller revision
+`926cd65d1f8e4cc666bf2e5a07978870962c0ad5`. The mapping extends the original
+controller catalog with contextual labels for these settings.
 When either input changes, rerun `npm run check` and `npm test`.
 
 | Local input | Controller path | SHA-256 |
 | --- | --- | --- |
-| `contracts/repeater-management.schema.json` | `repeater-management.schema.json` | `f366353c97f7d1ed343cdcad0ef6f237fa9ba3d3c31d57d76670ae4c4e723538` |
-| `contracts/controller-react-fluent-mapping.tsv` | Based on `docs/superpowers/specs/controller-react-fluent-mapping.tsv` | `0719be1522d2ac5868e826a726ef98b37ab69a3f0f178144da342dec5e0931ae` |
+| `contracts/repeater-management.schema.json` | `repeater-management.schema.json` | `8888331de28d9089189f5b0da53ee973ced213f7611eb696db6036e56cde918a` |
+| `contracts/controller-react-fluent-mapping.tsv` | Based on `docs/superpowers/specs/controller-react-fluent-mapping.tsv` | `10e09dac62582443e65f459aad9cbc99f2f0f854dff6165941d4f106a0d8ab66` |
 
 ## Console license and browser dependencies
 

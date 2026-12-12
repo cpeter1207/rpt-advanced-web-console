@@ -14,24 +14,7 @@ import { AudioChain, processingStages } from './audio-chain.jsx';
 import { CodecOrder } from './codec-order.jsx';
 import { EquipmentSourceFields, PortAccessChoices } from './equipment.jsx';
 import { publicSettingPreview, publicSettingText, rigModelLabel } from './presentation.js';
-
-// Standard DCS presets. The active provider validates any exact code entered.
-// https://www.kenwood.com/usa/Support/pdf/TM-V71%20English%20O-M.pdf
-const dcsCodePresets = [
-  '023', '025', '026', '031', '032', '036', '043', '047',
-  '051', '053', '054', '065', '071', '072', '073', '074',
-  '114', '115', '116', '122', '125', '131', '132', '134',
-  '143', '145', '152', '155', '156', '162', '165', '172',
-  '174', '205', '212', '223', '225', '226', '243', '244',
-  '245', '246', '251', '252', '255', '261', '263', '265',
-  '266', '271', '274', '306', '311', '315', '325', '331',
-  '332', '343', '346', '351', '356', '364', '365', '371',
-  '411', '412', '413', '423', '431', '432', '445', '446',
-  '452', '454', '455', '462', '464', '465', '466', '503',
-  '506', '516', '523', '526', '532', '546', '565', '606',
-  '612', '624', '627', '631', '632', '654', '662', '664',
-  '703', '712', '723', '731', '732', '734', '743', '754',
-];
+import { dcsCodePresets } from './tone-presets.js';
 
 const inputPattern = (schema) => {
   if (!schema.pattern) return undefined;
@@ -83,7 +66,7 @@ export function FieldError({ id, message }) {
 
 const cornerStepFloor = hertz => hertz > 0 && hertz < 1 ? hertz : 1;
 
-function Numeric({ schema, keyName, value, update, name, presets, t, clearFieldError, firstScanRows, scanRow, omitBlank, ...inputProps }) {
+function Numeric({ schema, keyName, value, update, name, presets, t, clearFieldError, firstScanRows, scanRow, omitBlank, syncValue, ...inputProps }) {
   const field = useRef(null);
   const uncommittedNumber = useRef(undefined);
   const { exclusiveMinimum, exclusiveMaximum } = schema;
@@ -143,6 +126,9 @@ function Numeric({ schema, keyName, value, update, name, presets, t, clearFieldE
     }
     if (input.validity.valid) clearFieldError?.(input.id);
   }, [minimum, maximum, exclusiveMinimum, exclusiveMaximum, step, firstScanRows, scanRow]);
+  useLayoutEffect(() => {
+    if (syncValue && field.current.valueAsNumber !== value) field.current.value = value ?? '';
+  }, [syncValue, value]);
   return <>
     {level && <input className="audio-level-control" type="range" aria-label={t('config-level-slider', { name })}
       min={minimum} max={maximum} step={step} value={value ?? minimum}
@@ -181,7 +167,7 @@ function Scalar({ schema: declared, keyName, name, path, value, update, context,
   const isRigMode = profile === 'memories' && keyName === 'mode' || profile === 'limits' && path.at(-2) === 'modes';
   const portLanguage = context.portSetup && pointer(path) === '/configuration/language';
   const languageOptions = ['en-US', 'en-GB', 'en-CA', 'en-AU', 'es-US', 'es-MX', 'es-ES', 'fr-CA', 'fr-FR',
-    'de-DE', 'it-IT', 'pt-BR', ...globalThis.navigator.languages];
+    'de-DE', 'it-IT', 'pt-BR', ...(globalThis.navigator?.languages ?? [])];
   const choices = portLanguage ? schema.enum ?? [...new Set(languageOptions)]
     : isRigMode ? rigModes(context.rigModel, schema.enum) : schema.enum;
   const languageNames = portLanguage ? new Intl.DisplayNames(undefined, { type: 'language', languageDisplay: 'standard' }) : null;
@@ -258,6 +244,7 @@ function Scalar({ schema: declared, keyName, name, path, value, update, context,
     input = <Numeric key={type} {...common} schema={schema} keyName={keyName} value={value} update={update} name={name} t={t}
       firstScanRows={context.firstScanRows} scanRow={path.at(-1)}
       presets={presets} omitBlank={omitBlank} required={required || (!omitBlank && value !== undefined)}
+      syncValue={context.setupAccount && profile === 'phone-patch' && parent === 'provider' && keyName === 'port'}
       clearFieldError={context.clearFieldError} />;
   } else if (type === 'string' || (type === undefined && typeof value === 'string')) {
     const props = { ...common, value: value ?? '', minLength: schema.minLength, maxLength: schema.maxLength,
@@ -1392,8 +1379,8 @@ function Field({ node, path, name, value, effective, context, required, update, 
 }
 
 /** Render known fields through their advertised schema and Fluent vocabulary. */
-export function ProfileFields({ schema, draft, effective, sources, profile, t, label, api, entry, base, update, readOnly, editableAll, fieldMessages, clearFieldError, direct, authored, showSetting, creating, eventReferences, automation, collectionCommit, configurationFields, configurationParent = [], messageLanguage, rigControlOptions, equipment, rigModel, portSetup }) {
-  const context = { root: schema, update, t, label, profile, messageProfile: messageProfiles.has(profile), sources, api, entry, base, readOnly, editableAll, fieldMessages, clearFieldError, direct, authored, showSetting, creating, eventReferences, automation, collectionCommit, messageLanguage, rigControlOptions, equipment, rigModel, portSetup };
+export function ProfileFields({ schema, draft, effective, sources, profile, t, label, api, entry, base, update, readOnly, editableAll, fieldMessages, clearFieldError, direct, authored, showSetting, creating, eventReferences, automation, collectionCommit, configurationFields, configurationParent = [], messageLanguage, rigControlOptions, equipment, rigModel, portSetup, setupAccount }) {
+  const context = { root: schema, update, t, label, profile, messageProfile: messageProfiles.has(profile), sources, api, entry, base, readOnly, editableAll, fieldMessages, clearFieldError, direct, authored, showSetting, creating, eventReferences, automation, collectionCommit, messageLanguage, rigControlOptions, equipment, rigModel, portSetup, setupAccount };
   if (!schema) return null;
   if (configurationFields) {
     const path = ['configuration', ...configurationParent];

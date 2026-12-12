@@ -198,6 +198,7 @@ field	*	domain		controller-ui-field-domain	Domain	schema	Use the runtime profile
 field	*	dropped_blocks		controller-ui-field-dropped-blocks	Dropped blocks	schema	Use the runtime profile
 field	*	dropped_snapshots		controller-ui-field-dropped-snapshots	Dropped snapshots	rest,schema,status	Use the runtime profile
 field	*	dsrdtr		controller-ui-field-dsrdtr	DSR/DTR	schema	Use the runtime profile
+field	*	dtmf		controller-ui-field-dtmf	DTMF decoder	rest,schema	Receive signaling
 field	*	dtmf_id		controller-ui-field-dtmf-id	DTMF ID	schema	Use the runtime profile
 field	*	duck_db		controller-ui-field-duck-db	Duck (dB)	schema	Use the runtime profile
 field	*	due_ms		controller-ui-field-due-ms	Due (ms)	schema	Use the runtime profile
@@ -938,6 +939,7 @@ override	tx-audio#/configuration/processing/bandpass	bandpass		controller-ui-fie
 override	rx-audio#/configuration/input_gain_db	input_gain_db		controller-ui-field-rx-input-gain	Receive input gain (dB)	profile	Range plus numeric input if bounded
 override	rx-audio#/configuration/output_gain_db	output_gain_db		controller-ui-field-rx-output-gain	Receive output gain (dB)	profile	Range plus numeric input if bounded
 override	rx-signaling#/configuration/ctcss/frequency_hz	frequency_hz		controller-ui-field-rx-ctcss-frequency	Receive CTCSS tone (Hz)	profile	Select a tone
+override	rx-signaling#/configuration/dtmf/gain_db	gain_db		controller-ui-field-rx-dtmf-gain	DTMF decoder input gain (dB)	profile	Numeric input
 override	tx-signaling#/configuration/ctcss/frequency_hz	frequency_hz		controller-ui-field-tx-ctcss-frequency	Transmit CTCSS tone (Hz)	profile	Select a tone
 override	rx-signaling#/configuration/dcs/code	code		controller-ui-field-rx-dcs-code	Receive DCS code	profile	Code combobox
 override	tx-signaling#/configuration/dcs/code	code		controller-ui-field-tx-dcs-code	Transmit DCS code	profile	Code combobox

@@ -1,5 +1,5 @@
 import { expect, test } from './runner.js';
-import { openConfigurationTask, openNavigationPage, port } from './fixture.js';
+import { homeHeading, installFixture, openConfigurationTask, openNavigationPage, port } from './fixture.js';
 
 const mount = '/api/v1';
 const sitePath = mount + '/configuration/site/';
@@ -23,7 +23,7 @@ const audio = {
 const tag = revision => '"settings-' + revision + '"';
 
 async function installAudio(page, {
-  concurrentChange, siteAvailable = () => true, changeSiteOnReadback = false, waitForReadback, multiport,
+  concurrentChange, siteAvailable = () => true, changeSiteOnReadback = false, waitForReadback, multiport, conflictValidator,
 } = {}) {
   const calls = [];
   let revision = 1;
@@ -86,12 +86,14 @@ async function installAudio(page, {
       }
       if (path === portAudio) await waitForReadback?.(revision);
       const body = responses[path]?.();
-      return route.fulfill({ status: body ? 200 : 404, headers: { ETag: tag(revision) }, json: body ?? {} });
+      const etag = path === portAudio && revision > 1 && conflictValidator ? conflictValidator(revision) : tag(revision);
+      return route.fulfill({ status: body ? 200 : 404, headers: etag ? { ETag: etag } : {}, json: body ?? {} });
     }
     if (request.method() !== 'PATCH' || path !== portAudio) return route.fulfill({ status: 405, json: {} });
     const etag = request.headers()['if-match'];
     const body = request.postDataJSON();
     calls.push({ etag, body });
+    if (conflictValidator && revision === 1) revision++;
     if (concurrentChange && revision === 1) {
       if (concurrentChange === 'remove-port-gain') delete local.input_gain_db;
       else site.input_gain_db = -6.5;
@@ -121,6 +123,72 @@ async function openAudio(page) {
 async function saveSettings(page) {
   await page.getByRole('button', { name: 'Save', exact: true }).click();
 }
+
+test('receive signaling saves RF DTMF gain without sending it to hardware preview', async ({ page }) => {
+  const signaling = portPath + 'rx/signaling/';
+  const preview = signaling + 'preview/';
+  const profilePath = mount + '/profiles/rx-signaling/';
+  const schemaPath = mount + '/schemas/rx-signaling/';
+  const calls = [];
+  const previews = [];
+  let gain = 0;
+  let level = 200;
+  await installFixture(page, { resources: {
+    [mount + '/']: { _links: { 'rpt:site': link(sitePath), 'rpt:ports': link(portsPath), describedby: link('openapi.json') } },
+    [mount + '/openapi.json']: { servers: [{ url: mount }], paths: {
+      [signaling.slice(mount.length)]: { get: {}, patch: {
+        requestBody: { content: { 'application/json-patch+json': {} } },
+      } },
+      [preview.slice(mount.length) + '{preview}/']: { put: {
+        parameters: [{ in: 'header', name: 'If-Match' }, { in: 'header', name: 'If-None-Match' }],
+        requestBody: { content: { 'application/hal+json': {} } },
+      }, delete: { parameters: [{ in: 'header', name: 'If-Match', required: true }] } },
+    } },
+    [sitePath]: { configuration: { name: 'Site' }, _links: { self: link(sitePath) } },
+    [portsPath]: { _links: { item: [link(portPath)] } },
+    [portPath]: { id: port, configuration: { name: 'Radio port' }, _links: {
+      self: link(portPath), 'rpt:rx-signaling': link(signaling), 'rpt:sections': [link(signaling)],
+    } },
+    [profilePath]: { profile: 'rx-signaling', _links: { describedby: link(schemaPath) } },
+    [schemaPath]: { type: 'object', properties: { configuration: { type: 'object', properties: {
+      dtmf: { type: 'object', properties: { gain_db: { type: 'number', minimum: -30, maximum: 30 } } },
+      squelch: { type: 'object', properties: { level: { type: 'integer', minimum: 0, maximum: 999 } } },
+    } } } },
+  } });
+  await page.route('**' + signaling, route => {
+    const request = route.request();
+    if (request.method() === 'PATCH') {
+      const body = request.postDataJSON();
+      calls.push({ etag: request.headers()['if-match'], body });
+      gain = body.find(change => change.path === '/configuration/dtmf/gain_db')?.value ?? gain;
+      level = body.find(change => change.path === '/configuration/squelch/level')?.value ?? level;
+      return route.fulfill({ status: 202, json: { desired_revision: 'dtmf-2' } });
+    }
+    return route.fulfill({ headers: { ETag: '"dtmf-1"' }, json: {
+      configuration: { dtmf: { gain_db: gain }, squelch: { level } },
+      _links: { self: link(signaling), profile: link(profilePath), 'rpt:preview': link(preview) },
+    } });
+  });
+  await page.route('**' + preview + '**', route => {
+    if (route.request().method() === 'DELETE') return route.fulfill({ status: 204 });
+    previews.push(route.request().postDataJSON());
+    return route.fulfill({ headers: { ETag: '"preview-1"' }, json: { phase: 'applied', lease_seconds: 60 } });
+  });
+  await page.goto('/?view=configuration&port=' + port);
+  await openConfigurationTask(page, 'Radio & Audio', 'RX signaling');
+  const input = page.getByRole('spinbutton', { name: 'DTMF decoder input gain (dB)', exact: true });
+  await expect(input).toHaveValue('0');
+  await input.fill('4.5');
+  await page.getByRole('spinbutton', { name: /level/i }).fill('250');
+  await expect.poll(() => previews.at(-1)).toEqual({
+    base_etag: '"dtmf-1"', configuration: { dtmf: { gain_db: 0 }, squelch: { level: 250 } },
+  });
+  await saveSettings(page);
+  await expect.poll(() => calls).toEqual([{ etag: '"dtmf-1"', body: [
+    { op: 'replace', path: '/configuration/dtmf/gain_db', value: 4.5 },
+    { op: 'replace', path: '/configuration/squelch/level', value: 250 },
+  ] }]);
+});
 
 test('port controls edit inherited values directly and Reset stages sparse removals', async ({ page }) => {
   const calls = await installAudio(page);
@@ -267,6 +335,50 @@ test('a stale site value is compared again against the preserved typed edit', as
     { etag: tag(2), body: [{ op: 'replace', path: '/configuration/input_gain_db', value: -4.25 }] },
   ]);
 });
+
+test('switching settings scope aborts a pending stale-draft comparison', async ({ page }) => {
+  const read = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let hold = false;
+  const calls = await installAudio(page, { siteAvailable: () => false, waitForReadback: () => {
+    if (!hold) return;
+    read.resolve();
+    return release.promise;
+  } });
+  await openAudio(page);
+  const refresh = page.getByRole('button', { name: 'Read current settings', exact: true });
+  await expect(refresh).toBeVisible();
+  hold = true;
+  try {
+    await refresh.click();
+    await read.promise;
+    const aborted = page.waitForEvent('requestfailed', request => new URL(request.url()).pathname === portAudio);
+    await page.evaluate(() => {
+      history.pushState(null, '', '?view=configuration');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    expect((await aborted).failure()).toBeTruthy();
+  } finally {
+    hold = false;
+    release.resolve();
+  }
+  expect(calls).toEqual([]);
+  await expect(page.getByRole('button', { name: 'Review draft against current values' })).toHaveCount(0);
+});
+
+for (const [name, validator] of [['unchanged', () => tag(1)], ['weak', revision => 'W/' + tag(revision)], ['absent', () => null]]) {
+  test(`ordinary settings retain edits and avoid a replay after a ${name} readback validator`, async ({ page }) => {
+    const calls = await installAudio(page, { conflictValidator: validator });
+    await openAudio(page);
+    const gain = page.getByRole('spinbutton', { name: 'Receive input gain (dB)', exact: true });
+    await gain.fill('3.5');
+    await saveSettings(page);
+    await expect(page.getByRole('alert')).toContainText('The configuration changed');
+    await expect(page.getByRole('button', { name: 'Review draft against current values', exact: true })).toBeVisible();
+    await expect(gain).toHaveValue('3.5');
+    expect(calls).toEqual([{ etag: tag(1), body: [{ op: 'replace', path: '/configuration/input_gain_db', value: 3.5 }] }]);
+  });
+}
 
 test('reviewing a concurrent removal of a port gain preserves the draft for one new Save', async ({ page }) => {
   const calls = await installAudio(page, { concurrentChange: 'remove-port-gain' });

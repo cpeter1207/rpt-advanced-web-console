@@ -5,6 +5,7 @@ test('message parts retain the remaining rows after a removal and a failed roste
   const api = '/api/v1';
   const site = api + '/configuration/site/';
   const collection = site + 'telemetry/messages/';
+  const projection = collection.replace('/configuration/', '/effective/');
   const opening = collection + '1b3b26be-300f-4de9-895e-bae6b70300f5/';
   const closing = collection + '7e7c931a-8af5-496f-8447-116859a79007/';
   const retired = collection + '11c55eac-5093-4360-9afd-2db3efab4436/';
@@ -25,6 +26,8 @@ test('message parts retain the remaining rows after a removal and a failed roste
   const original = { key: 'net-opening', configuration: { content: 'Original opening message' }, etag: '"opening-1"' };
   const messages = new Map([[opening, { ...original }]]);
   let revision = 1;
+  let allowMessageEdit = false;
+  const meta = () => ({ configuration_revision: 'messages-' + revision });
 
   await installFixture(page, { resources: {
     [api + '/']: { _links: { 'rpt:site': link(site), describedby: link(openapi) } },
@@ -44,6 +47,16 @@ test('message parts retain the remaining rows after a removal and a failed roste
     const current = 'messages-' + revision;
     return route.fulfill({ json: { status: { active_revision: current, desired_revision: current, storage: 'ready' } } });
   });
+  await page.route('**' + projection + '**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === projection) return route.fulfill({ json: { meta: meta(), _links: {
+      self: link(projection), item: [...messages.keys()].map(target => link(target.replace('/configuration/', '/effective/'))),
+    } } });
+    const current = messages.get(path.replace('/effective/', '/configuration/'));
+    if (!current) return route.fulfill({ status: 404, json: {} });
+    const effective = revision === 1 ? { content: 'Effective opening message' } : current.configuration;
+    return route.fulfill({ json: { key: current.key, effective, meta: meta() } });
+  });
   await page.route('**' + collection + '**', async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -60,7 +73,7 @@ test('message parts retain the remaining rows after a removal and a failed roste
         // This member is removed by another operator between collection and member reads.
         if (revision === 2) listed.push(retired);
         return route.fulfill({ headers: { ETag: '"messages-' + revision + '"' }, json: {
-          _links: { self: link(collection), item: listed.map(link) },
+          meta: meta(), _links: { self: link(collection), item: listed.map(link), 'rpt:effective': link(projection) },
         } });
       }
       if (path === retired) retiredReads++;
@@ -68,11 +81,12 @@ test('message parts retain the remaining rows after a removal and a failed roste
       if (!current) return route.fulfill({ status: 404, json: { error: 'not_found' } });
       if (path === opening) openingReads.push(current.etag);
       return route.fulfill({ headers: { ETag: current.etag }, json: {
-        key: current.key, configuration: current.configuration,
-        _links: { self: link(path), profile: link(profile) },
+        key: current.key, configuration: current.configuration, meta: meta(),
+        _links: { self: link(path), profile: link(profile), 'rpt:effective': link(path.replace('/configuration/', '/effective/')) },
       } });
     }
-    writes.push({ method, path, etag, body: request.postDataJSON() });
+    const body = request.postDataJSON();
+    writes.push({ method, path, etag, body });
     const receipt = (self) => ({ desired_revision: 'messages-' + revision, _links: {
       self: link(self), up: link(collection), 'rpt:changes': link(changes),
     } });
@@ -89,7 +103,11 @@ test('message parts retain the remaining rows after a removal and a failed roste
       return route.fulfill({ status: 202, json: receipt(collection) });
     }
     if (method === 'PATCH' && path === opening) {
-      return route.fulfill({ status: 412, json: { error: 'precondition_failed' } });
+      if (!allowMessageEdit) return route.fulfill({ status: 412, json: { error: 'precondition_failed' } });
+      const current = messages.get(opening);
+      messages.set(opening, { ...current, etag: '"opening-3"', configuration: { content: body[0].value } });
+      revision++;
+      return route.fulfill({ status: 202, json: receipt(opening) });
     }
     return route.fulfill({ status: 405, json: { error: 'method_not_allowed' } });
   });
@@ -99,7 +117,7 @@ test('message parts retain the remaining rows after a removal and a failed roste
   const table = panel.getByRole('table', { name: 'Message Parts', exact: true });
   const first = table.getByRole('row', { name: /net-opening/ });
   const second = table.getByRole('row', { name: /net-closing/ });
-  await expect(first).toContainText('Original opening message');
+  await expect(first).toContainText('Effective opening message');
   const addPart = panel.getByRole('button', { name: 'Add Message Part', exact: true });
   expect.soft(await addPart.evaluate(button => Boolean(button.compareDocumentPosition(
     button.closest('section').querySelector('table'),
@@ -147,4 +165,9 @@ test('message parts retain the remaining rows after a removal and a failed roste
   expect(writes.map(({ method, path, etag }) => [method, path, etag])).toEqual([
     ['POST', collection, '"messages-1"'], ['DELETE', closing, '"closing-1"'], ['PATCH', opening, '"opening-2"'],
   ]);
+  allowMessageEdit = true;
+  await editModal.getByRole('button', { name: 'Review draft against current values', exact: true }).click();
+  await editModal.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(first).toContainText('Unsaved opening draft');
+  expect(writes.at(-1)).toMatchObject({ method: 'PATCH', path: opening, etag: '"opening-2"' });
 });

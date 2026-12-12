@@ -7,16 +7,17 @@ import {
   rebaseDraft, recordSettingEdit, resetSettingPaths, schemaNode, setField, setNewEventField, settingsRevisionMatches, validCredentialValue,
 } from './authoring.js';
 import { isUuid } from '../display-names.js';
+import { strongValidator } from '../hal/client.js';
 import { operationNeedsAttention } from '../hal/operations.js';
 import { readRigOptions } from '../rig-control/capabilities.js';
 import { FieldError, fieldErrorAttributes, ProfileFields } from './fields.jsx';
 import { messageProfiles } from './message-parts.jsx';
-import { accountCreationDefaults, isProtocolAccount, ProtocolAccountSections } from './protocol-accounts.jsx';
+import { accountCreationDefaults, defaultPhonePort, isProtocolAccount, ProtocolAccountSections } from './protocol-accounts.jsx';
 import { GeneralActions } from './general-actions.jsx';
 import { SettingsModal } from './modal.jsx';
 import { hasPortStationSettings } from './port-station.js';
 import { publicSettingPreview, publicSettingText } from './presentation.js';
-import { createSettingsPreview, previewCollection } from './preview.js';
+import { createSettingsPreview, interfaceLevelPreview, previewCollection } from './preview.js';
 
 /** Abort reads when their view is retired and discard any late responses. */
 export function useRead(read, deps) {
@@ -74,6 +75,14 @@ const errorId = error => {
   if (error?.status === 405 || error?.code === 'method_unavailable') return 'config-unavailable';
   return 'config-request-error';
 };
+
+/** Distinguish an activation recovery conflict from concurrent editing. */
+export async function configurationConflict(api, entry, failure, signal) {
+  if (failure.status !== 409) return failure;
+  const health = await api.follow(entry, 'rpt:health', { signal }).catch(() => undefined);
+  return ['failed', 'recovery_required'].includes(health?.body.status?.historical_activation)
+    ? { code: 'configuration_activation_failed' } : failure;
+}
 
 function revealField(control) {
   for (let group = control?.closest('details'); group; group = group.parentElement?.closest('details')) {
@@ -148,7 +157,7 @@ export function SecretEdit({ field, flags, create, name, t, fieldMessages, clear
 
 const passwordPlaceholder = '••••••••';
 
-function AccountPassword({ field, initial, intent, create, disabled, t, fieldMessages, onChange }) {
+function AccountPassword({ field, initial, intent, create, required, disabled, t, fieldMessages, onChange }) {
   const id = useId();
   const input = useRef(null);
   const message = fieldMessages.get(id);
@@ -156,7 +165,7 @@ function AccountPassword({ field, initial, intent, create, disabled, t, fieldMes
   return <div>
     <label htmlFor={id}>{t(pin ? 'config-mailbox-pin' : 'config-account-password')}</label>{' '}
     <input ref={input} type="password" id={id} name={field.path} defaultValue={initial}
-      autoComplete="new-password" required={intent === 'replace' || pin && create} disabled={disabled}
+      autoComplete="new-password" required={required || intent === 'replace' || pin && create} disabled={disabled}
       inputMode={pin ? 'numeric' : undefined} maxLength={pin ? field.maxLength ?? 32 : undefined}
       onChange={event => {
         const control = event.currentTarget;
@@ -202,7 +211,7 @@ function activationOutcome(status, accepted) {
 }
 
 /** Follow save receipts until the running owner reports the revision or a later outcome. */
-export function Activation({ api, receipt, t }) {
+export function Activation({ api, receipt, t, onActive }) {
   const accepted = receipt?.body?.desired_revision;
   const [observation, setObservation] = useState();
   const [refresh, setRefresh] = useState(0);
@@ -222,10 +231,13 @@ export function Activation({ api, receipt, t }) {
     }
     return true;
   }, [api, receipt, refresh]);
-  if (!accepted) return null;
   const status = observation?.receipt === receipt ? observation.status : undefined;
   const outcome = error ? 'config-activation-unavailable' : waitEnded ? 'config-activation-wait-ended'
     : activationOutcome(status, accepted) ?? 'config-activation-reading';
+  useEffect(() => {
+    if (outcome === 'active') onActive?.();
+  }, [outcome, onActive]);
+  if (!accepted) return null;
   const warning = ['config-activation-unavailable', 'config-activation-wait-ended',
     'config-newer-revision', 'config-recovery'].includes(outcome);
   return <div>
@@ -351,6 +363,7 @@ function useSettingsPreview({ api, entry, collection, form, payload, edit }) {
 
 export function Editor({ api, entry, initial, info, t, label, create, onSaved, onReadback, onDiscard, onBusyChange,
   DetailHeading, previewActive, visiblePath, defaults, removalOnly, confirmRemoval, hideRemoval, eventReferences, extraAccountSection, namedMember, messageLanguage, equipment, rigModel, createLabel, portSetup,
+  setupAccount,
 }) {
   const general = useContext(GeneralActions);
   const profile = create ? info.schema?.title?.replace(/-create$/, '').replace(/-collection$/, '') : info.profile;
@@ -382,7 +395,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
   const effectiveDocument = projection => projection && publicAuthored(sparse(projection, true), secretFields);
   const createDocument = () => {
     const draft = fieldDefault(info.schema, info.schema);
-    return accountCreationDefaults(profile, info.schema, defaults(draft));
+    return accountCreationDefaults(profile, info.schema, defaults?.(draft) ?? draft);
   };
   const localDocument = resource => inherited ? {
     key: inherited.body.key,
@@ -392,6 +405,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
   const [resource, setResource] = useState(initial);
   const [baseline, setBaseline] = useState(() => localDocument(initial));
   const [draft, setDraft] = useState(baseline);
+  const customPhonePort = useRef(false);
   const [edits, setEdits] = useState([]);
   const [readings, setReadings] = useState(info);
   const { effective, siteEffective, comparisonBlocked } = readings;
@@ -463,14 +477,32 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
   const writable = create ? canWrite && info.methods.has('POST') : canPatch || canReplace;
   const collection = previewActive && writable && direct && !create && !secretFields.length && !writeBlocked
     ? previewCollection(api, resource) : undefined;
+  const previewingRxSignaling = collection && profile === 'rx-signaling';
+  const previewingInterface = collection && profile === 'interface';
+  const savedConfiguration = baseline.configuration ?? {};
+  const draftConfiguration = localDraft.configuration ?? {};
+  let previewConfiguration = draftConfiguration;
+  if (previewingRxSignaling) previewConfiguration = setField(draftConfiguration, ['dtmf'], savedConfiguration.dtmf);
+  if (previewingInterface) previewConfiguration = interfaceLevelPreview(savedConfiguration, draftConfiguration);
+  const previewHasChanges = previewingRxSignaling || previewingInterface
+    ? draftPatch(savedConfiguration, previewConfiguration).length > 0 : hasChanges;
   const preview = useSettingsPreview({ api, entry, collection, form: editorForm, edit: previewEdit,
-    payload: hasChanges && { base_etag: resource.etag, configuration: localDraft.configuration ?? {} } });
+    payload: previewHasChanges && { base_etag: resource.etag, configuration: previewConfiguration } });
   const previewChanged = () => { if (collection) setPreviewEdit(edit => edit + 1); };
   const update = (path, value, remove) => {
     previewChanged();
     if (direct) setEdits(current => recordSettingEdit(current, formDraft(current).display, path, value, { remove, baseline }));
-    else setDraft(current => create && profile === 'event'
-      ? setNewEventField(current, path, value) : setField(current, path, value));
+    else {
+      const phoneProviderField = setupAccount && profile === 'phone-patch' && path[0] === 'configuration' && path[1] === 'provider'
+        ? path[2] : undefined;
+      if (phoneProviderField === 'port') customPhonePort.current = value !== undefined;
+      const updatePhonePort = phoneProviderField === 'protocol' && !customPhonePort.current &&
+        schemaNode(info.schema, messageConfiguration.properties?.provider).properties?.port;
+      setDraft(current => {
+        const next = create && profile === 'event' ? setNewEventField(current, path, value) : setField(current, path, value);
+        return updatePhonePort ? setField(next, ['configuration', 'provider', 'port'], defaultPhonePort(value)) : next;
+      });
+    }
   };
   const readBack = async (target, signal, allowNoComparison = false) => {
     const fresh = await api.get(target, { signal });
@@ -478,6 +510,9 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
     if (next.comparisonBlocked && !allowNoComparison) throw new Error('settings_defaults_unavailable');
     return { fresh, local: localDocument(fresh), readings: next };
   };
+  const sameSettings = ({ local, readings: next }) => !draftPatch(baseline, local).length &&
+    !draftPatch(effectiveFields, effectiveDocument(next.effective)).length &&
+    !draftPatch(siteFields, effectiveDocument(next.siteEffective)).length;
   const syncAccepted = async (signal, focusSettings = false, saved = pendingRead ?? { local: localDraft }) => {
     try {
       const { fresh, local, readings: next } = await readBack(resource.url, signal);
@@ -499,9 +534,9 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
       setError({ code: 'readback_failed' });
     }
   };
-  const readLatest = async (signal, allowNoComparison) => {
+  const readLatest = async (signal, allowNoComparison, read) => {
     try {
-      const current = await readBack(resource.url, signal, allowNoComparison);
+      const current = await (read ?? readBack(resource.url, signal, allowNoComparison));
       signal.throwIfAborted();
       setLatest(current);
     } catch {
@@ -562,6 +597,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
     setError(null);
     setFieldErrors([]);
     setFallback(false);
+    let conflictRead;
     try {
       if (disablingMultiport && !await confirmSinglePort(controller)) return;
       let body = method === 'DELETE' ? undefined : selectedSave?.local ?? localDraft;
@@ -586,13 +622,31 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
           // A successful sibling write can advance the shared ETag. Only use its exact
           // revision when the authored resource and its displayed defaults still match.
           const current = await readBack(resource.url, signal);
-          if (current.fresh.body.meta?.configuration_revision === siblingRevision &&
-              !draftPatch(baseline, current.local).length &&
-              !draftPatch(effectiveFields, effectiveDocument(current.readings.effective)).length &&
-              !draftPatch(siteFields, effectiveDocument(current.readings.siteEffective)).length) target = current.fresh;
+          if (current.fresh.body.meta?.configuration_revision === siblingRevision && sameSettings(current)) target = current.fresh;
         }
-        signal.throwIfAborted();
-        return api.write(entry, target, method, { etag: target.etag, body, signal });
+        const send = candidate => {
+          signal.throwIfAborted();
+          return api.write(entry, candidate, method, { etag: candidate.etag, body, signal });
+        };
+        try {
+          return await send(target);
+        } catch (failure) {
+          if (signal.aborted || failure.status !== 412 || secretFields.length || disablingMultiport ||
+              !['PATCH', 'PUT'].includes(method)) throw failure;
+          // A controller revision change invalidates every resource validator. Replay
+          // once only when the refreshed resource and all displayed settings match.
+          conflictRead = readBack(resource.url, signal);
+          const current = await conflictRead.catch(() => undefined);
+          if (!current || !sameSettings(current)) throw failure;
+          const { fresh, readings: { effective, siteEffective } } = current;
+          const projections = [effective, siteEffective].filter(Boolean);
+          if (!strongValidator.test(fresh.etag ?? '') || fresh.etag === target.etag ||
+              fresh.body.id !== target.body.id || fresh.body.key !== target.body.key ||
+              (!effective && api.links(fresh, 'rpt:effective').length > 0) ||
+              (projections.length && !settingsRevisionMatches(fresh, ...projections))) throw failure;
+          conflictRead = undefined;
+          return send(fresh);
+        }
       };
       const session = preview.session.current;
       const accepted = await (session ? session.save(write) : write());
@@ -610,19 +664,14 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
       return accepted.body?.desired_revision;
     } catch (failure) {
       if (signal.aborted) return;
-      let feedback = failure;
-      if (failure.status === 409) {
-        const health = await api.follow(entry, 'rpt:health', { signal }).catch(() => undefined);
-        if (signal.aborted) return;
-        if (['failed', 'recovery_required'].includes(health?.body.status?.historical_activation)) {
-          feedback = { code: 'configuration_activation_failed' };
-        }
-      }
+      if (setupAccount && await setupAccount.onSaveFailure(failure, signal)) return;
+      const feedback = await configurationConflict(api, entry, failure, signal);
+      if (signal.aborted) return;
       setError(feedback);
       if (showSecrets) setSecretVersion(version => version + 1);
       if (failure.status === 412) {
         setStale(true);
-        await readLatest(signal, method === 'DELETE');
+        await readLatest(signal, method === 'DELETE', conflictRead);
       }
       if (selectedSave) throw failure;
     } finally {
@@ -674,7 +723,10 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
   const reset = () => {
     if (inlinePassword) clearSecrets();
     previewChanged();
-    if (create && protocolAccount) setDraft(baseline);
+    if (create && protocolAccount) {
+      customPhonePort.current = false;
+      setDraft(baseline);
+    }
     else setEdits(resetPaths.map(path => ({ path, value: fieldsAt(factorySettings, path), reset: true })));
     setDraftVersion(version => version + 1);
     setError(null);
@@ -757,7 +809,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
       return label(args);
     },
     readOnly: !writable, creating: create && !inherited, fieldMessages, showSetting, eventReferences,
-    automation: Boolean(namedMember), collectionCommit, messageLanguage, equipment, portSetup,
+    automation: Boolean(namedMember), collectionCommit, messageLanguage, equipment, portSetup, setupAccount: Boolean(setupAccount),
     clearFieldError: updateFieldError,
     rigControlOptions: info.rigControlOptions, rigModel,
   };
@@ -819,6 +871,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
         aria-label={profile === 'telemetry-settings' ? t('config-general-telemetry') : undefined}
         disabled={busy || readbackRequired || general?.saving}>
         {!flatList && profile !== 'telemetry-settings' && <legend>{t(portSetup ? 'config-port-settings' : genericCreate ? 'config-create-fields' : 'config-settings')}</legend>}
+        {previewingInterface && <p>{t('config-interface-level-preview')}</p>}
         {inherited && <p>{t(messageProfile ? 'config-message-inherited-edit' : 'config-inherited-resource')}</p>}
         {namedMember?.name && <div>
           <label>{t(mailbox ? 'config-mailbox-number' : 'config-collection-column-name')}
@@ -830,12 +883,12 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
           </label>
         </div>}
         {protocolAccount ? <ProtocolAccountSections
-          profile={profile} directory={directory} extra={extraAccountSection} fieldsVersion={fieldsVersion} t={t}
+          profile={profile} directory={directory} extra={extraAccountSection} fieldsVersion={fieldsVersion} setupAccount={setupAccount} t={t}
           render={(configurationFields, configurationParent) => <ProfileFields {...profileFields}
             configurationFields={configurationFields} configurationParent={configurationParent} />}
           password={inlinePassword && <AccountPassword key={secretVersion} field={inlinePassword}
             initial={!create && resource.body.meta?.credentials?.password_configured ? passwordPlaceholder : ''}
-            intent={passwordIntent} disabled={!writable} t={t} fieldMessages={fieldMessages}
+            intent={passwordIntent} required={Boolean(setupAccount)} disabled={!writable} t={t} fieldMessages={fieldMessages}
             onChange={setPasswordIntent} />} />
           : (!showSecrets || create) && <ProfileFields key={fieldsVersion} {...profileFields} />}
         {mailbox && inlinePassword && <AccountPassword key={secretVersion} field={inlinePassword}
@@ -856,7 +909,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
             {(direct || protocolAccount) && <button type="button" disabled={!canReset} onClick={reset}><ControlIcon name="reset" />{t('config-reset-defaults')}</button>}{' '}
             {protocolAccount && removal}
           </>}
-          <button type="button" onClick={discard}><ControlIcon name="discard" />{t(namedMember ? 'config-dialog-discard' : 'config-discard')}</button>
+          {!setupAccount && <button type="button" onClick={discard}><ControlIcon name="discard" />{t(namedMember ? 'config-dialog-discard' : 'config-discard')}</button>}
         </div>}
         {preview.message === 'config-preview-active' && <p>{t(preview.message)}</p>}
         {collection && <div role="status">{preview.message && preview.message !== 'config-preview-active'

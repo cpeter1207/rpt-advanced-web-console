@@ -46,7 +46,8 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
   removePortOnInterfaceSave = false, interfaceTxAssignments = false, interfacePreview = false, generalTelemetry = false,
   speechVoices, discoverSpeechVoices = true, uploadSpeechModels = false, multiport, factoryProfiles, factoryRadio,
   setupServices = [], uncertainSetupService, malformedSetupService, deniedSetupService, replaceSetupService,
-  beforeServiceRead, serviceCollection, serviceSchema, serviceReceipt, serviceWriteStatus, serviceRegistration } = {}) {
+  beforeServiceRead, serviceCollection, serviceSchema, serviceReceipt, serviceWriteStatus, serviceRegistration,
+  serviceCreateLocation, serviceWritable = true } = {}) {
   const calls = [];
   let revision = 1;
   const site = { name: 'Fixture station', ...(multiport != null && { multiport }) };
@@ -212,7 +213,7 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
     const path = protocolsPath + service + '/';
     const currentId = () => replaceSetupService?.(service) ? replacementSetupAccountId : setupAccountId;
     const definition = { allstarlink: 'allstarlink', echolink: 'echolink', 'phone-patch': 'phonePatch' }[service];
-    paths[path.slice(mount.length)] = { get: {}, post: write(media, service) };
+    paths[path.slice(mount.length)] = { get: {}, ...(serviceWritable && { post: write(media, service) }) };
     const advertisedSchema = { ...configuration(schema.$defs[definition]), $defs: schema.$defs };
     schemas[service] = serviceSchema?.(service, advertisedSchema) ?? advertisedSchema;
     resources[path] = () => {
@@ -379,7 +380,8 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
         return route.fulfill({ status: 201, contentType: 'application/hal+json', body: '{' });
       }
       const saved = { ...receipt(pathname + setupAccountId + '/', pathname), created: setupAccountId };
-      return route.fulfill({ status: 201, json: serviceReceipt?.(saved, pathname) ?? saved });
+      return route.fulfill({ status: 201, json: serviceReceipt?.(saved, pathname) ?? saved,
+        ...(serviceCreateLocation && { headers: { Location: pathname + setupAccountId + '/' } }) });
     }
     if (method === 'DELETE' && pathname === portPath) {
       port = null;
@@ -2260,7 +2262,7 @@ for (const [caseName, status, expected] of [
 }
 
 test('optional setup only trusts registration from the account named in the save receipt', async ({ page }) => {
-  await installAuthoring(page, { multiport: false, setupServices: ['echolink'],
+  await installAuthoring(page, { multiport: false, setupServices: ['echolink'], serviceCreateLocation: true,
     serviceCollection: (service, collection, path) => ({ ...collection, _links: { ...collection._links,
       item: collection.configuration.members.length ? [link(path + replacementSetupAccountId + '/')] : [] } }) });
   const dialog = await createSetupFixturePort(page);
@@ -2269,6 +2271,37 @@ test('optional setup only trusts registration from the account named in the save
   const summary = dialog.getByRole('list').filter({ hasText: 'EchoLink' });
   await expect(summary).toHaveAttribute('aria-busy', 'false');
   await expect(summary.getByText('Account settings saved for this port.', { exact: true })).toBeVisible();
+});
+
+test('optional setup recognizes an existing account without asking for its credentials', async ({ page }) => {
+  const calls = await installAuthoring(page, { multiport: false, setupServices: ['echolink'],
+    serviceCollection: (_, collection) => ({ ...collection, configuration: { members: [setupAccountId] } }) });
+  const dialog = await createSetupFixturePort(page);
+  await expect(dialog.getByText('An account is already configured for this port.')).toBeVisible();
+  await expect(dialog.getByLabel('Password', { exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect(dialog.getByText('Configured', { exact: true })).toBeVisible();
+  expect(calls.map(({ pathname }) => pathname)).toEqual([portsPath]);
+});
+
+test('optional setup closes after saving a port without a writable service', async ({ page }) => {
+  const calls = await installAuthoring(page, { multiport: false, setupServices: ['echolink'], serviceWritable: false });
+  const dialog = await createSetupFixturePort(page);
+  await expect(dialog).toHaveCount(0);
+  expect(calls.map(({ pathname }) => pathname)).toEqual([portsPath]);
+});
+
+test('optional account recovery dismisses the setup when the operator session expires', async ({ page }) => {
+  let expired = false;
+  const path = protocolsPath + 'echolink/';
+  const calls = await installAuthoring(page, { multiport: false, setupServices: ['echolink'],
+    beforeServiceRead: url => expired && url === path ? 401 : 0,
+    serviceWriteStatus: () => { expired = true; return 503; } });
+  const dialog = await createSetupFixturePort(page);
+  await fillSetupEchoLink(dialog);
+  await dialog.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(calls.map(({ pathname }) => pathname)).toEqual([portsPath, path]);
 });
 
 test('optional PhonePatch setup respects a schema with no configurable protocol or port', async ({ page }) => {
@@ -2281,6 +2314,29 @@ test('optional PhonePatch setup respects a schema with no configurable protocol 
   await expect(dialog.getByLabel('Username', { exact: true })).toBeVisible();
   await expect(dialog.getByLabel('Protocol', { exact: true })).toHaveCount(0);
   await expect(dialog.getByLabel('Port', { exact: true })).toHaveCount(0);
+});
+
+test('optional PhonePatch setup uses the only advertised protocol and its registered port', async ({ page }) => {
+  await installAuthoring(page, { multiport: false, setupServices: ['phone-patch'],
+    serviceSchema: (_, schema) => ({ ...schema, properties: { configuration: object({ provider: object({
+      protocol: { type: 'string', enum: ['iax2'] }, port: { type: 'integer' }, server: { type: 'string' },
+      username: { type: 'string' },
+    }) }) } }) });
+  const dialog = await createSetupFixturePort(page);
+  await expect(dialog.getByLabel('Protocol', { exact: true }).locator('option:checked')).toHaveText('Iax2');
+  await expect(dialog.getByLabel('Port', { exact: true })).toHaveValue('4569');
+});
+
+test('optional account setup tolerates schemas without an account-field inventory', async ({ page }) => {
+  const calls = await installAuthoring(page, { multiport: false, setupServices: ['allstarlink'],
+    serviceSchema: (_, schema) => ({ ...schema, properties: { configuration: { type: 'object' } } }) });
+  const dialog = await createSetupFixturePort(page);
+  await expect(dialog.getByRole('heading', { name: 'AllStarLink', exact: true })).toBeFocused();
+  await expect(dialog.getByRole('button', { name: 'Next', exact: true })).toBeVisible();
+  await expect(dialog.getByLabel('Callsign', { exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Skip', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(calls.map(({ pathname }) => pathname)).toEqual([portsPath]);
 });
 
 test('first port setup removes credential inputs after a denied write and when revisited', async ({ page }) => {

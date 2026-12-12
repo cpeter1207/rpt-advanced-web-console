@@ -129,6 +129,28 @@ test('a port saves an explicit CTCSS hang when the matching site duration is def
   }]);
 });
 
+test('TX signaling allows an inherited settle grace to be disabled for a port', async ({ page }) => {
+  const calls = await profileFixture(page, {
+    name: 'tx-signaling', section: 'tx/signaling', onPort: true,
+    properties: { ptt: object({ timing: $defs.ptt.properties.timing }) },
+    configuration: { ptt: { timing: { settle_ms: 500 } } },
+    effective: { ptt: { timing: { settle_ms: 500, settle_grace_ms: 10000 } } },
+    sources: { '/ptt/timing/settle_grace_ms': { kind: 'built-in' } },
+  });
+  await page.goto('/?view=configuration&port=' + port);
+  const panel = await openConfigurationTask(page, 'Radio & Audio', 'TX signaling');
+  const ptt = panel.getByRole('group', { name: 'Push-to-talk', exact: true });
+  const grace = ptt.getByRole('spinbutton', { name: 'Settle grace period (ms)', exact: true });
+  await expect(grace).toHaveValue('10000');
+  await expect(grace).toHaveAccessibleDescription(/Set to 0 to apply the settle delay after every key-up/);
+  await grace.fill('0');
+  await panel.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls).toEqual([{
+    etag: '"profile-draft"',
+    body: [{ op: 'add', path: '/configuration/ptt/timing/settle_grace_ms', value: 0 }],
+  }]);
+});
+
 test('carrier pin controls follow the advertised source domain', async ({ page }) => {
   const calls = await profileFixture(page, {
     name: 'rx-signaling', section: 'rx/signaling', properties: { squelch: { $ref: '#/$defs/squelch' } },

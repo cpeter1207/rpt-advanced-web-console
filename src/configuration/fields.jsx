@@ -180,6 +180,7 @@ function Scalar({ schema: declared, keyName, name, path, value, update, context,
     : portLanguage ? languageName(value) : label({ profile, pointer: pointer(path), key: keyName, value }) ?? valueText(value, t);
   const portId = context.portSetup && pointer(path) === '/key';
   const mailboxCallsign = profile === 'mailbox' && keyName === 'callsign' && schema.pattern === '^[A-Za-z0-9/-]{1,16}$';
+  const settleGrace = keyName === 'settle_grace_ms';
   const message = context.fieldMessages?.get(id);
   const omitBlank = !required && (context.creating || (profile === 'scan-lists' && keyName === 'priority')
     || (context.messageProfile && keyName === 'dtmf_id'));
@@ -190,7 +191,7 @@ function Scalar({ schema: declared, keyName, name, path, value, update, context,
   const common = { id, required: !pttPort && (required || (!omitBlank && value !== undefined && schema.minLength > 0)),
     'data-config-label': context.firstTextRows ? name : undefined,
     'data-config-issue': duplicate ? t(pttPort ? 'config-duplicate-ptt-port' : 'config-duplicate-row') : undefined,
-    ...fieldErrorAttributes(id, message, mailboxCallsign || portId || usbCtcss ? id + '-help' : undefined) };
+    ...fieldErrorAttributes(id, message, mailboxCallsign || portId || usbCtcss || settleGrace ? id + '-help' : undefined) };
   let input;
   if (choices) {
     const selected = choices.findIndex(choice => Object.is(choice, value));
@@ -273,6 +274,7 @@ function Scalar({ schema: declared, keyName, name, path, value, update, context,
       {mailboxCallsign && <p id={id + '-help'}>{t('config-mailbox-callsign-help')}</p>}
       {portId && <p id={id + '-help'}>{t('config-port-id-help')}</p>}
       {usbCtcss && <p id={id + '-help'}>{t('config-ctcss-usb-help')}</p>}
+      {settleGrace && <p id={id + '-help'}>{t('config-settle-grace-help')}</p>}
       <FieldError id={id} message={message} />
     </>}
   </div>;

@@ -1,5 +1,5 @@
 import { expect, test } from './runner.js';
-import { installFixture, openConfigurationTask, openNavigationPage, port } from './fixture.js';
+import { homeHeading, installFixture, openConfigurationTask, openNavigationPage, port } from './fixture.js';
 
 const mount = '/api/v1';
 const sitePath = mount + '/configuration/site/';
@@ -23,7 +23,7 @@ const audio = {
 const tag = revision => '"settings-' + revision + '"';
 
 async function installAudio(page, {
-  concurrentChange, siteAvailable = () => true, changeSiteOnReadback = false, waitForReadback, multiport,
+  concurrentChange, siteAvailable = () => true, changeSiteOnReadback = false, waitForReadback, multiport, conflictValidator,
 } = {}) {
   const calls = [];
   let revision = 1;
@@ -86,12 +86,14 @@ async function installAudio(page, {
       }
       if (path === portAudio) await waitForReadback?.(revision);
       const body = responses[path]?.();
-      return route.fulfill({ status: body ? 200 : 404, headers: { ETag: tag(revision) }, json: body ?? {} });
+      const etag = path === portAudio && revision > 1 ? conflictValidator?.(revision) ?? tag(revision) : tag(revision);
+      return route.fulfill({ status: body ? 200 : 404, headers: { ETag: etag }, json: body ?? {} });
     }
     if (request.method() !== 'PATCH' || path !== portAudio) return route.fulfill({ status: 405, json: {} });
     const etag = request.headers()['if-match'];
     const body = request.postDataJSON();
     calls.push({ etag, body });
+    if (conflictValidator && revision === 1) revision++;
     if (concurrentChange && revision === 1) {
       if (concurrentChange === 'remove-port-gain') delete local.input_gain_db;
       else site.input_gain_db = -6.5;
@@ -333,6 +335,46 @@ test('a stale site value is compared again against the preserved typed edit', as
     { etag: tag(2), body: [{ op: 'replace', path: '/configuration/input_gain_db', value: -4.25 }] },
   ]);
 });
+
+test('leaving settings aborts a pending stale-draft comparison', async ({ page }) => {
+  const read = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let hold = false;
+  const calls = await installAudio(page, { siteAvailable: () => false, waitForReadback: () => {
+    if (!hold) return;
+    read.resolve();
+    return release.promise;
+  } });
+  await openAudio(page);
+  const refresh = page.getByRole('button', { name: 'Read current settings', exact: true });
+  await expect(refresh).toBeVisible();
+  hold = true;
+  try {
+    await refresh.click();
+    await read.promise;
+    await openNavigationPage(page, 'Home');
+    await expect(homeHeading(page)).toBeVisible();
+  } finally {
+    hold = false;
+    release.resolve();
+  }
+  expect(calls).toEqual([]);
+  await expect(page.getByRole('button', { name: 'Review draft against current values' })).toHaveCount(0);
+});
+
+for (const [name, validator] of [['unchanged', () => tag(1)], ['weak', revision => 'W/' + tag(revision)]]) {
+  test(`ordinary settings retain edits and avoid a replay after a ${name} readback validator`, async ({ page }) => {
+    const calls = await installAudio(page, { conflictValidator: validator });
+    await openAudio(page);
+    const gain = page.getByRole('spinbutton', { name: 'Receive input gain (dB)', exact: true });
+    await gain.fill('3.5');
+    await saveSettings(page);
+    await expect(page.getByRole('alert')).toContainText('The configuration changed');
+    await expect(page.getByRole('button', { name: 'Review draft against current values', exact: true })).toBeVisible();
+    await expect(gain).toHaveValue('3.5');
+    expect(calls).toEqual([{ etag: tag(1), body: [{ op: 'replace', path: '/configuration/input_gain_db', value: 3.5 }] }]);
+  });
+}
 
 test('reviewing a concurrent removal of a port gain preserves the draft for one new Save', async ({ page }) => {
   const calls = await installAudio(page, { concurrentChange: 'remove-port-gain' });

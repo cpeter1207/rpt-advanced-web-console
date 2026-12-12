@@ -102,6 +102,10 @@ test('setup settings preserve historical CTCSS and withhold signaling choices a 
   assert.match(report, /config-not-set/);
   assert.match(report, /config-radio-setup-result-not_applicable/);
   assert.doesNotMatch(report, /config-radio-setup-check-cos|config-radio-setup-check-reference/);
+  const hardware = render(VerifyPortStep, { operation: 'simplex', identity: { callsign: 'N0TEST' },
+    draft: { cos_source: 'hardware' }, capabilities: { cos: true }, checks: { squelch: 'passed', cos: 'passed' } });
+  assert.match(hardware, /config-radio-setup-check-cos/);
+  assert.doesNotMatch(hardware, /config-radio-setup-check-squelch/);
   const external = render(TransmitToneStep, { draft: { tx_tone_family: 'dcs' }, capabilities: { ptt: false } });
   assert.match(external, /config-radio-setup-external-signaling/);
   assert.doesNotMatch(external, /config-radio-setup-test-signaling/);

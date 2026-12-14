@@ -21,6 +21,9 @@ import {
 } from './account-connections.jsx';
 
 const rigCapabilitiesTasks = new Set(['rig-settings', 'memories', 'scanning']);
+const networkHubProfile = 'network-hub';
+const networkHubFields = path => path.at(-1) !== 'factory_profile';
+const focusNetworkHubHeading = heading => heading?.focus();
 const onlyRadioFields = (fields, timings = []) => path => path.length === 1 || fields.includes(path[1])
   || timings.length > 0 && path[1] === 'timing' && (path.length === 2 || timings.includes(path[2]));
 const txOutputFields = ['output_a_assignment', 'output_b_assignment'];
@@ -156,7 +159,7 @@ function settingsContext(api, entry, resource, scope, task) {
 
 function SettingsEditor({ api, entry, resource, scope, task, title, t, label, onSaved, onReadback, onDiscard, onBusyChange,
   create = false, inherited, credential = false, previewActive, defaults, removalOnly, confirmRemoval, hideRemoval, eventReferences,
-  extraAccountSection, namedMember, equipment, rigModel, createLabel, setupHeading, setupAccount, setupAccountCallsign,
+  extraAccountSection, namedMember, equipment, rigModel, createLabel, setupHeading, setupAccount, setupAccountCallsign, networkHub,
   visiblePath = settingsFieldFilters[task], Heading = "h2", messageLanguage }) {
   const context = useMemo(() => {
     if (inherited) return { scope: 'port', inherited };
@@ -180,9 +183,12 @@ function SettingsEditor({ api, entry, resource, scope, task, title, t, label, on
       if (args.value === undefined) return t('config-port-factory-profile');
       const name = {
         simplex: 'simplex', repeater: 'repeater', 'sa818-simplex': 'sa818',
-        'usb-simplex': 'usb-simplex', 'usb-repeater': 'usb-repeater',
+        'usb-simplex': 'usb-simplex', 'usb-repeater': 'usb-repeater', [networkHubProfile]: networkHubProfile,
       }[args.value];
       if (name) return t('config-port-factory-' + name);
+    }
+    if (task === 'interface' && args.pointer === '/configuration/audio/backend' && args.value === 'network_hub') {
+      return t('config-port-factory-network-hub');
     }
     if (task === 'tx-hangtimes' && args.key === 'hang_ms') {
       return t(args.pointer.startsWith('/configuration/ptt/') ? 'config-ptt-hangtime' : 'config-ctcss-encode-hangtime');
@@ -193,7 +199,8 @@ function SettingsEditor({ api, entry, resource, scope, task, title, t, label, on
     return label(args);
   };
   const configuration = schemaNode(info?.schema, info?.schema?.properties?.configuration);
-  const preferredProfile = task === 'ports' && create && schemaNode(info?.schema, configuration.properties?.factory_profile).default;
+  const preferredProfile = task === 'ports' && create && (networkHub ? networkHubProfile
+    : schemaNode(info?.schema, configuration.properties?.factory_profile).default);
   const creationDefaults = draft => {
     let configured = defaults?.(draft) ?? draft;
     if (preferredProfile) configured = setField(configured, ['configuration', 'factory_profile'], preferredProfile);
@@ -206,7 +213,9 @@ function SettingsEditor({ api, entry, resource, scope, task, title, t, label, on
   };
   const unsupportedCreate = task === 'mailboxes' && create && info?.schema && !credentialFields(info.schema).some(field => field.key === 'pin');
   return <section ref={setupHeading ? setupEditor : undefined} className="config-settings-editor" aria-labelledby={Heading ? headingId : undefined}>
-    {Heading && <Heading id={headingId}>{setupHeading ? t('config-port-details') : title}</Heading>}
+    {Heading && <Heading id={headingId} ref={networkHub ? focusNetworkHubHeading : undefined} tabIndex={networkHub ? -1 : undefined}>
+      {networkHub ? t('config-port-factory-network-hub') : setupHeading ? t('config-port-details') : title}
+    </Heading>}
     {unsupportedCreate ? <>
       <p role="alert">{t('config-mailbox-create-unavailable')}</p>
       <button type="button" onClick={namedMember.dismiss}>{t('config-dialog-discard')}</button>
@@ -216,7 +225,7 @@ function SettingsEditor({ api, entry, resource, scope, task, title, t, label, on
           : setupAccount ? { ...info, schema: setupAccountSchema(info.schema, task) } : info} t={t} label={fieldsLabel}
         create={create} createLabel={createLabel} portSetup={Boolean(setupHeading)} onSaved={onSaved} onReadback={onReadback} onDiscard={onDiscard} onBusyChange={onBusyChange} defaults={creationDefaults}
         removalOnly={removalOnly} confirmRemoval={confirmRemoval} hideRemoval={hideRemoval} eventReferences={eventReferences} extraAccountSection={extraAccountSection}
-        visiblePath={visiblePath} namedMember={namedMember} messageLanguage={messageLanguage} equipment={equipment} rigModel={rigModel} setupAccount={setupAccount}
+        visiblePath={networkHub ? networkHubFields : visiblePath} namedMember={namedMember} messageLanguage={messageLanguage} equipment={equipment} rigModel={rigModel} setupAccount={setupAccount}
         previewActive={previewActive && scope !== 'site' && !credential} DetailHeading={Heading === "h3" ? "h4" : "h3"} /> : <>
         <Progress result={result} t={t} />
         {namedMember && <button type="button" onClick={namedMember.dismiss}>{t('config-dialog-discard')}</button>}
@@ -682,6 +691,13 @@ export function PortHomeAction({ action, port, api, entry, t, label, onPortsRead
   }, [api, entry, advertised, portRound]);
   const discovery = commissioning.data?.round === portRound ? commissioning.data.collection : undefined;
   const waitingForDiscovery = advertised && !commissioning.error && commissioning.data?.round !== portRound;
+  const canCreateNetworkHub = useRead(async signal => {
+    if (!discovery || !resource) return false;
+    const schema = await api.requestSchema(entry, resource, 'POST', { signal });
+    const configuration = schemaNode(schema, schema?.properties?.configuration);
+    return schemaNode(schema, configuration.properties?.factory_profile).enum?.includes(networkHubProfile);
+  }, [api, entry, discovery, resource]);
+  const [networkHub, setNetworkHub] = useState(false);
   const setupHeading = useRef(null);
   const closeWizard = useRef(null);
   const addTitle = setup ? 'console-setup-port' : 'config-task-add-port';
@@ -728,6 +744,7 @@ export function PortHomeAction({ action, port, api, entry, t, label, onPortsRead
   };
   const addAnother = () => {
     setPortRound(round => round + 1);
+    setNetworkHub(false);
     setReceipt(null);
     setServicePort(null);
     setCommissionedMode(null);
@@ -750,13 +767,14 @@ export function PortHomeAction({ action, port, api, entry, t, label, onPortsRead
       <p role="status">{t('config-radio-setup-saved-active')}</p>
       {anotherPort && <button type="button" onClick={anotherPort}>{t('config-setup-service-another-port')}</button>}{' '}
       <button type="button" onClick={onClose}>{t('config-radio-setup-finish')}</button>
-    </> : resource && discovery ? <PortSetupWizard {...{ api, entry, t, onClose }} collection={discovery}
+    </> : resource && discovery && !networkHub ? <PortSetupWizard {...{ api, entry, t, onClose }} collection={discovery}
       existingPorts={resource.body.configuration?.members?.length ?? api.links(resource, 'item').length}
+      onNetworkHub={canCreateNetworkHub.data ? () => setNetworkHub(true) : undefined}
       closeRequest={closeWizard} onSaved={wizardSaved} />
       : commissionedMode !== null || waitingForDiscovery ? <p>{t('config-loading')}</p>
         : resource ? <SettingsEditor api={api} entry={entry} resource={resource}
       scope={create ? 'site' : port.body.id} task="ports" title={title}
-      t={t} label={label} onSaved={saved} create={create} removalOnly={!create} Heading="h3"
+      t={t} label={label} onSaved={saved} create={create} removalOnly={!create} Heading="h3" networkHub={networkHub}
       createLabel={setup && create ? t('config-create-first-port') : undefined}
       setupHeading={setup && create ? setupHeading : undefined} />
       : <Progress result={result.data?.round === portRound || result.error ? result : {}} t={t} />}

@@ -11,6 +11,7 @@ const telemetryPath = sitePath + 'telemetry/settings/';
 const speechVoicesPath = mount + '/speech/voices/';
 const audioPath = sitePath + 'rx/audio/';
 const portsPath = mount + '/configuration/ports/';
+const commissioningPath = mount + '/commissioning/';
 const portId = '23c18c72-3313-453c-a51b-c1ff0591cdb7';
 const portPath = portsPath + portId + '/';
 const portRadioPath = portPath + 'radio/';
@@ -44,7 +45,7 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
   normalizeAudio = value => value, configuredPort = false, beforePortRead, denyAudioWrite = false, generalRadio = false, changeRadioAfterSiteWrite = false,
   uncertainAudioWrite = false, beforeAudioReceipt, audioNoContent = false, receiptRevision, portReceiptLocation,
   removePortOnInterfaceSave = false, interfaceTxAssignments = false, interfacePreview = false, generalTelemetry = false, interfaceGains,
-  speechVoices, discoverSpeechVoices = true, uploadSpeechModels = false, multiport, factoryProfiles, factoryRadio,
+  speechVoices, discoverSpeechVoices = true, uploadSpeechModels = false, multiport, factoryProfiles, factoryRadio, commissioning,
   setupServices = [], uncertainSetupService, malformedSetupService, deniedSetupService, replaceSetupService,
   beforeServiceRead, serviceCollection, serviceSchema, serviceReceipt, serviceWriteStatus, serviceRegistration,
   serviceCreateLocation, serviceWritable = true } = {}) {
@@ -98,6 +99,7 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
   const media = 'application/hal+json';
   const paths = {
     '/configuration/site/': { get: {}, patch: write('application/json-patch+json') },
+    ...(commissioning && { '/commissioning/': { get: {}, post: write(media) } }),
     '/configuration/site/radio/': { get: {}, patch: write('application/json-patch+json') },
     ...(generalTelemetry && {
       '/configuration/site/telemetry/settings/': { get: {}, patch: write('application/json-patch+json') },
@@ -135,8 +137,10 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
   const metadata = () => ({ configuration_revision: 'fixture-' + revision });
   const resources = {
     [mount + '/']: () => ({ _links: { 'rpt:site': link(sitePath), 'rpt:ports': link(portsPath), 'rpt:health': link(mount + '/health/'), describedby: link('openapi.json'),
+      ...(commissioning && { 'rpt:commissioning': link(commissioningPath) }),
       ...(speechVoices && discoverSpeechVoices && { 'rpt:speech-voices': link(speechVoicesPath) }),
     } }),
+    [commissioningPath]: () => commissioning && ({ interfaces: [], _links: { self: link(commissioningPath) } }),
     ...(speechVoices && {
       [speechVoicesPath]: () => ({ upload_supported: false,
         _embedded: { item: speechVoices }, _links: { self: link(speechVoicesPath) } }),
@@ -245,7 +249,9 @@ async function installAuthoring(page, { stale = false, changes, audioReadStatus,
   schemas.interface = {
     ...configuration(object({
       gpio: schema.$defs.interface.properties.gpio,
-      ...(interfaceTxAssignments && { audio: schema.$defs.interface.properties.audio }),
+      ...(interfaceTxAssignments && { audio: interfaceGains?.backend
+        ? object({ backend: { type: 'string', enum: ['radio_interface', 'alsa', 'network_hub'] } })
+        : schema.$defs.interface.properties.audio }),
     })),
     ...(interfaceTxAssignments && { $defs: schema.$defs }),
   };
@@ -4512,12 +4518,13 @@ test('the first port starts from the advertised simplex profile and can use SA81
 });
 
 test('Add Port can leave the controller to choose the factory profile', async ({ page }) => {
-  const calls = await installAuthoring(page, { multiport: true, factoryProfiles: [...publishedFactoryProfiles, 'radioless'] });
+  const calls = await installAuthoring(page, { multiport: true, factoryProfiles: [...publishedFactoryProfiles, 'network-hub', 'radioless'] });
   await page.goto('/');
   await page.getByRole('button', { name: 'Add Port', exact: true }).press('Enter');
   const dialog = page.getByRole('dialog', { name: 'Add port', exact: true });
   const profile = dialog.getByRole('combobox', { name: 'Radio setup profile', exact: true });
   await expect(profile.locator('option:checked')).toHaveText('Simplex');
+  await expect(profile.getByRole('option', { name: 'Network Hub', exact: true })).toHaveCount(1);
   await profile.selectOption({ label: 'Repeater' });
   await expect(profile.locator('option:checked')).toHaveText('Repeater');
   await profile.selectOption({ label: 'radioless' });
@@ -4531,6 +4538,38 @@ test('Add Port can leave the controller to choose the factory profile', async ({
   expect(calls).toEqual([{ method: 'POST', pathname: portsPath, etag: '"fixture-1"',
     body: { key: 'field-radio', configuration: { name: 'Field radio', inherit_from: 'site' } } }]);
 });
+
+for (const [multiport, action, title, idLabel, createLabel] of [
+  [false, 'Set Up Port', 'Set Up Port', 'Port ID', 'Create port'],
+  [true, 'Add Port', 'Add port', 'Key', 'Create member'],
+]) {
+  test(action + ' can create a Network Hub without hardware commissioning', async ({ page }) => {
+    const calls = await installAuthoring(page, { multiport, configuredPort: multiport, commissioning: true,
+      factoryProfiles: [...publishedFactoryProfiles, 'network-hub'], interfaceTxAssignments: true,
+      interfaceGains: { backend: 'network_hub' } });
+    await page.goto('/');
+    await page.getByRole('button', { name: action, exact: true }).press('Enter');
+    const dialog = page.getByRole('dialog', { name: title, exact: true });
+    const hub = dialog.getByRole('button', { name: 'Network Hub', exact: true });
+    await expect(hub).toBeVisible();
+    await expect(dialog.getByRole('heading', { name: 'Identify the port', exact: true })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(hub).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(dialog.getByRole('heading', { name: 'Network Hub', exact: true })).toBeFocused();
+    await expect(dialog.getByRole('combobox', { name: 'Radio setup profile', exact: true })).toHaveCount(0);
+    await dialog.getByRole('textbox', { name: idLabel, exact: true }).fill('conference');
+    await dialog.getByRole('textbox', { name: 'Port display name', exact: true }).fill('Conference');
+    await dialog.getByRole('button', { name: createLabel, exact: true }).press('Enter');
+    await expect(dialog).toHaveCount(0);
+    expect(calls).toEqual([{ method: 'POST', pathname: portsPath, etag: '"fixture-1"',
+      body: { key: 'conference', configuration: { name: 'Conference', inherit_from: 'site', factory_profile: 'network-hub',
+        ...(!multiport && { enabled: true }) } } }]);
+    await page.goto('/?view=configuration&port=' + portId);
+    const panel = await openConfigurationTask(page, 'Radio & Audio', 'Interface');
+    await expect(panel.getByRole('combobox', { name: 'Backend', exact: true }).locator('option:checked')).toHaveText('Network Hub');
+  });
+}
 
 for (const topology of ['simplex', 'repeater']) {
   test('a common USB ' + topology + ' choice reaches port creation', async ({ page }) => {

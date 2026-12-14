@@ -37,7 +37,7 @@ const setupErrors = {
   commissioning_sa818_unavailable: 'config-radio-setup-sa818-uncertain',
 };
 
-export function PortSetupWizard({ api, entry, collection, existingPorts, existingPort, t, closeRequest, onClose, onSaved }) {
+export function PortSetupWizard({ api, entry, collection, existingPorts, existingPort, t, closeRequest, onClose, onSaved, onNetworkHub }) {
   const form = useId();
   const stepHeading = useId();
   const stepProgress = useId();
@@ -406,6 +406,9 @@ export function PortSetupWizard({ api, entry, collection, existingPorts, existin
       {t('config-radio-setup-step-' + (stage === 'voice' && radioless ? 'microphone' : stage))}
     </h3>
     {setupError ? <p role="alert">{t(setupError)}</p> : <Feedback error={error} t={t} />}
+    {stage === 'identity' && !session && onNetworkHub && <button type="button" disabled={controlsBusy} onClick={onNetworkHub}>
+      {t('config-port-factory-network-hub')}
+    </button>}
     {stage === 'identity' && <PortIdentityStep {...{ identity, radioless, chooseMode, mode, setMode, form, t }} portModes={collection.body.port_modes}
       update={updateIdentity} busy={controlsBusy} advance={() => navigate(1)} />}
     {stage === 'interface' && <InterfaceStep {...{ ...common, devices, selected, setSelected, manual, setManual, manualOpen,

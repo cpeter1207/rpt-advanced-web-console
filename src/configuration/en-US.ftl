@@ -490,6 +490,7 @@ config-port-factory-repeater = Repeater
 config-port-factory-sa818 = SA818 simplex
 config-port-factory-usb-simplex = USB radio interface simplex (RIM, URI)
 config-port-factory-usb-repeater = USB radio interface repeater (RIM, URI)
+config-port-factory-network-hub = Network Hub
 config-reset-defaults = Reset to Defaults
 config-reset-defaults-staged = Save to apply these defaults.
 config-defaults-unavailable = Site defaults could not be read at the same configuration revision. Read the current settings before saving.

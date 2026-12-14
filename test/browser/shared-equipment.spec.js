@@ -242,6 +242,7 @@ test('Device Settings reports an empty discovery result without offering configu
 test('General Settings groups transmit timing and edits activity indication with one save action', async ({ page }) => {
   const signaling = selected + 'tx-signaling/';
   const telemetry = selected + 'telemetry/settings/';
+  const effectiveTelemetry = api + '/effective/ports/' + port + '/telemetry/settings/';
   const signalingProfile = profile('tx-signaling', resourceSchema('TX signaling', {
     ptt: { type: 'object', properties: { timing: { type: 'object', properties: {
       hang_ms: { type: 'integer' }, settle_ms: { type: 'integer' },
@@ -259,11 +260,18 @@ test('General Settings groups transmit timing and edits activity indication with
       timing: { type: 'object', properties: { interval_ms: { type: 'integer', minimum: 61, default: 1000 } } },
     } },
   }));
+  const telemetryConfiguration = {
+    duck_db: -20,
+    timing: { courtesy_delay_ms: 640, clock_format: 12 },
+    courtesy_tone: { sequence: '330/50, 500/50, 660/50' },
+    activity_indicator: { mode: 'tone', frequency_hz: 880, timing: { interval_ms: 1000 } },
+  };
   const saved = [];
   await installFixture(page, { resources: {
     [api + '/']: { _links: { 'rpt:site': link(site), 'rpt:ports': link(api + '/configuration/ports/'), describedby: link(health) } },
     [selected]: { id: port, key: 'two-meters', configuration: { name: '2 m repeater' },
       _links: { 'rpt:tx-signaling': link(signaling), 'rpt:telemetry-settings': link(telemetry) } },
+    [effectiveTelemetry]: { effective: { ...telemetryConfiguration, courtesy_level_db: -24 } },
     ...signalingProfile.resources, ...telemetryProfile.resources,
     [health]: { servers: [{ url: api }], paths: {
       '/configuration/ports/{port}/tx-signaling/': { get: {}, patch: writable },
@@ -272,9 +280,7 @@ test('General Settings groups transmit timing and edits activity indication with
   } });
   for (const [href, profile, configuration] of [
     [signaling, signalingProfile, { ptt: { timing: { hang_ms: 300, settle_ms: 60 } }, ctcss: { timing: { hang_ms: 100 } } }],
-    [telemetry, telemetryProfile, { duck_db: -20, courtesy_level_db: -24, timing: { courtesy_delay_ms: 640, clock_format: 12 },
-      courtesy_tone: { sequence: '330/50, 500/50, 660/50' },
-      activity_indicator: { mode: 'tone', frequency_hz: 880, timing: { interval_ms: 1000 } } }],
+    [telemetry, telemetryProfile, telemetryConfiguration],
   ]) {
     await page.route('**' + href, route => {
       if (route.request().method() === 'PATCH') {
@@ -282,7 +288,7 @@ test('General Settings groups transmit timing and edits activity indication with
         return route.fulfill({ status: 202, json: { desired_revision: 'timing-' + (saved.length + 1) } });
       }
       return route.fulfill({ headers: { ETag: '"timing-1"' }, json: { configuration,
-        _links: { self: link(href), profile: profile.relation } } });
+        _links: { self: link(href), profile: profile.relation, ...(href === telemetry && { 'rpt:effective': link(effectiveTelemetry) }) } } });
     });
   }
   await page.goto('/?view=configuration&port=' + port);
@@ -334,11 +340,14 @@ test('General Settings groups transmit timing and edits activity indication with
       { op: 'replace', path: '/configuration/activity_indicator/frequency_hz', value: 900 },
       { op: 'replace', path: '/configuration/activity_indicator/mode', value: 'silent' },
       { op: 'replace', path: '/configuration/activity_indicator/timing/interval_ms', value: 750 },
-      { op: 'replace', path: '/configuration/courtesy_level_db', value: -28 },
+      { op: 'add', path: '/configuration/courtesy_level_db', value: -28 },
       { op: 'replace', path: '/configuration/courtesy_tone/sequence', value: '880/100' },
       { op: 'replace', path: '/configuration/timing/courtesy_delay_ms', value: 180 },
     ] },
   ]);
+  await page.route('**' + effectiveTelemetry, route => route.fulfill({ json: { effective: telemetryConfiguration } }));
+  await page.reload();
+  await expect(defaultTone.getByRole('button', { name: 'Preview tone', exact: true })).toBeEnabled();
   await page.goto('/?view=configuration&task=tx-signaling&port=' + port);
   await expect(main.getByRole('spinbutton', { name: /hang/i })).toHaveCount(0);
   await expect(main.getByRole('spinbutton', { name: /settle/i }).first()).toBeVisible();

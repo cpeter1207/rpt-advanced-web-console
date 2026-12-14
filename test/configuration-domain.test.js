@@ -53,9 +53,12 @@ test('a courtesy resource inherits only a named site level, leaving General leve
   const path = ['configuration', 'level_db'];
   const tone = '/api/v1/configuration/site/telemetry/courtesies/site-tone/';
   const settings = '/api/v1/configuration/site/telemetry/settings/';
-  const projection = origin => ({ body: { _links: { 'rpt:source': { href: tone } }, meta: { sources: { '/level_db': origin } } } });
+  const projection = (origin, field = '/level_db') => ({
+    body: { _links: { 'rpt:source': { href: tone } }, meta: { sources: { [field]: origin } } },
+  });
   assert.equal(inheritSetting(path, 'courtesy', projection({ kind: 'resource', href: tone })), true);
   assert.equal(inheritSetting(path, 'courtesy', projection({ kind: 'resource', href: settings })), false);
+  assert.equal(inheritSetting(path, 'courtesy', projection({ kind: 'resource', href: settings }, '/configuration/level_db')), false);
   assert.equal(inheritSetting(path, 'courtesy', projection({ kind: 'built-in' })), false);
   assert.equal(inheritSetting(['configuration', 'tone', 'sequence'], 'courtesy', projection({ kind: 'resource', href: settings })), true);
 });

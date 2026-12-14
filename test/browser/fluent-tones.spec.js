@@ -931,6 +931,14 @@ test('courtesy presets fill the tone sequence and preview the unsaved draft in t
   await stop.press('Enter');
   await expect(play).toBeFocused();
   await expect.poll(() => page.evaluate(() => window.fixtureTonePreview?.paused)).toBe(true);
+  await page.evaluate(() => window.fixtureTonePreview.dispatchEvent(new Event('error')));
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+
+  await play.press('Enter');
+  await expect(stop).toBeVisible();
+  await page.evaluate(() => window.fixtureTonePreview.dispatchEvent(new Event('error')));
+  await expect(dialog.getByRole('alert')).toContainText('This browser could not play the audio.');
+  await expect(play).toBeVisible();
 
   await play.press('Enter');
   await expect(stop).toBeVisible();
@@ -979,16 +987,19 @@ test('courtesy presets fill the tone sequence and preview the unsaved draft in t
   expect(writes).toEqual(['PATCH']);
 });
 
-test('the default courtesy tone leads the list and can be removed without removing named tones', async ({ page }) => {
+async function defaultCourtesyFixture(page, { writable = true } = {}) {
   const openapi = api + 'openapi.json';
   const settings = site + 'telemetry/settings/';
   const effective = settings.replace('/configuration/', '/effective/');
   const collection = site + 'telemetry/courtesies/';
   const named = collection + '71243aed-cc06-435b-9c90-18a53528de52/';
   const changes = api + 'changes/';
-  const yellowJacket = '330/50, 500/50, 660/50';
-  const calls = [];
-  let authored = { courtesy_level_db: -27 };
+  const fixture = {
+    yellowJacket: '330/50, 500/50, 660/50',
+    etag: '"telemetry"',
+    authored: { courtesy_level_db: -27 },
+    calls: [],
+  };
   await installFixture(page, { resources: {
     [api]: { _links: { 'rpt:site': link(site), describedby: link(openapi) } },
     [site]: { configuration: {}, _links: {
@@ -997,45 +1008,57 @@ test('the default courtesy tone leads the list and can be removed without removi
     [collection]: { _links: { self: link(collection), item: [link(named)] } },
     [named]: { key: 'beep', configuration: { name: 'A named tone', input: 'receiver', tone: { sequence: '880/100' } } },
     [changes]: { status: { storage: 'ready', active_revision: 'courtesy-removed', desired_revision: 'courtesy-removed' } },
-    [openapi]: { paths: { [settings]: { get: {}, patch: {
+    [openapi]: { paths: { [settings]: { get: {}, ...(writable && { patch: {
       parameters: [{ in: 'header', name: 'If-Match', required: true }],
       requestBody: { content: { 'application/json-patch+json': { schema: { type: 'array' } } } },
-    } } } },
+    } }) } } },
   } });
-  await page.route('**' + settings, route => {
+  await page.route('**' + settings, async route => {
     const request = route.request();
     if (request.method() === 'PATCH') {
       const body = request.postDataJSON();
-      calls.push({ etag: request.headers()['if-match'], body });
-      authored = { ...authored, courtesy_tone: body[0].value };
+      fixture.calls.push({ etag: request.headers()['if-match'], body });
+      await fixture.beforeWrite?.();
+      if (fixture.writeStatus) return route.fulfill({ status: fixture.writeStatus, json: {} });
+      fixture.authored = { ...fixture.authored, courtesy_tone: { sequence: '' } };
       return route.fulfill({ status: 202, json: {
         desired_revision: 'courtesy-removed', _links: { 'rpt:changes': link(changes) },
       } });
     }
-    return route.fulfill({ headers: { ETag: '"telemetry"' }, json: {
-      configuration: authored, _links: { self: link(settings), 'rpt:effective': link(effective) },
+    if (fixture.settingsStatus) return route.fulfill({ status: fixture.settingsStatus, json: {} });
+    return route.fulfill({ headers: fixture.etag ? { ETag: fixture.etag } : {}, json: {
+      configuration: fixture.authored, _links: { self: link(settings), 'rpt:effective': link(effective) },
     } });
   });
-  await page.route('**' + effective, route => route.fulfill({ json: { effective: {
-    ...authored, courtesy_tone: authored.courtesy_tone ?? { sequence: yellowJacket },
-  } } }));
+  await page.route('**' + effective, async route => {
+    await fixture.beforeEffective?.();
+    if (fixture.effectiveStatus) return route.fulfill({ status: fixture.effectiveStatus, json: {} });
+    return route.fulfill({ json: { effective: {
+      ...fixture.authored, courtesy_tone: fixture.authored?.courtesy_tone ?? { sequence: fixture.yellowJacket },
+    } } });
+  });
 
   await page.goto('/?view=configuration');
   const panel = await openConfigurationTask(page, 'Station', 'Courtesy Tones');
   const table = panel.getByRole('table', { name: 'Courtesy Tones', exact: true });
   const name = 'Default courtesy tone';
-  await expect(table.getByRole('rowheader')).toHaveText([name, 'A named tone']);
   const row = table.getByRole('row').filter({ has: page.getByRole('rowheader', { name, exact: true }) });
-  await expect(row).toContainText('Yellow Jacket');
-  await expect(row).toContainText(yellowJacket);
-
   const opener = row.getByRole('button', { name: 'Remove default courtesy tone' });
-  await opener.press('Enter');
   const dialog = page.getByRole('dialog', { name: 'Remove default courtesy tone', exact: true });
+  return { fixture, panel, table, row, opener, dialog };
+}
+
+test('the default courtesy tone leads the list and can be removed without removing named tones', async ({ page }) => {
+  const { fixture, panel, table, row, opener, dialog } = await defaultCourtesyFixture(page);
+  await expect(table.getByRole('rowheader')).toHaveText(['Default courtesy tone', 'A named tone']);
+  await expect(row).toContainText('Yellow Jacket');
+  await expect(row).toContainText(fixture.yellowJacket);
+
+  await opener.press('Enter');
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).press('Enter');
   await expect(opener).toBeFocused();
-  expect(calls).toEqual([]);
+  expect(fixture.calls).toEqual([]);
 
   await opener.press('Enter');
   await dialog.getByRole('button', { name: 'Remove', exact: true }).press('Enter');
@@ -1043,15 +1066,122 @@ test('the default courtesy tone leads the list and can be removed without removi
   await expect(table.getByRole('rowheader')).toHaveText(['A named tone']);
   await expect(panel.getByRole('heading', { name: 'Courtesy Tones', exact: true })).toBeFocused();
   await expect(page.getByRole('button', { name: 'Refresh activation status' })).toBeVisible();
-  expect(calls).toEqual([{
+  expect(fixture.calls).toEqual([{
     etag: '"telemetry"',
     body: [{ op: 'add', path: '/configuration/courtesy_tone', value: { sequence: '' } }],
   }]);
-  expect(authored).toEqual({ courtesy_level_db: -27, courtesy_tone: { sequence: '' } });
+  expect(fixture.authored).toEqual({ courtesy_level_db: -27, courtesy_tone: { sequence: '' } });
 
   await page.reload();
   await expect(table.getByRole('rowheader')).toHaveText(['A named tone']);
-  expect(calls).toHaveLength(1);
+  expect(fixture.calls).toHaveLength(1);
+});
+
+test('courtesy default falls back to the authored sequence and requires a strong write validator', async ({ page }) => {
+  const { fixture, row, opener } = await defaultCourtesyFixture(page);
+  await expect(opener).toBeVisible();
+  fixture.effectiveStatus = 404;
+  fixture.authored.courtesy_tone = { sequence: '1234/75' };
+  for (const etag of [undefined, 'W/"telemetry"']) {
+    fixture.etag = etag;
+    await page.reload();
+    await expect(row).toContainText('1234/75');
+    await expect(opener).toHaveCount(0);
+  }
+  expect(fixture.calls).toEqual([]);
+});
+
+test('a read-only courtesy default has no remove control', async ({ page }) => {
+  const { fixture, row, opener } = await defaultCourtesyFixture(page, { writable: false });
+  await expect(row).toContainText(fixture.yellowJacket);
+  await expect(opener).toHaveCount(0);
+});
+
+test('courtesy removal checks for concurrent edits and reports a rejected write', async ({ page }) => {
+  const { fixture, row, opener, dialog } = await defaultCourtesyFixture(page);
+  const remove = dialog.getByRole('button', { name: 'Remove', exact: true });
+  const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+  await opener.press('Enter');
+  fixture.effectiveStatus = 404;
+  await remove.press('Enter');
+  await expect(dialog.getByRole('alert')).toContainText('The configuration changed');
+  expect(fixture.calls).toEqual([]);
+
+  await cancel.press('Enter');
+  await opener.press('Enter');
+  fixture.authored.courtesy_tone = { sequence: '1234/75' };
+  await remove.press('Enter');
+  await expect(dialog.getByRole('alert')).toContainText('The configuration changed');
+  expect(fixture.calls).toEqual([]);
+
+  await cancel.press('Enter');
+  await expect(row).toContainText('1234/75');
+  await opener.press('Enter');
+  fixture.writeStatus = 403;
+  await remove.press('Enter');
+  await expect(dialog.getByRole('alert')).toContainText('The controller denied this request.');
+  expect(fixture.calls).toEqual([{
+    etag: '"telemetry"',
+    body: [{ op: 'replace', path: '/configuration/courtesy_tone/sequence', value: '' }],
+  }]);
+});
+
+test('courtesy removal stays open during a write and reports an unavailable readback', async ({ page }) => {
+  const { fixture, row, opener, dialog } = await defaultCourtesyFixture(page);
+  const writing = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  fixture.beforeWrite = async () => {
+    writing.resolve();
+    await finish.promise;
+  };
+  await opener.press('Enter');
+  fixture.authored = undefined;
+  const remove = dialog.getByRole('button', { name: 'Remove', exact: true });
+  const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+  await remove.evaluate(button => {
+    button.click();
+    button.click();
+  });
+  try {
+    await writing.promise;
+    await expect(remove).toBeDisabled();
+    await expect(cancel).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeVisible();
+    fixture.settingsStatus = 404;
+  } finally {
+    finish.resolve();
+  }
+  await expect(dialog.getByRole('alert')).toContainText('The saved settings could not be read');
+  await expect(cancel).toBeEnabled();
+  await cancel.press('Enter');
+  await expect(row).toContainText(fixture.yellowJacket);
+  expect(fixture.calls).toEqual([{
+    etag: '"telemetry"',
+    body: [{ op: 'add', path: '/configuration/courtesy_tone', value: { sequence: '' } }],
+  }]);
+});
+
+test('leaving Courtesy Tones aborts a pending default courtesy removal', async ({ page }) => {
+  const { fixture, opener, dialog } = await defaultCourtesyFixture(page);
+  const reading = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  await opener.press('Enter');
+  fixture.beforeEffective = async () => {
+    reading.resolve();
+    await finish.promise;
+  };
+  await dialog.getByRole('button', { name: 'Remove', exact: true }).press('Enter');
+  try {
+    await reading.promise;
+    const aborted = page.waitForEvent('requestfailed', request => request.url().endsWith('/effective/site/telemetry/settings/'));
+    await page.goBack();
+    await expect(dialog).toHaveCount(0);
+    await aborted;
+  } finally {
+    finish.resolve();
+  }
+  expect(fixture.calls).toEqual([]);
 });
 
 test('Tail Messages previews a selected sound before saving it to the same resource', async ({ page }) => {

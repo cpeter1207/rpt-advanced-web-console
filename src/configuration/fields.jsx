@@ -15,6 +15,7 @@ import { CodecOrder } from './codec-order.jsx';
 import { EquipmentSourceFields, PortAccessChoices } from './equipment.jsx';
 import { publicSettingPreview, publicSettingText, rigModelLabel } from './presentation.js';
 import { dcsCodePresets } from './tone-presets.js';
+import { CourtesyToneControls } from './courtesy-tone-controls.jsx';
 
 const inputPattern = (schema) => {
   if (!schema.pattern) return undefined;
@@ -624,6 +625,7 @@ function ObjectFields({ schema, value, effective, context, path, update, skipAct
         && (!source.includes(':') || equipmentBindingSource.test(source)))
       .map(([name]) => name);
     fieldContext = { ...context, customVariables };
+    if (profile === 'courtesy') fieldContext.courtesyLevelDb = value?.level_db ?? effective?.level_db;
     if (locales.length) fieldContext = { ...fieldContext, showSetting: tokens =>
       !(tokens.length === 3 && ['speech', 'morse'].includes(tokens[1]) && tokens[2] === 'text')
       && context.showSetting?.(tokens) !== false };
@@ -1370,6 +1372,11 @@ function Field({ node, path, name, value, effective, context, required, update, 
   else editor = <Scalar schema={schema} keyName={String(path.at(-1))} name={name} path={path}
     value={value} update={update} context={context} required={required}
     multiline={['#/$defs/messageTemplate', '#/$defs/fluentPattern'].includes(node?.$ref)} />;
+  if (context.profile === 'courtesy' && pointer(path) === '/configuration/tone/sequence') {
+    editor = <CourtesyToneControls sequence={value} levelDb={context.courtesyLevelDb} update={update} t={t}>
+      {editor}
+    </CourtesyToneControls>;
+  }
   return <div>
     {editor}{provenance}{removeControl}
     {context.messageProfile && authored !== undefined && path.length > 2 &&

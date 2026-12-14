@@ -853,6 +853,99 @@ for (const descriptor of [
   });
 }
 
+
+test('courtesy presets fill the tone sequence and preview the unsaved draft in the browser', async ({ page }) => {
+  const collection = site + 'telemetry/courtesies/';
+  const target = collection + '71243aed-cc06-435b-9c90-18a53528de52/';
+  const calls = await editableResource(page, {
+    name: 'courtesy', rel: 'rpt:courtesies', collection, target, key: 'local-receiver',
+    schema: $defs.courtesy, definitions: $defs, canCreate: true,
+    configuration: { input: 'receiver', tone: { sequence: '440/100' }, level_db: -14 },
+  });
+  await page.addInitScript(() => {
+    const RealAudio = window.Audio;
+    window.Audio = function (url) {
+      const audio = new RealAudio(url);
+      window.fixtureTonePreview = audio;
+      if (window.fixtureToneFailure) audio.play = () => Promise.reject(new Error('Unable to play audio'));
+      return audio;
+    };
+  });
+
+  const writes = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.startsWith(api) && request.method() !== 'GET') writes.push(request.method());
+  });
+  await page.goto('/?view=configuration');
+  const panel = await openConfigurationTask(page, 'Station', 'Courtesy Tones');
+  const table = panel.getByRole('table', { name: 'Courtesy Tones', exact: true });
+  await chooseAccountAction(page, 'local-receiver', 'Edit', table);
+  const dialog = page.getByRole('dialog', { name: 'local-receiver', exact: true });
+  const preset = dialog.getByRole('combobox', { name: 'Tone preset', exact: true });
+  const sequence = dialog.getByRole('textbox', { name: 'Sequence', exact: true });
+  const play = dialog.getByRole('button', { name: 'Preview tone', exact: true });
+  const stop = dialog.getByRole('button', { name: 'Stop preview', exact: true });
+
+  await expect(sequence).toHaveValue('440/100');
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  await preset.selectOption('8596-2');
+  await expect(sequence).toHaveValue('330/50, 500/50, 660/50');
+  await preset.selectOption('850-2');
+  await expect(sequence).toHaveValue('330/75, 495/75, 660/75');
+  await preset.selectOption('850-3');
+  await expect(sequence).toHaveValue('660+880/100');
+  await play.press('Enter');
+  await expect.poll(() => page.evaluate(() => window.fixtureTonePreview?.duration)).toBe(0.1);
+  await expect(play).toBeVisible();
+
+  await sequence.fill('1000/10000');
+  await expect(preset).toHaveValue('');
+  await play.press('Enter');
+  await expect(stop).toBeFocused();
+  await expect.poll(() => page.evaluate(() => window.fixtureTonePreview?.paused)).toBe(false);
+  expect(await page.evaluate(async () => {
+    const wave = await fetch(window.fixtureTonePreview.src);
+    const samples = new DataView(await wave.arrayBuffer());
+    return [samples.getUint32(40, true), samples.getInt16(44 + 12 * 2, true)];
+  })).toEqual([48000 * 10 * 2, Math.round(32767 * 10 ** (-14 / 20))]);
+  await stop.press('Enter');
+  await expect(play).toBeFocused();
+  await expect.poll(() => page.evaluate(() => window.fixtureTonePreview?.paused)).toBe(true);
+
+  await play.press('Enter');
+  await expect(stop).toBeVisible();
+  await sequence.fill('invalid tone');
+  await expect(play).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.fixtureTonePreview?.paused)).toBe(true);
+  await sequence.fill('1000/10000');
+  await expect(play).toBeVisible();
+  await sequence.fill('invalid tone');
+  await play.press('Enter');
+  await expect(dialog.getByRole('alert')).toContainText('Check the tone sequence');
+  await sequence.fill('660+250/120');
+  await page.evaluate(() => { window.fixtureToneFailure = true; });
+  await play.press('Enter');
+  await expect(dialog.getByRole('alert')).toContainText('This browser could not play the audio.');
+  expect(writes).toEqual([]);
+  expect(calls).toEqual([]);
+
+  await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  await expect.poll(() => calls).toEqual([{
+    etag: '"named-draft"',
+    body: [{ op: 'replace', path: '/configuration/tone/sequence', value: '660+250/120' }],
+  }]);
+  await dialog.getByRole('button', { name: 'Discard', exact: true }).press('Enter');
+
+  await panel.getByRole('button', { name: 'Add courtesy tone', exact: true }).press('Enter');
+  const create = page.getByRole('dialog', { name: 'Add courtesy tone', exact: true });
+  await expect(create.getByRole('button', { name: 'Preview tone', exact: true })).toBeDisabled();
+  await create.getByRole('combobox', { name: 'Tone preset', exact: true }).selectOption('850-9');
+  await expect(create.getByRole('textbox', { name: 'Sequence', exact: true })).toHaveValue('660/120');
+  await expect(create.getByRole('button', { name: 'Preview tone', exact: true })).toBeEnabled();
+  await create.getByRole('button', { name: 'Discard', exact: true }).press('Enter');
+  expect(writes).toEqual(['PATCH']);
+});
+
 test('Tail Messages previews a selected sound before saving it to the same resource', async ({ page }) => {
   const collection = site + 'telemetry/tails/';
   const target = collection + '71243aed-cc06-435b-9c90-18a53528de52/';

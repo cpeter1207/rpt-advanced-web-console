@@ -73,6 +73,7 @@ test("Radio Connect paints a high-contrast focus indicator with enlarged text", 
 test("keyboard reaches a fully visible Push to Talk with enlarged text and releases on Shift+Tab", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 })
   await installRadio(page)
+  await page.clock.install()
   await page.goto("/?port=" + port)
   test.skip(!(await page.evaluate(() => typeof RTCPeerConnection === "function")), "Browser WebRTC unavailable")
   await page.addStyleTag({ content: [
@@ -109,11 +110,14 @@ test("keyboard reaches a fully visible Push to Talk with enlarged text and relea
   expect(target.unobscured).toBe(true)
   expect((await state()).requests).toEqual([])
 
+  // Keep the grant alive while the real browser's codec starts under test load.
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
   await page.keyboard.down("Space")
   try {
     await expect.poll(async () => (await state()).requests.length).toBe(1)
     await page.evaluate(() => window.radioFixture.grants())
-    await page.waitForFunction(() => Number.isInteger(window.radioFixture.observation()?.rtpTimestamp))
+    await expect.poll(() => page.evaluate(() =>
+      Number.isInteger(window.radioFixture.observation()?.rtpTimestamp))).toBe(true)
     await page.evaluate(() => window.radioFixture.observe())
     await expect.poll(async () => (await state()).leases.length).toBeGreaterThan(0)
     await expect(radio.getByText("Sending microphone audio", { exact: true })).toBeVisible()
@@ -124,6 +128,7 @@ test("keyboard reaches a fully visible Push to Talk with enlarged text and relea
     await page.keyboard.press("Shift+Tab")
     await expect(minimize).toBeFocused()
     await expect(talk).not.toHaveAttribute("data-engaged", "true")
+    await page.clock.runFor(20)
     await expect.poll(async () => (await state()).releases.map(({ grant }) => grant)).toEqual(["1"])
     expect((await state()).microphoneEnabled).toBe(false)
   } finally {

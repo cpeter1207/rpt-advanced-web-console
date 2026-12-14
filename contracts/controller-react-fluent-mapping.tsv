@@ -129,6 +129,8 @@ field	*	corner_hz		controller-ui-field-corner-hz	Corner (Hz)	schema	Use the runt
 field	*	counters		controller-ui-field-counters	Counters	schema	Use the runtime profile
 field	*	courtesies		controller-ui-field-courtesies	Courtesies	schema	Use the runtime profile
 field	*	courtesy_delay_ms		controller-ui-field-courtesy-delay-ms	Courtesy delay (ms)	schema	Use the runtime profile
+field	*	courtesy_level_db		controller-ui-field-courtesy-level-db	Default courtesy tone level (dB)	schema	Use the runtime profile
+field	*	courtesy_tone		controller-ui-field-courtesy-tone	Default courtesy tone	schema	Use the runtime profile
 field	*	cpu		controller-ui-field-cpu	CPU	rest,status	Use the runtime profile
 field	*	credentials		controller-ui-field-credentials	Credentials	rest,schema	Use the runtime profile
 field	*	crossover		controller-ui-field-crossover	Crossover	schema	Use the runtime profile

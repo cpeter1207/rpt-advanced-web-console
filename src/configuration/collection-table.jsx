@@ -57,16 +57,16 @@ function summary(field, value, label, t) {
   }
 }
 
-export function ConfigurationCollectionTable({ title, nameColumn, columns, rows, canCreate, canRemove, open, remove, t, label }) {
+export function ConfigurationCollectionTable({ title, nameColumn, columns, rows, canCreate, canRemove, open, remove, t, label, leadingRow }) {
   const sortedRows = [...rows].sort((left, right) => names.compare(left.title, right.title));
   return <table className="status-table config-collection-table">
     <caption className="status-table-caption">{title}</caption>
     <thead><tr>
-      <th scope="col" aria-sort="ascending">{nameColumn ?? t('config-collection-column-name')}</th>
+      <th scope="col" aria-sort={leadingRow ? "other" : "ascending"}>{nameColumn ?? t('config-collection-column-name')}</th>
       {columns.map(column => <th scope="col" key={column}>{t('config-collection-column-' + column)}</th>)}
       <th scope="col">{t('config-account-actions')}</th>
     </tr></thead>
-    <tbody>{sortedRows.map(row => {
+    <tbody>{leadingRow}{sortedRows.map(row => {
       const editable = row.editable ?? (row.inherited ? canCreate : row.methods?.has('PATCH') || row.methods?.has('PUT'));
       return <tr key={row.key}>
         <th scope="row">{row.title}</th>

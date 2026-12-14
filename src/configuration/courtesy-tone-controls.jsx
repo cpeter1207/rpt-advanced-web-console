@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { courtesyTonePresets, renderCourtesyTone } from './courtesy-tone.js';
+import { renderCourtesyTone } from './courtesy-tone.js';
+import { courtesyTonePresets } from './courtesy-tone-presets.js';
+import { pendingSettingDefault } from './authoring.js';
 
 function stopPreview(player) {
   const preview = player.current;
@@ -12,8 +14,10 @@ function stopPreview(player) {
 export function CourtesyToneControls({ sequence, levelDb, update, t, children }) {
   const id = useId();
   const player = useRef(null);
-  const [preset, selectPreset] = useState(null);
   const [status, setStatus] = useState(null);
+  const loadingLevel = levelDb === pendingSettingDefault;
+  const options = courtesyTonePresets.map(preset => ({ ...preset, label: t('config-courtesy-preset-' + preset.id) }))
+    .sort((left, right) => left.label.localeCompare(right.label));
 
   useEffect(() => {
     setStatus(null);
@@ -22,8 +26,7 @@ export function CourtesyToneControls({ sequence, levelDb, update, t, children })
 
   const choose = event => {
     const id = event.currentTarget.value;
-    const preset = courtesyTonePresets.flatMap(group => group.presets).find(preset => preset.id === id);
-    selectPreset(preset);
+    const preset = courtesyTonePresets.find(preset => preset.id === id);
     update(preset.sequence);
   };
 
@@ -56,21 +59,18 @@ export function CourtesyToneControls({ sequence, levelDb, update, t, children })
   return <>
     <div>
       <label htmlFor={id}>{t('config-courtesy-preset')}{' '}</label>
-      <select id={id} value={preset && preset.sequence === sequence ? preset.id : ''} onChange={choose}
+      <select id={id} value={courtesyTonePresets.find(preset => preset.sequence === sequence)?.id ?? ''} onChange={choose}
         aria-describedby={id + '-help'}>
         <option value="" disabled>{t('config-choose')}</option>
-        {courtesyTonePresets.map(group => <optgroup key={group.id} label={t('config-courtesy-family-' + group.id)}>
-          {group.presets.map(preset => <option key={preset.id} value={preset.id}>
-            {t('config-courtesy-preset-' + preset.id)}
-          </option>)}
-        </optgroup>)}
+        {options.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
       </select>
       <p id={id + '-help'}>{t('config-courtesy-preset-help')}</p>
     </div>
     {children}
-    <button type="button" disabled={!sequence?.trim()} onClick={toggle}>
+    <button type="button" disabled={loadingLevel || !sequence?.trim()} onClick={toggle}>
       {t(status === 'playing' ? 'config-courtesy-stop-preview' : 'config-courtesy-preview')}
     </button>
+    {loadingLevel && <p role="status">{t('config-courtesy-reading-level')}</p>}
     {status === 'invalid' && <p role="alert">{t('config-courtesy-preview-invalid')}</p>}
     {status === 'failed' && <p role="alert">{t('config-message-file-preview-error')}</p>}
   </>;

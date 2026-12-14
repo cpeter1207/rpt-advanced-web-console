@@ -15,11 +15,13 @@ const messageDefinitions = { messageTemplate: $defs.messageTemplate, fluentPatte
   decibels: $defs.decibels, frequency: $defs.frequency };
 
 async function editableResource(page, { name, rel, target, collection, key, schema, definitions, configuration,
-  effectiveStatus, effectiveDocument, otherMembers = [], canCreate = false, afterPatch, language, speechVoices }) {
+  effectiveStatus, effectiveDocument, otherMembers = [], canCreate = false, afterPatch, language, speechVoices, courtesyLevel }) {
   const openapi = api + 'openapi.json';
   const profile = api + 'profiles/' + name + '/';
   const schemaPath = api + 'schemas/' + name + '/';
   const voiceCatalog = api + 'speech/voices/';
+  const telemetry = site + 'telemetry/settings/';
+  const effectiveTelemetry = telemetry.replace('/configuration/', '/effective/');
   const section = collection ?? target;
   const effective = target.replace('/configuration/', '/effective/');
   const calls = [];
@@ -35,7 +37,12 @@ async function editableResource(page, { name, rel, target, collection, key, sche
       _links: { self: link(voiceCatalog) } } }),
     [site]: { configuration: { name: 'Fixture station', ...(language && { language }) }, _links: {
       'rpt:sections': [link(section)], [rel]: link(section),
+      ...(courtesyLevel !== undefined && { 'rpt:telemetry-settings': link(telemetry) }),
     } },
+    ...(courtesyLevel !== undefined && {
+      [telemetry]: { configuration: {}, _links: { self: link(telemetry), 'rpt:effective': link(effectiveTelemetry) } },
+      [effectiveTelemetry]: { effective: { courtesy_level_db: courtesyLevel } },
+    }),
     ...(collection && { [collection]: roster }),
     ...Object.fromEntries(additional),
     [profile]: { profile: name, _links: { describedby: link(schemaPath) } },
@@ -841,8 +848,13 @@ for (const descriptor of [
     ]));
     const savedDialog = page.getByRole('dialog', { name: displayName, exact: true });
     const closeSaved = savedDialog.getByRole('button', { name: 'Discard', exact: true });
-    await expect(closeSaved).toBeEnabled();
-    await closeSaved.press('Enter');
+    if (descriptor.profile === 'courtesy') {
+      await expect(dialog).toHaveCount(0);
+      await expect(accountMenu(table, displayName)).toBeFocused();
+    } else {
+      await expect(closeSaved).toBeEnabled();
+      await closeSaved.press('Enter');
+    }
     await expect(savedDialog).toHaveCount(0);
     await expect(table.getByRole('rowheader', { name: displayName, exact: true })).toBeVisible();
     if (disable) {
@@ -860,7 +872,13 @@ test('courtesy presets fill the tone sequence and preview the unsaved draft in t
   const calls = await editableResource(page, {
     name: 'courtesy', rel: 'rpt:courtesies', collection, target, key: 'local-receiver',
     schema: $defs.courtesy, definitions: $defs, canCreate: true,
-    configuration: { input: 'receiver', tone: { sequence: '440/100' }, level_db: -14 },
+    configuration: { input: 'receiver', tone: { sequence: '440/100' }, level_db: -14 }, courtesyLevel: -28,
+    afterPatch: (saved, [change]) => ({ ...saved, tone: { sequence: change.value } }),
+  });
+  const telemetryRead = Promise.withResolvers();
+  await page.route('**' + site.replace('/configuration/', '/effective/') + 'telemetry/settings/', async route => {
+    await telemetryRead.promise;
+    await route.fulfill({ json: { effective: { courtesy_level_db: -28 } } });
   });
   await page.addInitScript(() => {
     const RealAudio = window.Audio;
@@ -888,11 +906,13 @@ test('courtesy presets fill the tone sequence and preview the unsaved draft in t
 
   await expect(sequence).toHaveValue('440/100');
   await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
-  await preset.selectOption('8596-2');
+  await expect(preset.locator('optgroup')).toHaveCount(0);
+  await expect(preset.getByRole('option', { name: 'Bumble Bee', exact: true })).toHaveCount(1);
+  await preset.selectOption({ label: 'Yellow Jacket' });
   await expect(sequence).toHaveValue('330/50, 500/50, 660/50');
-  await preset.selectOption('850-2');
+  await preset.selectOption({ label: 'Bumble Bee (75 ms notes)' });
   await expect(sequence).toHaveValue('330/75, 495/75, 660/75');
-  await preset.selectOption('850-3');
+  await preset.selectOption({ label: 'Piano Chord' });
   await expect(sequence).toHaveValue('660+880/100');
   await play.press('Enter');
   await expect.poll(() => page.evaluate(() => window.fixtureTonePreview?.duration)).toBe(0.1);
@@ -934,16 +954,104 @@ test('courtesy presets fill the tone sequence and preview the unsaved draft in t
     etag: '"named-draft"',
     body: [{ op: 'replace', path: '/configuration/tone/sequence', value: '660+250/120' }],
   }]);
-  await dialog.getByRole('button', { name: 'Discard', exact: true }).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Refresh activation status' })).toBeVisible();
+  await expect(table.getByRole('row').filter({ hasText: 'local-receiver' })).toContainText('660+250/120');
+  await page.evaluate(() => { window.fixtureToneFailure = false; });
 
   await panel.getByRole('button', { name: 'Add courtesy tone', exact: true }).press('Enter');
   const create = page.getByRole('dialog', { name: 'Add courtesy tone', exact: true });
   await expect(create.getByRole('button', { name: 'Preview tone', exact: true })).toBeDisabled();
-  await create.getByRole('combobox', { name: 'Tone preset', exact: true }).selectOption('850-9');
+  await create.getByRole('combobox', { name: 'Tone preset', exact: true }).selectOption({ label: 'Link 1' });
   await expect(create.getByRole('textbox', { name: 'Sequence', exact: true })).toHaveValue('660/120');
-  await expect(create.getByRole('button', { name: 'Preview tone', exact: true })).toBeEnabled();
+  const createSequence = create.getByRole('textbox', { name: 'Sequence', exact: true });
+  await createSequence.fill('1000/10000');
+  const previewDraft = create.getByRole('button', { name: 'Preview tone', exact: true });
+  await expect(previewDraft).toBeDisabled();
+  telemetryRead.resolve();
+  await expect(previewDraft).toBeEnabled();
+  await previewDraft.press('Enter');
+  expect(await page.evaluate(async () => {
+    const wave = await fetch(window.fixtureTonePreview.src);
+    return new DataView(await wave.arrayBuffer()).getInt16(44 + 12 * 2, true);
+  })).toBe(Math.round(32767 * 10 ** (-28 / 20)));
   await create.getByRole('button', { name: 'Discard', exact: true }).press('Enter');
   expect(writes).toEqual(['PATCH']);
+});
+
+test('the default courtesy tone leads the list and can be removed without removing named tones', async ({ page }) => {
+  const openapi = api + 'openapi.json';
+  const settings = site + 'telemetry/settings/';
+  const effective = settings.replace('/configuration/', '/effective/');
+  const collection = site + 'telemetry/courtesies/';
+  const named = collection + '71243aed-cc06-435b-9c90-18a53528de52/';
+  const changes = api + 'changes/';
+  const yellowJacket = '330/50, 500/50, 660/50';
+  const calls = [];
+  let authored = { courtesy_level_db: -27 };
+  await installFixture(page, { resources: {
+    [api]: { _links: { 'rpt:site': link(site), describedby: link(openapi) } },
+    [site]: { configuration: {}, _links: {
+      'rpt:courtesies': link(collection), 'rpt:telemetry-settings': link(settings),
+    } },
+    [collection]: { _links: { self: link(collection), item: [link(named)] } },
+    [named]: { key: 'beep', configuration: { name: 'A named tone', input: 'receiver', tone: { sequence: '880/100' } } },
+    [changes]: { status: { storage: 'ready', active_revision: 'courtesy-removed', desired_revision: 'courtesy-removed' } },
+    [openapi]: { paths: { [settings]: { get: {}, patch: {
+      parameters: [{ in: 'header', name: 'If-Match', required: true }],
+      requestBody: { content: { 'application/json-patch+json': { schema: { type: 'array' } } } },
+    } } } },
+  } });
+  await page.route('**' + settings, route => {
+    const request = route.request();
+    if (request.method() === 'PATCH') {
+      const body = request.postDataJSON();
+      calls.push({ etag: request.headers()['if-match'], body });
+      authored = { ...authored, courtesy_tone: body[0].value };
+      return route.fulfill({ status: 202, json: {
+        desired_revision: 'courtesy-removed', _links: { 'rpt:changes': link(changes) },
+      } });
+    }
+    return route.fulfill({ headers: { ETag: '"telemetry"' }, json: {
+      configuration: authored, _links: { self: link(settings), 'rpt:effective': link(effective) },
+    } });
+  });
+  await page.route('**' + effective, route => route.fulfill({ json: { effective: {
+    ...authored, courtesy_tone: authored.courtesy_tone ?? { sequence: yellowJacket },
+  } } }));
+
+  await page.goto('/?view=configuration');
+  const panel = await openConfigurationTask(page, 'Station', 'Courtesy Tones');
+  const table = panel.getByRole('table', { name: 'Courtesy Tones', exact: true });
+  const name = 'Default courtesy tone';
+  await expect(table.getByRole('rowheader')).toHaveText([name, 'A named tone']);
+  const row = table.getByRole('row').filter({ has: page.getByRole('rowheader', { name, exact: true }) });
+  await expect(row).toContainText('Yellow Jacket');
+  await expect(row).toContainText(yellowJacket);
+
+  const opener = row.getByRole('button', { name: 'Remove default courtesy tone' });
+  await opener.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Remove default courtesy tone', exact: true });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).press('Enter');
+  await expect(opener).toBeFocused();
+  expect(calls).toEqual([]);
+
+  await opener.press('Enter');
+  await dialog.getByRole('button', { name: 'Remove', exact: true }).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(table.getByRole('rowheader')).toHaveText(['A named tone']);
+  await expect(panel.getByRole('heading', { name: 'Courtesy Tones', exact: true })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Refresh activation status' })).toBeVisible();
+  expect(calls).toEqual([{
+    etag: '"telemetry"',
+    body: [{ op: 'add', path: '/configuration/courtesy_tone', value: { sequence: '' } }],
+  }]);
+  expect(authored).toEqual({ courtesy_level_db: -27, courtesy_tone: { sequence: '' } });
+
+  await page.reload();
+  await expect(table.getByRole('rowheader')).toHaveText(['A named tone']);
+  expect(calls).toHaveLength(1);
 });
 
 test('Tail Messages previews a selected sound before saving it to the same resource', async ({ page }) => {

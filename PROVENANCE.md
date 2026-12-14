@@ -13,13 +13,14 @@ controller schema. The schema includes the AllStarLink codec contract from
 controller revision `50b748357542a3710be7700eff3840c70a890769` and the TX settle
 grace period. It also carries RF DTMF decoder gain from controller revision
 `926cd65d1f8e4cc666bf2e5a07978870962c0ad5`. The mapping extends the original
-controller catalog with contextual labels for these settings.
+controller catalog with contextual labels for these settings. The bundled telemetry
+contract includes the default courtesy sequence, level and delay.
 When either input changes, rerun `npm run check` and `npm test`.
 
 | Local input | Controller path | SHA-256 |
 | --- | --- | --- |
-| `contracts/repeater-management.schema.json` | `repeater-management.schema.json` | `8888331de28d9089189f5b0da53ee973ced213f7611eb696db6036e56cde918a` |
-| `contracts/controller-react-fluent-mapping.tsv` | Based on `docs/superpowers/specs/controller-react-fluent-mapping.tsv` | `10e09dac62582443e65f459aad9cbc99f2f0f854dff6165941d4f106a0d8ab66` |
+| `contracts/repeater-management.schema.json` | `repeater-management.schema.json` | `87dc56b5f3e3d95d17469d76878b5b4a7054a9d0567a1bb352b41ff0dee74d49` |
+| `contracts/controller-react-fluent-mapping.tsv` | Based on `docs/superpowers/specs/controller-react-fluent-mapping.tsv` | `eb2dc5441760489952f14412960e0bddb2af654657f8c628dbe92f00f1663844` |
 
 ## Console license and browser dependencies
 

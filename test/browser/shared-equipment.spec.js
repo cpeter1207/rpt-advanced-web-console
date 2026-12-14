@@ -250,7 +250,9 @@ test('General Settings groups transmit timing and edits activity indication with
   }));
   const telemetryProfile = profile('telemetry-settings', resourceSchema('Telemetry settings', {
     duck_db: { type: 'number', default: -20 },
-    timing: { type: 'object', properties: { courtesy_delay_ms: { type: 'integer' }, clock_format: { type: 'integer' } } },
+    courtesy_level_db: { type: 'integer', minimum: -60, maximum: 0, default: -24 },
+    courtesy_tone: { type: 'object', properties: { sequence: { type: 'string' } } },
+    timing: { type: 'object', properties: { courtesy_delay_ms: { type: 'integer', default: 640 }, clock_format: { type: 'integer' } } },
     activity_indicator: { type: 'object', properties: {
       mode: { type: 'string', enum: ['tone', 'silent', 'disabled'], default: 'tone' },
       frequency_hz: { type: 'integer', minimum: 1, maximum: 23999, default: 880 },
@@ -270,7 +272,8 @@ test('General Settings groups transmit timing and edits activity indication with
   } });
   for (const [href, profile, configuration] of [
     [signaling, signalingProfile, { ptt: { timing: { hang_ms: 300, settle_ms: 60 } }, ctcss: { timing: { hang_ms: 100 } } }],
-    [telemetry, telemetryProfile, { duck_db: -20, timing: { courtesy_delay_ms: 250, clock_format: 12 },
+    [telemetry, telemetryProfile, { duck_db: -20, courtesy_level_db: -24, timing: { courtesy_delay_ms: 640, clock_format: 12 },
+      courtesy_tone: { sequence: '330/50, 500/50, 660/50' },
       activity_indicator: { mode: 'tone', frequency_hz: 880, timing: { interval_ms: 1000 } } }],
   ]) {
     await page.route('**' + href, route => {
@@ -287,6 +290,8 @@ test('General Settings groups transmit timing and edits activity indication with
   const tx = main.getByRole('spinbutton', { name: 'PTT hangtime (ms)' });
   const encode = main.getByRole('spinbutton', { name: 'CTCSS encode hangtime (ms)' });
   const courtesy = main.getByRole('spinbutton', { name: 'Courtesy delay (ms)' });
+  const courtesyLevel = main.getByRole('spinbutton', { name: 'Default courtesy tone level (dB)' });
+  const defaultTone = main.getByRole('group', { name: 'Default courtesy tone', exact: true });
   const duck = main.getByRole('spinbutton', { name: /duck/i });
   const activity = main.getByRole('group', { name: 'Activity indicator', exact: true });
   const mode = activity.getByRole('combobox', { name: /Mode/i });
@@ -294,7 +299,9 @@ test('General Settings groups transmit timing and edits activity indication with
   const interval = activity.getByRole('spinbutton', { name: 'Interval (ms)' });
   await expect(tx).toHaveValue('300');
   await expect(encode).toHaveValue('100');
-  await expect(courtesy).toHaveValue('250');
+  await expect(courtesy).toHaveValue('640');
+  await expect(courtesyLevel).toHaveValue('-24');
+  await expect(defaultTone.getByRole('textbox', { name: 'Sequence' })).toHaveValue('330/50, 500/50, 660/50');
   await expect(frequency).toHaveValue('880');
   await expect(interval).toHaveValue('1000');
   await expect(mode.getByRole('option', { name: 'Silent (keep PTT keyed)' })).toBeAttached();
@@ -302,13 +309,18 @@ test('General Settings groups transmit timing and edits activity indication with
   const before = async (first, second) => first.evaluate((element, next) =>
     Boolean(element.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING), await second.elementHandle());
   expect(await before(encode, courtesy)).toBe(true);
-  expect(await before(courtesy, duck)).toBe(true);
+  expect(await before(courtesy, courtesyLevel)).toBe(true);
+  expect(await before(courtesyLevel, duck)).toBe(true);
   expect(await before(courtesy, activity)).toBe(true);
   const button = main.getByRole('button', { name: 'Save', exact: true });
   await expect(button).toHaveCount(1);
   await tx.fill('400');
   await encode.fill('200');
   await courtesy.fill('180');
+  await courtesyLevel.fill('-28');
+  await defaultTone.getByRole('combobox', { name: 'Tone preset' }).selectOption({ label: 'Yellow Jacket' });
+  await defaultTone.getByRole('combobox', { name: 'Tone preset' }).selectOption({ label: 'Beep' });
+  await expect(defaultTone.getByRole('textbox', { name: 'Sequence' })).toHaveValue('880/100');
   await mode.selectOption({ label: 'Silent (keep PTT keyed)' });
   await frequency.fill('900');
   await interval.fill('750');
@@ -322,6 +334,8 @@ test('General Settings groups transmit timing and edits activity indication with
       { op: 'replace', path: '/configuration/activity_indicator/frequency_hz', value: 900 },
       { op: 'replace', path: '/configuration/activity_indicator/mode', value: 'silent' },
       { op: 'replace', path: '/configuration/activity_indicator/timing/interval_ms', value: 750 },
+      { op: 'replace', path: '/configuration/courtesy_level_db', value: -28 },
+      { op: 'replace', path: '/configuration/courtesy_tone/sequence', value: '880/100' },
       { op: 'replace', path: '/configuration/timing/courtesy_delay_ms', value: 180 },
     ] },
   ]);

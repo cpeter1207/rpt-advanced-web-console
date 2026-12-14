@@ -1,17 +1,42 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { courtesyTonePresets, renderCourtesyTone } from '../src/configuration/courtesy-tone.js';
+import { readFileSync } from 'node:fs';
+import { courtesyTonePresets } from '../src/configuration/courtesy-tone-presets.js';
+import { renderCourtesyTone } from '../src/configuration/courtesy-tone.js';
 
-test('ACC courtesy presets include the shared names and documented RC-850 values', () => {
-  const [rc8596, rc850] = courtesyTonePresets;
-  assert.equal(rc8596.presets.length, 9);
-  assert.equal(rc8596.presets.find(({ id }) => id === '8596-2').sequence, '330/50, 500/50, 660/50');
-  assert.equal(rc850.presets.find(({ id }) => id === '850-2').sequence, '330/75, 495/75, 660/75');
-  assert.equal(rc850.presets.find(({ id }) => id === '850-9').sequence, '660/120');
-  assert.equal(rc850.presets.find(({ id }) => id === '850-cleared').sequence, '660/580');
-  for (const { presets } of courtesyTonePresets) {
-    for (const { sequence } of presets) assert.ok(renderCourtesyTone(sequence), sequence);
+test('courtesy presets use one editable entry per documented tone sequence', () => {
+  const byId = new Map(courtesyTonePresets.map(({ id, sequence }) => [id, sequence]));
+  assert.equal(byId.size, courtesyTonePresets.length);
+  assert.equal(byId.get('bumble-bee'), '330/100, 495/100, 660/100');
+  assert.equal(byId.get('yellow-jacket'), '330/50, 500/50, 660/50');
+  assert.equal(byId.get('piano-chord'), '660+880/100');
+  assert.equal(byId.get('low-high-beep'), '500/100, 665/100');
+  assert.equal(byId.get('weak-signal'), '440+480/100');
+  const unique = new Set();
+  for (const { id, sequence } of courtesyTonePresets) {
+    assert.ok(renderCourtesyTone(sequence), sequence);
+    const segments = [];
+    for (const part of sequence.split(',')) {
+      const [frequencies, duration] = part.trim().split('/');
+      const hz = frequencies.split('+').map(value => value === 'silence' ? 0 : Number(value)).sort((a, b) => a - b).join('+');
+      if (segments.at(-1)?.hz === hz) segments.at(-1).duration += Number(duration);
+      else segments.push({ hz, duration: Number(duration) });
+    }
+    const normalized = JSON.stringify(segments);
+    assert.ok(!unique.has(normalized), 'Duplicate courtesy tone: ' + id);
+    unique.add(normalized);
   }
+});
+
+test('the fallback preview level is the controller schema default', () => {
+  const schema = JSON.parse(readFileSync(new URL('../contracts/repeater-management.schema.json', import.meta.url), 'utf8'));
+  const defaults = schema.$defs.telemetry.properties;
+  const defaultDb = defaults.courtesy_level_db.default;
+  assert.equal(defaultDb, -24);
+  assert.equal(defaults.timing.properties.courtesy_delay_ms.default, 640);
+  assert.equal(defaults.courtesy_tone.properties.sequence.default, courtesyTonePresets.find(preset => preset.id === 'yellow-jacket').sequence);
+  const wav = new DataView(renderCourtesyTone('1000/1'));
+  assert.equal(wav.getInt16(44 + 12 * 2, true), Math.round(32767 * 10 ** (defaultDb / 20)));
 });
 
 test('tone preview renders 48 kHz PCM from the current sequence, with pauses and level overrides', () => {

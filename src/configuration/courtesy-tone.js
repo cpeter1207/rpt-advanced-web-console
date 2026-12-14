@@ -1,40 +1,3 @@
-// The RC-85 and RC-96 manuals give the same preset names and numbers.
-// https://www.repeater-builder.com/acc/pdfs/acc-rc-85-manual.pdf#page=79
-// https://www.rigpix.com/repcntrl/acc_rc96_manual_v3-v5.pdf#page=85
-// Timings are reconstructions from the Link Communications and Repeater-Builder tables:
-// https://www.qsl.net/k/kk7vn/pdx_ham/manuals/club_177.pdf#page=92
-// https://www.repeater-builder.com/tech-info/courtesy-tones.html
-// RC-850 values are from ACC Notes, November 1985:
-// https://www.repeater-builder.com/acc/pdfs/acc-rc-850-courtesy-tones-factory.pdf
-// The original notes and v3.42 EEPROM give a shared fallback for sets 4–8.
-// https://www.repeater-builder.com/acc/acc-notes/ACC-Notes-1985-November.pdf#page=5
-// Its 640 ms wait after unkey belongs to the separate courtesy delay setting.
-export const courtesyTonePresets = [
-  { id: '8596', presets: [
-    { id: '8596-1', sequence: '330/100, 500/100, 660/100' },
-    { id: '8596-2', sequence: '330/50, 500/50, 660/50' },
-    { id: '8596-3', sequence: '800/100, 800/100, 540/100' },
-    { id: '8596-4', sequence: '500/100, 500/100, 750/100' },
-    { id: '8596-5', sequence: '750/120, 880/80, 880+1200/80' },
-    { id: '8596-6', sequence: '440+500/200, 440+350/200' },
-    { id: '8596-7', sequence: '660+880/100' },
-    { id: '8596-8', sequence: '440/100' },
-    { id: '8596-9', sequence: '880/100' },
-  ] },
-  { id: '850', presets: [
-    { id: '850-1', sequence: '330/100, 495/100, 660/100' },
-    { id: '850-2', sequence: '330/75, 495/75, 660/75' },
-    { id: '850-3', sequence: '660+880/100' },
-    // K, N and B use the RC-850's adjustable Morse settings. Render at 660 Hz, 25 WPM.
-    { id: '850-6', sequence: '660/144, silence/48, 660/48, silence/48, 660/144' },
-    { id: '850-7', sequence: '660/144, silence/48, 660/48' },
-    { id: '850-8', sequence: '660/144, silence/48, 660/48, silence/48, 660/48, silence/48, 660/48' },
-    { id: '850-cleared', sequence: '660/580' },
-    { id: '850-9', sequence: '660/120' },
-    { id: '850-10', sequence: '660+250/100' },
-  ] },
-];
-
 const sampleRate = 48000;
 
 function frequency(text) {
@@ -77,7 +40,7 @@ function parseSegments(sequence, levelDb) {
 }
 
 /** Render the controller's tone-sequence grammar into a mono PCM WAV for local playback. */
-export function renderCourtesyTone(sequence, levelDb = -20) {
+export function renderCourtesyTone(sequence, levelDb = -24) {
   const parsed = parseSegments(sequence, levelDb);
   if (!parsed) return null;
   const bytes = new Uint8Array(44 + parsed.samples * 2);

@@ -20,7 +20,7 @@ after(() => app.close());
 const { settingPathFilter, updateCollectionRoster } = await app.ssrLoadModule('/src/configuration/tasks.jsx');
 const { DeviceTable, EquipmentSourceFields, PortAccessChoices, deviceDefaults, deviceRows, deviceSettingsField, discoveredDevices } =
   await app.ssrLoadModule('/src/configuration/equipment.jsx');
-const { Editor, Feedback, OperationReceipt, editorData, scopeResource } = await app.ssrLoadModule('/src/configuration/resource.jsx');
+const { Editor, Feedback, OperationReceipt, editorData, inheritSetting, scopeResource } = await app.ssrLoadModule('/src/configuration/resource.jsx');
 const { ProfileFields } = await app.ssrLoadModule('/src/configuration/fields.jsx');
 const { SettingsWorkspace } = await app.ssrLoadModule('/src/configuration/workspace.jsx');
 const { ConfigurationCollectionTable, collectionColumns } = await app.ssrLoadModule('/src/configuration/collection-table.jsx');
@@ -47,6 +47,17 @@ const profileFields = (properties, configuration, options = {}) => render(Profil
     properties: { configuration: { type: 'object', properties } } },
   draft: { configuration }, label: ({ key, value }) => value === undefined ? key : undefined,
   editableAll: true, ...options,
+});
+
+test('a courtesy resource inherits only a named site level, leaving General level to its own scope', () => {
+  const path = ['configuration', 'level_db'];
+  const tone = '/api/v1/configuration/site/telemetry/courtesies/site-tone/';
+  const settings = '/api/v1/configuration/site/telemetry/settings/';
+  const projection = origin => ({ body: { _links: { 'rpt:source': { href: tone } }, meta: { sources: { '/level_db': origin } } } });
+  assert.equal(inheritSetting(path, 'courtesy', projection({ kind: 'resource', href: tone })), true);
+  assert.equal(inheritSetting(path, 'courtesy', projection({ kind: 'resource', href: settings })), false);
+  assert.equal(inheritSetting(path, 'courtesy', projection({ kind: 'built-in' })), false);
+  assert.equal(inheritSetting(['configuration', 'tone', 'sequence'], 'courtesy', projection({ kind: 'resource', href: settings })), true);
 });
 
 test('advertised Port Setup Wizard is first in single-port and multiport settings', () => {

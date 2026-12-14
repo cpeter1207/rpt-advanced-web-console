@@ -281,12 +281,18 @@ async function readSettings(api, resource, signal, context) {
 }
 
 /** Exclude derived, deferred and scope-owned values from inheritance comparisons. */
-function inheritSetting(path, profile, siteEffective) {
+export function inheritSetting(path, profile, siteEffective) {
   if (profile === 'port' && pointer(path) === '/configuration/name') return false;
   const meta = siteEffective?.body?.meta;
   const relative = path[0] === 'configuration' ? path.slice(1) : path;
   if (meta?.deferred_relationships?.some(field => relative.includes(field))) return false;
   const target = pointer(relative);
+  if (profile === 'courtesy' && target === '/level_db') {
+    // A site-wide level displayed on a site tone is not a named tone override.
+    const origin = meta?.sources?.[target] ?? meta?.sources?.['/configuration' + target];
+    const named = siteEffective?.body?._links?.['rpt:source']?.href;
+    if (origin?.kind === 'built-in' || (origin?.kind === 'resource' && named && origin.href !== named)) return false;
+  }
   return Object.entries(meta?.sources ?? {}).every(([field, origin]) => {
     const source = field.split('/')[1] === 'configuration' ? field.slice('/configuration'.length) : field;
     return origin.kind !== 'derived' || (source !== target &&
@@ -363,7 +369,7 @@ function useSettingsPreview({ api, entry, collection, form, payload, edit }) {
 
 export function Editor({ api, entry, initial, info, t, label, create, onSaved, onReadback, onDiscard, onBusyChange,
   DetailHeading, previewActive, visiblePath, defaults, removalOnly, confirmRemoval, hideRemoval, eventReferences, extraAccountSection, namedMember, messageLanguage, equipment, rigModel, createLabel, portSetup,
-  setupAccount,
+  setupAccount, defaultCourtesyLevel,
 }) {
   const general = useContext(GeneralActions);
   const profile = create ? info.schema?.title?.replace(/-create$/, '').replace(/-collection$/, '') : info.profile;
@@ -513,7 +519,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
   const sameSettings = ({ local, readings: next }) => !draftPatch(baseline, local).length &&
     !draftPatch(effectiveFields, effectiveDocument(next.effective)).length &&
     !draftPatch(siteFields, effectiveDocument(next.siteEffective)).length;
-  const syncAccepted = async (signal, focusSettings = false, saved = pendingRead ?? { local: localDraft }) => {
+  const syncAccepted = async (signal, focusSettings = false, saved = pendingRead ?? { local: localDraft }, accepted = receipt) => {
     try {
       const { fresh, local, readings: next } = await readBack(resource.url, signal);
       signal.throwIfAborted();
@@ -525,9 +531,10 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
       setReadings(next);
       // A scoped item save leaves unrelated controls and the invoking button mounted.
       if (!saved.retained) setDraftVersion(version => version + 1);
-      setFallback(!showSecrets && draftPatch(saved.local, local).length > 0);
+      const matchesDraft = !draftPatch(saved.local, local).length;
+      setFallback(!showSecrets && !matchesDraft);
       setPendingRead(null);
-      onReadback?.(fresh, next.effective);
+      onReadback?.(fresh, next.effective, matchesDraft ? accepted : undefined);
     } catch {
       if (signal.aborted) return;
       setPendingRead(saved);
@@ -658,7 +665,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
         if (inherited) setEdits([]);
         onSaved?.(accepted, method);
       } else {
-        await syncAccepted(signal, focusSettings, selectedSave);
+        await syncAccepted(signal, focusSettings, selectedSave, accepted);
       }
       signal.throwIfAborted();
       return accepted.body?.desired_revision;
@@ -793,7 +800,7 @@ export function Editor({ api, entry, initial, info, t, label, create, onSaved, o
   const fieldsVersion = savesListItems ? draftVersion : `${resource.etag}:${draftVersion}`;
   const profileFields = {
     schema, draft: settingsDraft.display, effective: effectiveFields, direct, authored: localDraft,
-    sources: effective?.body?.meta?.sources, profile, t, api, entry, base: resource.url, update,
+    sources: effective?.body?.meta?.sources, profile, t, api, entry, base: resource.url, update, defaultCourtesyLevel,
     label: args => {
       if (allStarLink && args.key === 'directory_file') return t('config-asl-file-path');
       if (messageProfile) {

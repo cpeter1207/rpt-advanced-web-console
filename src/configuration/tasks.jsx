@@ -5,9 +5,10 @@ import { publicName } from '../display-names.js';
 import { canChooseRigMode, readEffectiveRigControl, readRigOptions, rigModelCapabilities } from '../rig-control/capabilities.js';
 import { PortTuningReadout } from '../front-panel/index.jsx';
 import { collections, configurationMenu, portOnlyTasks, protocols, relationName, taskOptions } from './navigation.js';
-import { credentialFields, schemaNode, setField, settingsRevisionMatches } from './authoring.js';
+import { credentialFields, pendingSettingDefault, schemaNode, setField, settingsRevisionMatches } from './authoring.js';
 import { Editor, Feedback, editorData, scopeResource, useRead } from './resource.jsx';
 import { collectionColumns, ConfigurationCollectionTable } from './collection-table.jsx';
+import { DefaultCourtesyRow, readDefaultCourtesy } from './default-courtesy.jsx';
 import { GeneralEditors } from './general-actions.jsx';
 import { ActionMenu } from './action-menu.jsx';
 import { SettingsModal } from './modal.jsx';
@@ -157,7 +158,7 @@ function settingsContext(api, entry, resource, scope, task) {
 function SettingsEditor({ api, entry, resource, scope, task, title, t, label, onSaved, onReadback, onDiscard, onBusyChange,
   create = false, inherited, credential = false, previewActive, defaults, removalOnly, confirmRemoval, hideRemoval, eventReferences,
   extraAccountSection, namedMember, equipment, rigModel, createLabel, setupHeading, setupAccount, setupAccountCallsign,
-  visiblePath = settingsFieldFilters[task], Heading = "h2", messageLanguage }) {
+  visiblePath = settingsFieldFilters[task], Heading = "h2", messageLanguage, defaultCourtesyLevel }) {
   const context = useMemo(() => {
     if (inherited) return { scope: 'port', inherited };
     return create || credential ? undefined : settingsContext(api, entry, resource, scope, task);
@@ -217,6 +218,7 @@ function SettingsEditor({ api, entry, resource, scope, task, title, t, label, on
         create={create} createLabel={createLabel} portSetup={Boolean(setupHeading)} onSaved={onSaved} onReadback={onReadback} onDiscard={onDiscard} onBusyChange={onBusyChange} defaults={creationDefaults}
         removalOnly={removalOnly} confirmRemoval={confirmRemoval} hideRemoval={hideRemoval} eventReferences={eventReferences} extraAccountSection={extraAccountSection}
         visiblePath={visiblePath} namedMember={namedMember} messageLanguage={messageLanguage} equipment={equipment} rigModel={rigModel} setupAccount={setupAccount}
+        defaultCourtesyLevel={defaultCourtesyLevel}
         previewActive={previewActive && scope !== 'site' && !credential} DetailHeading={Heading === "h3" ? "h4" : "h3"} /> : <>
         <Progress result={result} t={t} />
         {namedMember && <button type="button" onClick={namedMember.dismiss}>{t('config-dialog-discard')}</button>}
@@ -286,7 +288,7 @@ export function updateCollectionRoster(current, visible, change) {
 }
 
 function CollectionSettings({ resource, task, member, title, api, entry, t, label, scope, visible, onSaved, onMembersReadback,
-  onReadback, ...props }) {
+  onReadback, defaultCourtesy, ...props }) {
   // Mailboxes shadow a complete identity, including its own PIN. They cannot be sparse overrides.
   const inheriting = scope !== 'site' && Object.hasOwn(collections, task) && task !== 'ports' && task !== 'mailboxes';
   const columns = collectionColumns[task];
@@ -337,13 +339,17 @@ function CollectionSettings({ resource, task, member, title, api, entry, t, labe
   const loaded = current?.version === version || (refreshed?.inheritedUnavailable && current)
     ? current : refreshed ?? current;
   if (!loaded) return <Progress result={result} t={t} />;
-  const readMember = (onReadback || columns) && ((fresh, effective) => {
+  const readMember = (onReadback || columns) && ((fresh, effective, accepted) => {
     setCurrent(previous => updateCollectionRoster(previous, loaded, roster => {
       const projected = roster.projected.filter(item => item.body.key !== fresh.body.key);
       if (effective) projected.push(effective);
       return { projected, items: roster.items.map(item => item.url === fresh.url ? fresh : item) };
     }));
     onReadback?.(fresh);
+    if (task === 'courtesies' && accepted) {
+      onSaved(accepted);
+      close();
+    }
   });
   const { collection, items, inherited, projected, rowMethods, canCreate } = loaded;
   const resolved = new Map(projected.map(resource => [resource.body.key, resource.body.effective]));
@@ -395,6 +401,8 @@ function CollectionSettings({ resource, task, member, title, api, entry, t, labe
   const mayAdd = canCreate || Boolean(announcementCapture);
   const addButton = mayAdd && <button type="button" aria-haspopup="dialog"
     onClick={() => setOpened(newMember)}>{addTitle}</button>;
+  const defaultRow = defaultCourtesy &&
+    <DefaultCourtesyRow key={defaultCourtesy.settings.url} tone={defaultCourtesy} {...{ api, entry, t, onSaved }} returnFocusFallback={heading} />;
   const newEditor = creating && canCreate && <SettingsEditor {...memberEditorProps} resource={collection}
     onSaved={changed(newMember)} onBusyChange={announcementCapture ? setUploadSaving : undefined} create />;
   return <section className="config-collection">
@@ -409,7 +417,7 @@ function CollectionSettings({ resource, task, member, title, api, entry, t, labe
     {columns && addButton}
     {columns ? <ConfigurationCollectionTable {...{ title, columns, canCreate, canRemove, t, label }} rows={named}
         nameColumn={task === 'mailboxes' ? t('config-mailbox-number') : undefined}
-        open={setOpened} remove={setRemoveTarget} />
+        open={setOpened} remove={setRemoveTarget} leadingRow={defaultRow} />
       : named.length > 0 && <>
       <label>
         {t('config-task-choose-member')}
@@ -454,7 +462,7 @@ function CollectionSettings({ resource, task, member, title, api, entry, t, labe
         title={removing.title} t={t} label={label} onSaved={changed(removing.key)} {...props}
         Heading="h3" removalOnly confirmRemoval />
     </SettingsModal>}
-    {!named.length && !mayAdd && <p>{t('config-task-empty')}</p>}
+    {!defaultRow && !named.length && !mayAdd && <p>{t('config-task-empty')}</p>}
   </section>;
 }
 
@@ -623,6 +631,17 @@ function TaskEditor({ task, api, t, onMembersReadback, active, part, onParts, ow
   const result = useRead(signal => task.resource ?? api.get(task.href, { signal }), [api, task.resource, task.href]);
   const { data: effectiveOwner } = useRead(signal => active && task.key === 'messages'
     ? api.follow(owner, 'rpt:effective', { signal }) : undefined, [active, task.key, api, owner]);
+  const telemetryUrl = active && task.key === 'courtesies' ? relations(api, owner, 'telemetry-settings')[0] : undefined;
+  const courtesyLevel = useRead(async signal => {
+    if (!telemetryUrl) return;
+    const tone = await readDefaultCourtesy(api, telemetryUrl, signal);
+    const methods = tone.sequence ? await api.methods(props.entry, tone.settings) : undefined;
+    return { ...tone, url: telemetryUrl, canRemove: methods?.has('PATCH') };
+  }, [api, props.entry, telemetryUrl]);
+  const defaultCourtesyLevel = !telemetryUrl || courtesyLevel.error ? undefined
+    : courtesyLevel.data?.url === telemetryUrl ? courtesyLevel.data.level : pendingSettingDefault;
+  const defaultCourtesy = telemetryUrl && courtesyLevel.data?.url === telemetryUrl &&
+    typeof courtesyLevel.data.sequence === 'string' && courtesyLevel.data.sequence.trim() ? courtesyLevel.data : undefined;
   const [deviceCollection] = relations(api, site, 'devices');
   const isSharedIo = task.scope === 'site' && ['inputs', 'outputs'].includes(task.key);
   const deviceResult = useRead(signal => isSharedIo && deviceCollection
@@ -657,9 +676,10 @@ function TaskEditor({ task, api, t, onMembersReadback, active, part, onParts, ow
     };
   }
   const common = { resource: result.data, task: task.key, title: task.title, api, t, eventReferences, visiblePath,
-    messageLanguage, equipment, rigModel, ...props };
+    messageLanguage, equipment, rigModel, defaultCourtesyLevel, ...props };
   if (task.key === 'devices') return <DeviceSettings {...common} active={active} />;
-  return task.member ? <CollectionSettings {...common} visible={active} member={task.member} onMembersReadback={onMembersReadback} />
+  return task.member ? <CollectionSettings {...common} visible={active} member={task.member}
+    onMembersReadback={onMembersReadback} defaultCourtesy={defaultCourtesy} />
     : <SettingsResource active={active} part={part} onParts={onParts} previewActive={active} {...common} />;
 }
 

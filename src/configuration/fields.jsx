@@ -183,7 +183,8 @@ function Scalar({ schema: declared, keyName, name, path, value, update, context,
   const mailboxCallsign = profile === 'mailbox' && keyName === 'callsign' && schema.pattern === '^[A-Za-z0-9/-]{1,16}$';
   const settleGrace = keyName === 'settle_grace_ms';
   const message = context.fieldMessages?.get(id);
-  const omitBlank = !required && (context.creating || (profile === 'scan-lists' && keyName === 'priority')
+  const courtesyLevel = profile === 'courtesy' && pointer(path) === '/configuration/level_db';
+  const omitBlank = !required && (courtesyLevel || context.creating || (profile === 'scan-lists' && keyName === 'priority')
     || (context.messageProfile && keyName === 'dtmf_id'));
   const editText = next => update(omitBlank && next === '' ? undefined : next);
   const pttPort = context.firstTextRows && profile === 'fan' && path.at(-2) === 'ptt_nodes';
@@ -245,7 +246,7 @@ function Scalar({ schema: declared, keyName, name, path, value, update, context,
     input = <Numeric key={type} {...common} schema={schema} keyName={keyName} value={value} update={update} name={name} t={t}
       firstScanRows={context.firstScanRows} scanRow={path.at(-1)}
       presets={presets} omitBlank={omitBlank} required={required || (!omitBlank && value !== undefined)}
-      syncValue={context.setupAccount && profile === 'phone-patch' && parent === 'provider' && keyName === 'port'}
+      syncValue={courtesyLevel || context.setupAccount && profile === 'phone-patch' && parent === 'provider' && keyName === 'port'}
       clearFieldError={context.clearFieldError} />;
   } else if (type === 'string' || (type === undefined && typeof value === 'string')) {
     const props = { ...common, value: value ?? '', minLength: schema.minLength, maxLength: schema.maxLength,
@@ -586,13 +587,17 @@ function ObjectFields({ schema, value, effective, context, path, update, skipAct
     const timing = schemaNode(root, active.properties?.timing);
     const { courtesy_delay_ms: courtesyDelay, ...otherTiming } = timing.properties ?? {};
     const activity = fields.find(([key]) => key === 'activity_indicator');
-    const otherFields = fields.filter(([key]) => key !== 'activity_indicator' && (!courtesyDelay || key !== 'timing'));
+    const courtesy = ['courtesy_level_db', 'courtesy_tone'];
+    const levelDb = value?.courtesy_level_db ?? effective?.courtesy_level_db;
+    fieldContext = { ...context, courtesyLevelDb: Number.isInteger(levelDb) ? levelDb : undefined };
+    const otherFields = fields.filter(([key]) => !courtesy.includes(key) && key !== 'activity_indicator' && (!courtesyDelay || key !== 'timing'));
     if (courtesyDelay && Object.keys(otherTiming).length > 0) {
       otherFields.push(['timing', { ...timing, properties: otherTiming }]);
     }
     return <>
       {courtesyDelay && <ObjectFields schema={{ ...timing, properties: { courtesy_delay_ms: courtesyDelay } }}
         path={[...path, 'timing']} value={value?.timing} effective={effective?.timing} context={context} update={update} />}
+      {courtesy.flatMap(key => fields.filter(([field]) => field === key)).map(render)}
       <h2>{t('config-general-telemetry')}</h2>
       {activity && render(activity)}
       {otherFields.map(render)}
@@ -625,7 +630,7 @@ function ObjectFields({ schema, value, effective, context, path, update, skipAct
         && (!source.includes(':') || equipmentBindingSource.test(source)))
       .map(([name]) => name);
     fieldContext = { ...context, customVariables };
-    if (profile === 'courtesy') fieldContext.courtesyLevelDb = value?.level_db ?? effective?.level_db;
+    if (profile === 'courtesy') fieldContext.courtesyLevelDb = Number.isInteger(value?.level_db) ? value.level_db : context.defaultCourtesyLevel;
     if (locales.length) fieldContext = { ...fieldContext, showSetting: tokens =>
       !(tokens.length === 3 && ['speech', 'morse'].includes(tokens[1]) && tokens[2] === 'text')
       && context.showSetting?.(tokens) !== false };
@@ -1301,6 +1306,8 @@ function Field({ node, path, name, value, effective, context, required, update, 
     }
     return <fieldset>
       <legend>{name}</legend>
+      {context.profile === 'telemetry-settings' && pointer(path) === '/configuration/courtesy_tone' &&
+        <p>{t('config-default-courtesy-help')}</p>}
       {context.messageProfile && path.length === 2 && path[1] === 'bindings' &&
         <p>{t('config-message-variables-help', { example: '{ $temperature }' })}</p>}
       {fields}
@@ -1372,7 +1379,8 @@ function Field({ node, path, name, value, effective, context, required, update, 
   else editor = <Scalar schema={schema} keyName={String(path.at(-1))} name={name} path={path}
     value={value} update={update} context={context} required={required}
     multiline={['#/$defs/messageTemplate', '#/$defs/fluentPattern'].includes(node?.$ref)} />;
-  if (context.profile === 'courtesy' && pointer(path) === '/configuration/tone/sequence') {
+  if (context.profile === 'courtesy' && pointer(path) === '/configuration/tone/sequence' ||
+      context.profile === 'telemetry-settings' && pointer(path) === '/configuration/courtesy_tone/sequence') {
     editor = <CourtesyToneControls sequence={value} levelDb={context.courtesyLevelDb} update={update} t={t}>
       {editor}
     </CourtesyToneControls>;
@@ -1386,8 +1394,8 @@ function Field({ node, path, name, value, effective, context, required, update, 
 }
 
 /** Render known fields through their advertised schema and Fluent vocabulary. */
-export function ProfileFields({ schema, draft, effective, sources, profile, t, label, api, entry, base, update, readOnly, editableAll, fieldMessages, clearFieldError, direct, authored, showSetting, creating, eventReferences, automation, collectionCommit, configurationFields, configurationParent = [], messageLanguage, rigControlOptions, equipment, rigModel, portSetup, setupAccount }) {
-  const context = { root: schema, update, t, label, profile, messageProfile: messageProfiles.has(profile), sources, api, entry, base, readOnly, editableAll, fieldMessages, clearFieldError, direct, authored, showSetting, creating, eventReferences, automation, collectionCommit, messageLanguage, rigControlOptions, equipment, rigModel, portSetup, setupAccount };
+export function ProfileFields({ schema, draft, effective, sources, profile, t, label, api, entry, base, update, readOnly, editableAll, fieldMessages, clearFieldError, direct, authored, showSetting, creating, eventReferences, automation, collectionCommit, configurationFields, configurationParent = [], messageLanguage, rigControlOptions, equipment, rigModel, portSetup, setupAccount, defaultCourtesyLevel }) {
+  const context = { root: schema, update, t, label, profile, messageProfile: messageProfiles.has(profile), sources, api, entry, base, readOnly, editableAll, fieldMessages, clearFieldError, direct, authored, showSetting, creating, eventReferences, automation, collectionCommit, messageLanguage, rigControlOptions, equipment, rigModel, portSetup, setupAccount, defaultCourtesyLevel };
   if (!schema) return null;
   if (configurationFields) {
     const path = ['configuration', ...configurationParent];

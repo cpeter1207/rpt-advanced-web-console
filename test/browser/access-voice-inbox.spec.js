@@ -1233,7 +1233,7 @@ test('editing a role preserves system grants the signed-in administrator cannot 
   await page.goto('/');
   const panel = await openNavigationPage(page, 'Settings', 'Roles');
   const editor = await profileAction(page, panel, 'Technical lead');
-  for (const name of ['Full sudo access', 'Delegate system administration']) {
+  for (const name of ['Full sudo access', 'Manage the appliance and delegate system administration']) {
     const grant = editor.getByRole('checkbox', { name, exact: true });
     await expect(grant).toBeDisabled();
     await expect(grant).toBeChecked();
@@ -1345,7 +1345,7 @@ test('a failed role roster can be reopened and a new role grants only the select
   await panel.getByRole('button', { name: 'Add role', exact: true }).press('Enter');
   const editor = page.getByRole('dialog', { name: 'Add role', exact: true });
   await editor.getByLabel('Name', { exact: true }).fill('Local listener');
-  for (const name of ['Full sudo access', 'Delegate system administration']) {
+  for (const name of ['Full sudo access', 'Manage the appliance and delegate system administration']) {
     const option = editor.getByRole('checkbox', { name, exact: true });
     await expect(option).toBeDisabled();
     await expect(option).not.toBeChecked();

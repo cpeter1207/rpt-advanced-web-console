@@ -1009,7 +1009,6 @@ option	*	action	renew	controller-ui-option-action-renew	Renew session	rest,webrt
 option	*	action	reset_alarm	controller-ui-option-action-reset-alarm	Reset alarm	schema	Use only where the active profile offers this value
 option	*	action	reset_extrema	controller-ui-option-action-reset-extrema	Reset extrema	schema	Use only where the active profile offers this value
 option	*	action	restart	controller-ui-option-action-restart	Restart ICE	rest,webrtc	Use only where the active profile offers this value
-option	*	action	restore_configuration	controller-ui-option-action-restore-configuration	Restore configuration	rest	Use only where the active profile offers this value
 option	*	action	resume_permanent_links	controller-ui-option-action-resume-permanent-links	Resume permanent links	schema	Use only where the active profile offers this value
 option	*	action	rx_mute_toggle	controller-ui-option-action-rx-mute-toggle	RX mute toggle	schema	Use only where the active profile offers this value
 option	*	action	select_command_target	controller-ui-option-action-select-command-target	Select command target	schema	Use only where the active profile offers this value

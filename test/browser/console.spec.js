@@ -35,6 +35,20 @@ test("station header follows window resize when browser viewport and locale deta
   await expect(header).toHaveAttribute("data-sticky", "");
   await page.setViewportSize({ width: 750, height: 110 });
   await expect(header).not.toHaveAttribute("data-sticky", "");
+
+  // Moving focus twice in one frame must not scroll the reader back to Settings.
+  const settings = header.getByRole("button", { name: "Settings", exact: true });
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(settings).not.toBeInViewport();
+  await settings.evaluate(async button => {
+    button.focus({ preventScroll: true });
+    document.getElementById("main-content").focus({ preventScroll: true });
+    await new Promise(requestAnimationFrame);
+  });
+  await expect(page.getByRole("main")).toBeFocused();
+  await expect(settings).not.toBeInViewport();
+  await settings.evaluate(button => button.focus({ preventScroll: true }));
+  await expect(settings).toBeInViewport();
 });
 
 test("mobile Home has an idle footer and Connect keeps the site route", async ({ page }) => {

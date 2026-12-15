@@ -159,7 +159,7 @@ test('an optional pin can be selected and cleared from a new draft', async ({ pa
 
 test('clearing an optional operation action leaves an unsubmitted draft empty', async ({ page }) => {
   const action = { oneOf: [{ type: 'object', properties: { action: {
-    enum: ['apply_configuration', 'reload_configuration', 'restore_configuration'],
+    enum: ['apply_configuration', 'reload_configuration'],
   } }, required: ['action'], additionalProperties: false }] };
   const writes = [];
   page.on('request', request => { if (request.method() !== 'GET') writes.push(request.method()); });

@@ -143,7 +143,8 @@ test("deep links keep exact scope UUIDs and a recoverable view", () => {
     assert.deepEqual(readLocation(query + uuid), { view: "configuration", scope: uuid });
   }
   assert.deepEqual(readLocation("?view=radio&port=invalid"), { view: "overview", scope: "site" });
-  assert.deepEqual(consoleViews, ["overview", "configuration", "diagnostics", "preferences", "accounts", "roles", "user-groups", "voice-messaging"]);
+  assert.deepEqual(consoleViews, ["overview", "configuration", "diagnostics", "preferences", "accounts", "roles", "user-groups", "voice-messaging", "management"]);
+  assert.deepEqual(readLocation("?view=management&port=" + uuid), { view: "management", scope: "site" });
   const voiceInbox = { view: "voice-messaging", scope: "site" };
   assert.equal(locationFor(voiceInbox), "?view=voice-messaging");
   assert.deepEqual(readLocation(locationFor(voiceInbox)), voiceInbox);

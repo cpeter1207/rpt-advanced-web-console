@@ -64,8 +64,10 @@ function Editor({ context, document, editor, children }) {
     }
   }
   return <form className="config-settings-editor" onSubmit={save}>
-    {children}
-    <button type="submit" disabled={busy || progress === 'management-submitting'}>{t('management-save-' + editor)}</button>
+    <fieldset disabled={busy || progress === 'management-submitting'}>
+      {children}
+      <button type="submit">{t('management-save-' + editor)}</button>
+    </fieldset>
     {progress && <p role="status">{t(progress)}</p>}
   </form>;
 }
@@ -168,6 +170,8 @@ function Storage({ context, document }) {
 export function Destination(props) {
   return <section className="console-panel">
     <h2>{props.t('management-destination')}</h2>
-    <Resource context={props} relation="backup-destination">{document => <Storage context={props} document={document} />}</Resource>
+    <Resource key={props.revision} context={props} relation="backup-destination">
+      {document => <Storage context={props} document={document} />}
+    </Resource>
   </section>;
 }

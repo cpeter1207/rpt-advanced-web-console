@@ -36,3 +36,4 @@
 .management form p { color: var(--muted); }
 .management form button { margin-block-start: var(--space-3); }
 .management fieldset { margin: 0; border: 1px solid var(--divider); }
+.management form > fieldset { padding: 0; border: 0; }

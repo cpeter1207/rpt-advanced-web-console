@@ -82,7 +82,8 @@ async function management(page, options = {}) {
         records[path] = { configuration, status: { timezone: 'UTC', next_occurrence: 1831000000 } };
         return send(records[path]);
       }
-      const receipt = 'operations/' + boot + '/' + destination + '/';
+      if (state.switchResponse) await state.switchResponse;
+      const receipt = 'operations/' + boot + '/' + crypto.randomUUID() + '/';
       state.receipts[receipt] = { configuration, receipt: { state: 'succeeded' } };
       records[path].configuration = configuration;
       return send({ ...records[path], _links: { 'rpt:switch': link(receipt) } }, 202);
@@ -227,8 +228,20 @@ test('schedule editing and destination switches use conditional writes and provi
   await type.selectOption('onedrive');
   await page.getByLabel('Approved profile').selectOption('office');
   await page.getByLabel('Folder').fill('backups/site');
+  const response = Promise.withResolvers();
+  state.switchResponse = response.promise;
+  state.outcome = { state: 'running' };
   await button(page, 'Save destination').click();
   await expect.poll(() => state.writes[2]?.configuration).toEqual({ kind: 'onedrive', profile: 'office', path: 'backups/site' });
+  await expect(type).toBeDisabled();
+  await expect(page.getByLabel('Folder')).toBeDisabled();
+  response.resolve();
+  await expect(page.getByText('Running', { exact: true })).toBeVisible();
+  await expect(page.getByText(/Requested storage.*OneDrive/)).toBeVisible();
+  await expect(type).toBeDisabled();
+  state.outcome = { state: 'succeeded' };
+  await expect(page.getByText('Completed', { exact: true })).toBeVisible();
+  await expect(type).toBeEnabled();
   await type.selectOption('nfs');
   await page.getByLabel('Server').fill('archive.local');
   await page.getByLabel('Export path').fill('/exports');

@@ -11,6 +11,26 @@ bundle uses GPL version 3 and includes its third-party license notices.
 See [PROVENANCE.md](PROVENANCE.md) for the exact runtime licenses and
 corresponding source information.
 
+## System Management
+
+Sign in with web console and system administration access to open **System
+Management**. The console discovers `/api/v1/management/` separately on the
+same origin. If the controller is stopped, open `/?view=management` to check
+receipts and restart it. On installations without the service the ordinary
+controller workflows remain available.
+
+Review installed package versions and holds before upgrading. **Backups**
+lists verified copies on the active destination and lets you set a recurring
+schedule. Use **Backup destination** to select local storage, NFS, SMB,
+OneDrive, Dropbox or Google Drive. SMB and cloud storage require an approved
+profile provisioned on the appliance. Check the active storage and readiness
+after changing the requested destination.
+
+The appliance retains operation receipts. When a connection drops, the
+console checks the original receipt again. After a reload, review recent
+operations before starting another job. If an outcome is unknown, verify the
+appliance state first. The browser keeps the current receipt link in memory.
+
 ## Development
 
 From a standalone repository checkout, use the Node version supported by

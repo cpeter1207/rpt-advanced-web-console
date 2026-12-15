@@ -14,13 +14,15 @@ controller revision `50b748357542a3710be7700eff3840c70a890769` and the TX settle
 grace period. It also carries RF DTMF decoder gain from controller revision
 `926cd65d1f8e4cc666bf2e5a07978870962c0ad5`. The mapping extends the original
 controller catalog with contextual labels for these settings. The bundled telemetry
-contract includes the default courtesy sequence, level and delay.
+contract includes the default courtesy sequence, level and delay. The obsolete
+controller restore action has been removed from the label mapping. Appliance
+backup and restore use the separately discovered management API.
 When either input changes, rerun `npm run check` and `npm test`.
 
 | Local input | Controller path | SHA-256 |
 | --- | --- | --- |
 | `contracts/repeater-management.schema.json` | `repeater-management.schema.json` | `87dc56b5f3e3d95d17469d76878b5b4a7054a9d0567a1bb352b41ff0dee74d49` |
-| `contracts/controller-react-fluent-mapping.tsv` | Based on `docs/superpowers/specs/controller-react-fluent-mapping.tsv` | `eb2dc5441760489952f14412960e0bddb2af654657f8c628dbe92f00f1663844` |
+| `contracts/controller-react-fluent-mapping.tsv` | Based on `docs/superpowers/specs/controller-react-fluent-mapping.tsv` | `4cb8a5f574a6459dd25e03be03d287b6b1df24d092ece6f94bf744b18d68e23a` |
 
 ## Console license and browser dependencies
 

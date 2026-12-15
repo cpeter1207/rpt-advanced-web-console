@@ -25,6 +25,7 @@ const Configuration = lazy(() => import("./configuration/index.jsx").then(({ Con
 const SettingsWorkspace = lazy(() => import("./configuration/workspace.jsx").then(({ SettingsWorkspace }) => ({ default: SettingsWorkspace })));
 const Accounts = lazy(() => import("./account/index.jsx").then(({ Accounts }) => ({ default: Accounts })));
 const VoiceInbox = lazy(() => import("./account/voice-inbox.jsx").then(({ VoiceInbox }) => ({ default: VoiceInbox })));
+const Management = lazy(() => import("./management/index.jsx"));
 const PortHomeAction = lazy(() => import("./configuration/index.jsx").then(({ PortHomeAction }) => ({ default: PortHomeAction })));
 const RemoteRig = lazy(() => import("./remote-rig.jsx").then(({ RemoteRig }) => ({ default: RemoteRig })));
 const RadioDtmf = lazy(() => import("./radio-dtmf.jsx").then(({ RadioDtmf }) => ({ default: RadioDtmf })));
@@ -76,6 +77,9 @@ function useConsoleInsets(headerRef, footerRef, showHeader, showFooter) {
 function Console() {
   const [route, setRoute] = useState(() => readLocation(location.search));
   const [resources, setResources] = useState(null);
+  const [management, setManagement] = useState();
+  const denyManagement = useCallback(() => setManagement(null), []);
+  const [receipt, setReceipt] = useState(null);
   const [discovery, setDiscovery] = useState("loading");
   const [signedOut, setSignedOut] = useState(null);
   const [portUnavailable, setPortUnavailable] = useState(false);
@@ -104,6 +108,8 @@ function Console() {
     setConnectedPort(null);
     setPortAction(null);
     setResources(null);
+    setManagement(null);
+    setReceipt(null);
     setPortStatus(null);
     setMedia(null);
     setLastSettings(null);
@@ -115,6 +121,18 @@ function Console() {
   }), [onUnauthorized]);
 
   const getIceServers = useMemo(() => browserIceServers(api, meta("rpt-browser-ice-config")), [api]);
+
+  // Authorize against the appliance independently, even on a stopped controller.
+  useEffect(() => {
+    if (signedOut) return;
+    const request = new AbortController();
+    const { signal } = request;
+    const read = api.get("/api/v1/management/", { signal });
+    void observeNavigationRead(read, signal, value => {
+      setManagement(api.links(value, "rpt:operations").length ? value : null);
+    }, () => setManagement(null));
+    return () => request.abort();
+  }, [api, retry, signedOut]);
 
   useEffect(() => {
     if (signedOut) return undefined;
@@ -236,6 +254,7 @@ function Console() {
   const configuring = view === "configuration";
   const siteWorkspaceView = ["preferences", "accounts", "roles", "user-groups"].includes(view);
   const messagesPage = !signedOut && view === "voice-messaging";
+  const managementPage = !signedOut && view === "management";
   const hideChrome = !signedOut && (configuring || siteWorkspaceView || messagesPage);
   useLayoutEffect(() => {
     if (configuring && resolvedTask && scope === visibleScope) {
@@ -426,7 +445,7 @@ function Console() {
     portResources={resources.ports} onParts={onSettingsParts}
     activity={configuring && port ? activity : null} statusLocale={statusLocale}
     onMetadataReadback={updateMetadata} onPortsReadback={updatePorts} />;
-  const signOut = resources && accountLink(meta("rpt-sign-out"), location.href);
+  const signOut = (resources || management) && accountLink(meta("rpt-sign-out"), location.href);
   const sessionAction = signedOut ? {
     key: "sign-in", title: t("console-sign-in"),
     activate: () => location.assign(accountLink(meta("rpt-sign-in"), location.href, true) ?? location.href),
@@ -453,7 +472,7 @@ function Console() {
         {home ? <h1 className="site-name" tabIndex={-1} ref={heading}><bdi>{siteName ?? pageTitle}</bdi></h1>
           : siteName && <p className="site-name"><bdi>{siteName}</bdi></p>}
         <SectionNavigation key={visibleScope} home={home} t={t} view={view} scope={visibleScope}
-          sessionAction={sessionAction} busy={!signedOut && discovery === "loading"}
+          sessionAction={sessionAction} hasManagement={Boolean(management)} busy={!signedOut && discovery === "loading"}
           settingsActive={siteWorkspaceView || configuring && scope === "site"} hasVoice={hasVoice} messageUnreadCount={unreadMessages.count} move={choosePage} />
       </div>
     </header>
@@ -467,11 +486,18 @@ function Console() {
         <TelemetryToast activity={port ? activity : detached}
           portId={port?.body.id ?? pinned?.id} t={t} />
       </div>
-      {signedOut ? <p role={signedOut === "unauthorized" && discovery === "ready" ? "alert" : undefined}>
+      {managementPage ? management ? <Suspense fallback={<p>{t("management-loading")}</p>}>
+        <Management api={api} entry={management} t={t} locale={statusLocale}
+          receipt={receipt} setReceipt={setReceipt} onDenied={denyManagement} />
+      </Suspense> : management === undefined ? <p>{t("management-loading")}</p> :
+        <div>
+          <p role="alert">{t("management-unavailable")}</p>
+          <button type="button" onClick={() => setRetry(value => value + 1)}>{t("console-retry")}</button>
+        </div> : signedOut ? <p role={signedOut === "unauthorized" && discovery === "ready" ? "alert" : undefined}>
         {t("console-signed-out")}
       </p> : portUnavailable ? <p role="alert">{t("console-port-removed")}</p>
         : discovery === "loading" && <p>{t("console-loading")}</p>}
-      {!signedOut && discovery === "failed" && <div>
+      {!signedOut && !managementPage && discovery === "failed" && <div>
         <p role="alert">{t("console-load-failed")}</p>
         <button type="button" onClick={() => {
           heading.current?.focus();

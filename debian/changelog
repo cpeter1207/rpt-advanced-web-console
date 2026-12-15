@@ -1,3 +1,11 @@
+rpt-advanced-console (0.1.0~alpha7) unstable; urgency=medium
+
+  * Add System Management with independent discovery and operation receipts.
+  * Show appliance packages, backup schedules, destinations and system actions.
+  * Include the courtesy tone presets, preview and default controls.
+
+ -- Codex <codex@users.noreply.github.com>  Tue, 15 Dec 2026 14:15:00 +0000
+
 rpt-advanced-console (0.1.0~alpha6) unstable; urgency=medium
 
   * Guide initial port setup and recalibrate configured ports.

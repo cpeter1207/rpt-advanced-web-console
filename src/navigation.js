@@ -1,7 +1,7 @@
 import { configurationTaskKeys } from "./configuration/navigation.js";
 import { publicName } from "./display-names.js";
 
-export const consoleViews = ["overview", "configuration", "diagnostics", "preferences", "accounts", "roles", "user-groups", "voice-messaging"];
+export const consoleViews = ["overview", "configuration", "diagnostics", "preferences", "accounts", "roles", "user-groups", "voice-messaging", "management"];
 const rigPages = new Map([
   ["limits", "rig-settings"], ["power", "rig-settings"], ["rig-timing", "rig-settings"], ["scan-lists", "scanning"],
 ]);
@@ -14,7 +14,7 @@ export function normalizeRoute({ view, scope, task = "metadata", part }) {
     return { view: "configuration", scope: selected, task: "accounts" };
   }
   const requested = consoleViews.includes(view) ? view : "overview";
-  if (["preferences", "accounts", "roles", "user-groups"].includes(requested)) {
+  if (["preferences", "accounts", "roles", "user-groups", "management"].includes(requested)) {
     return { view: requested, scope: "site" };
   }
   if (requested === "overview" && selected !== "site") return { view: "configuration", scope: selected };

@@ -3,7 +3,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 const desktop = "(min-width: 48rem)";
 
-function navigationItems({ t, view, scope, home, settingsActive, hasVoice, messageUnreadCount, sessionAction }) {
+function navigationItems({ t, view, scope, home, settingsActive, hasVoice, hasManagement, messageUnreadCount, sessionAction }) {
   const page = name => ({
     key: name, title: t("console-" + name), current: view === name, target: { view: name, scope },
   });
@@ -15,6 +15,7 @@ function navigationItems({ t, view, scope, home, settingsActive, hasVoice, messa
   return [
     ...(!home ? [{ key: "home", title: t("console-home"), target: { view: "overview", scope: "site" } }] : []),
     ...(hasVoice ? [messages] : []),
+    ...(hasManagement ? [page("management")] : []),
     { key: "settings", title: t("console-settings"), current: settingsActive,
       target: { view: "preferences", scope: "site" } },
     ...(sessionAction ? [sessionAction] : []),
